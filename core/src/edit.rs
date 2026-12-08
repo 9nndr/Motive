@@ -12,14 +12,24 @@ use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
-    /// Root scene title. exp-009: imported and shown (L5).
+    /// Root scene title. exp-009 (L5).
     SetSceneTitle(String),
-    /// Static rotation of a top-level shape layer that already has a `<rotation value>`.
-    /// The value is in XML degrees: the UI shows the opposite sign (hyp-015).
-    /// exp-009: -45 to -90 imported and shown as a 90 degree turn left (L5).
+    /// Static rotation in XML degrees; the UI shows the opposite sign (hyp-015). exp-009 (L5).
     SetShapeRotation { layer_id: String, xml_degrees: f64 },
+    /// Static canvas position in XML coordinates; z is kept as written. exp-010 (L5).
+    SetShapeLocation { layer_id: String, x: f64, y: f64 },
+    /// Static opacity from 0 to 1. exp-010 (L5).
+    SetShapeOpacity { layer_id: String, opacity: f64 },
+    /// Opaque fill color 0xRRGGBB of a color-filled shape, written as `#ffrrggbb`. exp-010 (L5).
+    SetShapeFillColor { layer_id: String, rgb: u32 },
+    /// Static scale multipliers, both above 0. exp-010 (L5).
+    SetShapeScale { layer_id: String, x: f64, y: f64 },
+    /// Static skew in radians. exp-010 (L5).
+    SetShapeSkew { layer_id: String, x: f64, y: f64 },
 }
 
+/// Every edit targets a top-level `<shape>` (or the root scene) and an element that already has a
+/// static `value`. Missing elements, keyframed values and layers inside groups are refused.
 #[derive(Debug, PartialEq)]
 pub enum EditError {
     Parse(Error),
@@ -28,11 +38,28 @@ pub enum EditError {
     NoSceneTitle,
     /// No top-level `<shape>` has this id. Layers inside groups are not supported yet.
     ShapeNotFound(String),
-    /// The shape has no static `<rotation value>`; adding one has not been import-tested.
-    NoStaticRotation(String),
-    /// The rotation is animated with keyframes; editing keyframes has not been import-tested.
-    RotationKeyframed(String),
-    NotFinite,
+    /// The element or its `value` is missing; adding one has not been import-tested.
+    NoStaticValue {
+        layer_id: String,
+        element: &'static str,
+    },
+    /// The value is animated with keyframes; editing keyframes has not been import-tested.
+    Keyframed {
+        layer_id: String,
+        element: &'static str,
+    },
+    /// Fill color edits are only tested on shapes with `fillType="color"`.
+    NotColorFill(String),
+    /// The existing value does not have the format seen in exports.
+    UnexpectedFormat {
+        layer_id: String,
+        element: &'static str,
+    },
+    /// A number outside the tested range (or not finite).
+    OutOfRange {
+        what: &'static str,
+        value: String,
+    },
     /// The output differs from the source in a way the edits do not explain. Internal bug guard.
     UnexpectedChange(String),
 }
@@ -44,15 +71,27 @@ impl fmt::Display for EditError {
             EditError::NoEdits => write!(f, "no edits given"),
             EditError::NoSceneTitle => write!(f, "root element is not a scene with a title"),
             EditError::ShapeNotFound(id) => write!(f, "no top-level shape layer with id {id}"),
-            EditError::NoStaticRotation(id) => write!(
+            EditError::NoStaticValue { layer_id, element } => write!(
                 f,
-                "shape {id} has no rotation value to change; adding one is not import-tested yet"
+                "shape {layer_id} has no {element} value to change; adding one is not import-tested yet"
             ),
-            EditError::RotationKeyframed(id) => write!(
+            EditError::Keyframed { layer_id, element } => write!(
                 f,
-                "shape {id} has keyframed rotation; editing keyframes is not import-tested yet"
+                "shape {layer_id} has keyframed {element}; editing keyframes is not import-tested yet"
             ),
-            EditError::NotFinite => write!(f, "rotation must be a finite number"),
+            EditError::NotColorFill(id) => write!(
+                f,
+                "shape {id} is not color-filled; fill color edits are only tested on color fills"
+            ),
+            EditError::UnexpectedFormat { layer_id, element } => {
+                write!(
+                    f,
+                    "shape {layer_id} has a {element} value in an unknown format"
+                )
+            }
+            EditError::OutOfRange { what, value } => {
+                write!(f, "{what} {value} is outside the import-tested range")
+            }
             EditError::UnexpectedChange(c) => {
                 write!(f, "refused: output has an unplanned change: {c}")
             }
@@ -62,6 +101,54 @@ impl fmt::Display for EditError {
 
 impl std::error::Error for EditError {}
 
+/// Exports write numbers with six decimals (exp-001 to exp-010).
+fn num(what: &'static str, v: f64, ok: impl Fn(f64) -> bool) -> Result<String, EditError> {
+    if v.is_finite() && ok(v) {
+        Ok(format!("{v:.6}"))
+    } else {
+        Err(EditError::OutOfRange {
+            what,
+            value: v.to_string(),
+        })
+    }
+}
+
+/// Path and current value of `<shape id=layer_id>/<elements...>`, which must hold a static value.
+fn target(
+    doc: &Document,
+    layer_id: &str,
+    elements: &[&'static str],
+) -> Result<(String, String), EditError> {
+    let not_found = || EditError::ShapeNotFound(layer_id.to_owned());
+    let root = doc.root().ok_or_else(not_found)?;
+    let mut el = root
+        .elements()
+        .find(|e| e.name() == "shape" && e.attr("id").as_deref() == Some(layer_id))
+        .ok_or_else(not_found)?;
+    let element = elements[elements.len() - 1];
+    for name in elements {
+        el = el.child(name).ok_or_else(|| EditError::NoStaticValue {
+            layer_id: layer_id.to_owned(),
+            element,
+        })?;
+    }
+    if el.child("kf").is_some() {
+        return Err(EditError::Keyframed {
+            layer_id: layer_id.to_owned(),
+            element,
+        });
+    }
+    let value = el.attr("value").ok_or_else(|| EditError::NoStaticValue {
+        layer_id: layer_id.to_owned(),
+        element,
+    })?;
+    let root_key = crate::diff::keys(&[root]).remove(0);
+    Ok((
+        format!("{root_key}/shape[id={layer_id}]/{}", elements.join("/")),
+        value,
+    ))
+}
+
 /// Apply `edits` to a copy of `source` and return the new file's bytes.
 pub fn apply(source: &[u8], edits: &[Edit]) -> Result<Vec<u8>, EditError> {
     if edits.is_empty() {
@@ -70,6 +157,7 @@ pub fn apply(source: &[u8], edits: &[Edit]) -> Result<Vec<u8>, EditError> {
     let original = Document::parse(source).map_err(EditError::Parse)?;
     let mut doc = original.clone();
     let mut planned: HashSet<(String, &str)> = HashSet::new();
+    let any = |_| true;
 
     for edit in edits {
         let (path, attr, value) = match edit {
@@ -85,28 +173,58 @@ pub fn apply(source: &[u8], edits: &[Edit]) -> Result<Vec<u8>, EditError> {
                 layer_id,
                 xml_degrees,
             } => {
-                if !xml_degrees.is_finite() {
-                    return Err(EditError::NotFinite);
+                let value = num("rotation", *xml_degrees, any)?;
+                let (path, _) = target(&doc, layer_id, &["transform", "rotation"])?;
+                (path, "value", value)
+            }
+            Edit::SetShapeLocation { layer_id, x, y } => {
+                let (x, y) = (num("location x", *x, any)?, num("location y", *y, any)?);
+                let (path, old) = target(&doc, layer_id, &["transform", "location"])?;
+                let parts: Vec<&str> = old.split(',').collect();
+                let [_, _, z] = parts.as_slice() else {
+                    return Err(EditError::UnexpectedFormat {
+                        layer_id: layer_id.clone(),
+                        element: "location",
+                    });
+                };
+                (path, "value", format!("{x},{y},{z}"))
+            }
+            Edit::SetShapeOpacity { layer_id, opacity } => {
+                let value = num("opacity", *opacity, |v| (0.0..=1.0).contains(&v))?;
+                let (path, _) = target(&doc, layer_id, &["transform", "opacity"])?;
+                (path, "value", value)
+            }
+            Edit::SetShapeFillColor { layer_id, rgb } => {
+                if *rgb > 0xff_ffff {
+                    return Err(EditError::OutOfRange {
+                        what: "rgb",
+                        value: format!("{rgb:#x}"),
+                    });
                 }
-                let not_found = || EditError::ShapeNotFound(layer_id.clone());
-                let root = doc.root().ok_or_else(not_found)?;
-                let shape = root
-                    .elements()
-                    .find(|e| e.name() == "shape" && e.attr("id").as_deref() == Some(layer_id))
-                    .ok_or_else(not_found)?;
-                let rotation = shape.child("transform").and_then(|t| t.child("rotation"));
-                let rotation =
-                    rotation.ok_or_else(|| EditError::NoStaticRotation(layer_id.clone()))?;
-                if rotation.child("kf").is_some() {
-                    return Err(EditError::RotationKeyframed(layer_id.clone()));
+                let (path, _) = target(&doc, layer_id, &["fillColor"])?;
+                let shape = doc.root().and_then(|r| {
+                    r.elements()
+                        .find(|e| e.name() == "shape" && e.attr("id").as_deref() == Some(layer_id))
+                });
+                if shape.and_then(|s| s.attr("fillType")).as_deref() != Some("color") {
+                    return Err(EditError::NotColorFill(layer_id.clone()));
                 }
-                if rotation.attr("value").is_none() {
-                    return Err(EditError::NoStaticRotation(layer_id.clone()));
-                }
-                let root_key = crate::diff::keys(&[root]).remove(0);
-                let path = format!("{root_key}/shape[id={layer_id}]/transform/rotation");
-                // Exports write rotation with six decimals (exp-006, exp-009).
-                (path, "value", format!("{xml_degrees:.6}"))
+                (path, "value", format!("#ff{rgb:06x}"))
+            }
+            Edit::SetShapeScale { layer_id, x, y } => {
+                let positive = |v: f64| v > 0.0;
+                let value = format!(
+                    "{},{}",
+                    num("scale x", *x, positive)?,
+                    num("scale y", *y, positive)?
+                );
+                let (path, _) = target(&doc, layer_id, &["transform", "scale"])?;
+                (path, "value", value)
+            }
+            Edit::SetShapeSkew { layer_id, x, y } => {
+                let value = format!("{},{}", num("skew x", *x, any)?, num("skew y", *y, any)?);
+                let (path, _) = target(&doc, layer_id, &["transform", "skew"])?;
+                (path, "value", value)
             }
         };
         let el = doc
@@ -167,21 +285,114 @@ mod tests {
         );
         assert_eq!(
             apply(src, &[rot("2", 1.0)]),
-            Err(EditError::NoStaticRotation("2".into()))
+            Err(EditError::NoStaticValue {
+                layer_id: "2".into(),
+                element: "rotation"
+            })
         );
         assert_eq!(
             apply(src, &[rot("3", 1.0)]),
-            Err(EditError::RotationKeyframed("3".into()))
+            Err(EditError::Keyframed {
+                layer_id: "3".into(),
+                element: "rotation"
+            })
         );
-        assert_eq!(apply(src, &[rot("1", f64::NAN)]), Err(EditError::NotFinite));
+        assert!(matches!(
+            apply(src, &[rot("1", f64::NAN)]),
+            Err(EditError::OutOfRange { .. })
+        ));
         // One bad edit refuses the whole batch.
         assert_eq!(
             apply(src, &[rot("1", 10.0), rot("2", 1.0)]),
-            Err(EditError::NoStaticRotation("2".into()))
+            Err(EditError::NoStaticValue {
+                layer_id: "2".into(),
+                element: "rotation"
+            })
         );
         assert_eq!(
             apply(b"<other title=\"x\" />", &[Edit::SetSceneTitle("y".into())]),
             Err(EditError::NoSceneTitle)
+        );
+    }
+
+    #[test]
+    fn exp010_edits_check_ranges_and_targets() {
+        let src = SRC.as_bytes();
+        let id = || "1".to_string();
+        let out = apply(
+            src,
+            &[Edit::SetShapeLocation {
+                layer_id: id(),
+                x: 1.5,
+                y: -2.0,
+            }],
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("<location value=\"1.500000,-2.000000,0\" />")
+        );
+        let err = |e: Edit| apply(src, &[e]).unwrap_err();
+        assert!(matches!(
+            err(Edit::SetShapeOpacity {
+                layer_id: id(),
+                opacity: 1.2
+            }),
+            EditError::OutOfRange { .. }
+        ));
+        assert!(matches!(
+            err(Edit::SetShapeScale {
+                layer_id: id(),
+                x: -1.0,
+                y: 1.0
+            }),
+            EditError::OutOfRange { .. }
+        ));
+        assert!(matches!(
+            err(Edit::SetShapeFillColor {
+                layer_id: id(),
+                rgb: 0x1_000000
+            }),
+            EditError::OutOfRange { .. }
+        ));
+        assert_eq!(
+            err(Edit::SetShapeOpacity {
+                layer_id: id(),
+                opacity: 0.5
+            }),
+            EditError::NoStaticValue {
+                layer_id: id(),
+                element: "opacity"
+            }
+        );
+        let fill = br##"<scene title="t"><shape id="1" fillType="media"><fillColor value="#ff000000" /></shape></scene>"##;
+        assert_eq!(
+            apply(
+                fill,
+                &[Edit::SetShapeFillColor {
+                    layer_id: id(),
+                    rgb: 0xff
+                }]
+            )
+            .unwrap_err(),
+            EditError::NotColorFill(id())
+        );
+        let loc = br#"<scene><shape id="1"><transform><location value="1,2" /></transform></shape></scene>"#;
+        assert_eq!(
+            apply(
+                loc,
+                &[Edit::SetShapeLocation {
+                    layer_id: id(),
+                    x: 0.0,
+                    y: 0.0
+                }]
+            )
+            .unwrap_err(),
+            EditError::UnexpectedFormat {
+                layer_id: id(),
+                element: "location"
+            }
         );
     }
 

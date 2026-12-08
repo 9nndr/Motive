@@ -1,32 +1,62 @@
 //! Apply import-tested edits to a copy of an Alight Motion XML export.
-//! Usage: am-edit SOURCE OUT [--title TEXT] [--rotation LAYER_ID XML_DEGREES]...
+//! Usage: am-edit SOURCE OUT EDIT...
+//! Edits: --title TEXT | --rotation ID XML_DEGREES | --location ID X Y | --opacity ID 0..1
+//!        --fill ID RRGGBB | --scale ID X Y | --skew ID X_RAD Y_RAD
 //! OUT must not exist yet; the source is never written.
 
 use am_core::edit::{Edit, apply};
 use std::io::Write;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: am-edit SOURCE OUT [--title TEXT] [--rotation LAYER_ID XML_DEGREES]...";
+const USAGE: &str = "usage: am-edit SOURCE OUT EDIT...
+edits: --title TEXT | --rotation ID XML_DEGREES | --location ID X Y | --opacity ID 0..1
+       --fill ID RRGGBB | --scale ID X Y | --skew ID X_RAD Y_RAD";
 
 fn parse_edits(args: &[String]) -> Result<Vec<Edit>, String> {
     let mut edits = Vec::new();
     let mut it = args.iter();
-    while let Some(flag) = it.next() {
-        match flag.as_str() {
-            "--title" => edits.push(Edit::SetSceneTitle(
-                it.next().ok_or("--title needs TEXT")?.clone(),
-            )),
-            "--rotation" => {
-                let id = it.next().ok_or("--rotation needs LAYER_ID")?.clone();
-                let deg = it.next().ok_or("--rotation needs XML_DEGREES")?;
-                let xml_degrees = deg.parse().map_err(|_| format!("not a number: {deg}"))?;
-                edits.push(Edit::SetShapeRotation {
-                    layer_id: id,
-                    xml_degrees,
-                });
+    let mut next = |what: &str| it.next().cloned().ok_or(format!("missing {what}"));
+    let number = |s: String| s.parse::<f64>().map_err(|_| format!("not a number: {s}"));
+    while let Ok(flag) = next("option") {
+        let edit = match flag.as_str() {
+            "--title" => Edit::SetSceneTitle(next("TEXT")?),
+            "--rotation" => Edit::SetShapeRotation {
+                layer_id: next("ID")?,
+                xml_degrees: number(next("XML_DEGREES")?)?,
+            },
+            "--location" => Edit::SetShapeLocation {
+                layer_id: next("ID")?,
+                x: number(next("X")?)?,
+                y: number(next("Y")?)?,
+            },
+            "--opacity" => Edit::SetShapeOpacity {
+                layer_id: next("ID")?,
+                opacity: number(next("OPACITY")?)?,
+            },
+            "--fill" => {
+                let layer_id = next("ID")?;
+                let hex = next("RRGGBB")?;
+                let digits = hex.trim_start_matches('#');
+                if digits.len() != 6 {
+                    return Err(format!("not RRGGBB: {hex}"));
+                }
+                let rgb =
+                    u32::from_str_radix(digits, 16).map_err(|_| format!("not RRGGBB: {hex}"))?;
+                Edit::SetShapeFillColor { layer_id, rgb }
             }
-            other => return Err(format!("unknown option {other}")),
-        }
+            "--scale" => Edit::SetShapeScale {
+                layer_id: next("ID")?,
+                x: number(next("X")?)?,
+                y: number(next("Y")?)?,
+            },
+            "--skew" => Edit::SetShapeSkew {
+                layer_id: next("ID")?,
+                x: number(next("X_RAD")?)?,
+                y: number(next("Y_RAD")?)?,
+            },
+            other => return Err(format!("unknown option {other}\n{USAGE}")),
+        };
+        edits.push(edit);
     }
     Ok(edits)
 }

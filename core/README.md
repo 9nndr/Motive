@@ -27,12 +27,17 @@ cargo run --bin am-diff -- BEFORE.xml AFTER.xml
 `edit::apply` is the generator. It only offers edits that passed an import test in Alight Motion, and each one changes the value of an attribute that already exists:
 
 - `SetSceneTitle`: the root scene title (exp-009).
-- `SetShapeRotation`: the static rotation of a top-level shape, in XML degrees. The app UI shows the opposite sign (exp-009).
+- `SetShapeRotation`: static rotation in XML degrees. The app UI shows the opposite sign (exp-009).
+- `SetShapeLocation`: static x and y; z is kept as written (exp-010).
+- `SetShapeOpacity`: static opacity, 0 to 1 (exp-010).
+- `SetShapeFillColor`: opaque RGB fill of a color-filled shape, written as `#ffrrggbb` (exp-010).
+- `SetShapeScale`: static scale multipliers above 0 (exp-010).
+- `SetShapeSkew`: static skew in radians (exp-010).
 
-It refuses anything else with a reason, for example a shape with no rotation element yet, keyframed rotation, or a layer inside a group. It edits a copy, re-parses the result and diffs it against the source; if anything other than the planned values changed, it refuses. Only the bytes of the edited values change.
+All of them target top-level shape layers only. It refuses anything else with a reason, for example an element the shape does not have yet, a keyframed value, a value outside the tested range, or a layer inside a group. It edits a copy, re-parses the result and diffs it against the source; if anything other than the planned values changed, it refuses. Only the bytes of the edited values change.
 
 ```sh
-cargo run --bin am-edit -- SOURCE.xml OUT.xml --title "New title" --rotation LAYER_ID -90
+cargo run --bin am-edit -- SOURCE.xml OUT.xml --title "New title" --rotation LAYER_ID -90 --fill LAYER_ID 0000ff
 ```
 
 `am-edit` will not write to a file that already exists, so it cannot overwrite the source or an earlier output.

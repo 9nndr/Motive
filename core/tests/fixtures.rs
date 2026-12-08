@@ -280,3 +280,63 @@ fn generator_reproduces_the_import_tested_file() {
     .unwrap();
     assert!(out == expected);
 }
+
+/// exp-010: the generator reproduces the multi-edit file Alight Motion imported, and the app's
+/// re-export of it differs only in volatile values.
+#[test]
+fn generator_reproduces_exp010_file() {
+    use am_core::diff::diff;
+    use am_core::edit::{Edit, apply};
+    let source = std::fs::read(
+        fixtures()
+            .join("anonymized")
+            .join(PROFILE)
+            .join("14-transforms.xml"),
+    )
+    .unwrap();
+    let id = |s: &str| s.to_string();
+    let out = apply(
+        &source,
+        &[
+            Edit::SetSceneTitle("16-import-multi".into()),
+            Edit::SetShapeLocation {
+                layer_id: id("1787713697462"),
+                x: 300.0,
+                y: 500.0,
+            },
+            Edit::SetShapeOpacity {
+                layer_id: id("1787713697465"),
+                opacity: 0.2,
+            },
+            Edit::SetShapeFillColor {
+                layer_id: id("1787713697468"),
+                rgb: 0x0000ff,
+            },
+            Edit::SetShapeScale {
+                layer_id: id("1787713697463"),
+                x: 1.5,
+                y: 0.5,
+            },
+            Edit::SetShapeSkew {
+                layer_id: id("1787713697466"),
+                x: std::f64::consts::FRAC_PI_6, // 30 degrees; written with six decimals as 0.523599
+                y: 0.0,
+            },
+        ],
+    )
+    .unwrap();
+    let expected = std::fs::read(
+        fixtures()
+            .join("generated")
+            .join(PROFILE)
+            .join("16-import-multi.xml"),
+    )
+    .unwrap();
+    assert!(out == expected);
+    let changes = diff(
+        &Document::parse(&out).unwrap(),
+        &load("16-import-multi-reexport.xml"),
+    );
+    assert_eq!(changes.len(), 2, "{changes:#?}");
+    assert!(changes.iter().all(|c| c.volatile.is_some()));
+}
