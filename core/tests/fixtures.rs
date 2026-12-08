@@ -340,3 +340,66 @@ fn generator_reproduces_exp010_file() {
     assert_eq!(changes.len(), 2, "{changes:#?}");
     assert!(changes.iter().all(|c| c.volatile.is_some()));
 }
+
+/// exp-011: the generator adds missing transform elements exactly where and how Alight Motion
+/// writes them, reproducing the imported file byte for byte.
+#[test]
+fn generator_reproduces_exp011_added_elements() {
+    use am_core::diff::diff;
+    use am_core::edit::{Edit, apply};
+    let source = std::fs::read(
+        fixtures()
+            .join("anonymized")
+            .join(PROFILE)
+            .join("14-transforms.xml"),
+    )
+    .unwrap();
+    let id = |s: &str| s.to_string();
+    let out = apply(
+        &source,
+        &[
+            Edit::SetSceneTitle("17-import-add".into()),
+            Edit::SetShapeRotation {
+                layer_id: id("1787713697462"),
+                xml_degrees: -30.0,
+            },
+            Edit::SetShapeOpacity {
+                layer_id: id("1787713697468"),
+                opacity: 0.3,
+            },
+            Edit::SetShapeScale {
+                layer_id: id("1787713697464"),
+                x: 0.5,
+                y: 0.5,
+            },
+            Edit::SetShapeSkew {
+                layer_id: id("1787713697465"),
+                x: 15f64.to_radians(),
+                y: 0.0,
+            },
+            Edit::SetShapeOpacity {
+                layer_id: id("1787713697466"),
+                opacity: 0.7,
+            },
+            Edit::SetShapeRotation {
+                layer_id: id("1787713697463"),
+                xml_degrees: -60.0,
+            },
+        ],
+    )
+    .unwrap();
+    let expected = std::fs::read(
+        fixtures()
+            .join("generated")
+            .join(PROFILE)
+            .join("17-import-add.xml"),
+    )
+    .unwrap();
+    assert!(out == expected);
+    let changes = diff(
+        &Document::parse(&out).unwrap(),
+        &load("17-import-add-reexport.xml"),
+    );
+    assert_eq!(changes.len(), 2, "{changes:#?}");
+    assert!(changes.iter().all(|c| c.volatile.is_some()));
+}

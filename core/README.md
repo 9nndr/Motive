@@ -24,7 +24,7 @@ The parser rejects:
 cargo run --bin am-diff -- BEFORE.xml AFTER.xml
 ```
 
-`edit::apply` is the generator. It only offers edits that passed an import test in Alight Motion, and each one changes the value of an attribute that already exists:
+`edit::apply` is the generator. It only offers edits that passed an import test in Alight Motion:
 
 - `SetSceneTitle`: the root scene title (exp-009).
 - `SetShapeRotation`: static rotation in XML degrees. The app UI shows the opposite sign (exp-009).
@@ -34,7 +34,7 @@ cargo run --bin am-diff -- BEFORE.xml AFTER.xml
 - `SetShapeScale`: static scale multipliers above 0 (exp-010).
 - `SetShapeSkew`: static skew in radians (exp-010).
 
-All of them target top-level shape layers only. It refuses anything else with a reason, for example an element the shape does not have yet, a keyframed value, a value outside the tested range, or a layer inside a group. It edits a copy, re-parses the result and diffs it against the source; if anything other than the planned values changed, it refuses. Only the bytes of the edited values change.
+All of them target top-level shape layers only. When a shape's `<transform>` lacks a rotation, opacity, scale or skew, the generator adds it in the order the app writes (location, pivot, scale, skew, rotation, opacity) with the same indent and line endings as its siblings (exp-011). Location and fill color must already exist. It refuses anything else with a reason, for example a shape with no `<transform>`, a keyframed value, a value outside the tested range, or a layer inside a group. It edits a copy, re-parses the result and diffs it against the source; if anything other than the planned values changed, it refuses. Only the edited values and added lines change.
 
 ```sh
 cargo run --bin am-edit -- SOURCE.xml OUT.xml --title "New title" --rotation LAYER_ID -90 --fill LAYER_ID 0000ff
