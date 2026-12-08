@@ -8,6 +8,7 @@
 
 pub mod diff;
 pub mod edit;
+pub mod ffi;
 pub mod inspect;
 
 use quick_xml::events::{BytesEnd, BytesStart, Event};

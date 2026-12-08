@@ -3,5 +3,10 @@ name = "am_core"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+# cdylib for Android (.so), staticlib for iOS, lib for the Rust tests and tools.
+crate-type = ["lib", "cdylib", "staticlib"]
+
 [dependencies]
 quick-xml = "0.42.0"
+serde_json = "1.0.157"

@@ -35,7 +35,23 @@ Exit: a small set of effects/keyframe behaviors reproduced and documented with e
 
 Exit: at least one verified transformation imports into target Alight Motion version; source remains untouched.
 
-## Phase 4 — Local instruction interface
+## Phase 4 — Generation building blocks
+- Create video and image layers that use the user's own clips.
+- Cut and place clips on the timeline.
+- Create keyframes with easing (cubicBezier, bounce, step).
+- A small set of effects, each with its own experiment and import test (start with shake, exposure and motion blur).
+
+Exit: a generated project with the user's clips, cuts, keyframes and at least three verified effects imports and looks as planned.
+
+## Phase 5 — Reference video analysis (D-006)
+- On-device beat and onset detection from the reference audio.
+- Cut detection between frames.
+- Large motion: zoom pulses, shake, rotation.
+- A timing skeleton that maps only to operations from Phase 4; anything else is reported as unsupported.
+
+Exit: from one reference MP4 and the user's clips, the app builds a project whose cuts follow the reference beat and imports cleanly. No cloud processing.
+
+## Phase 6 — Local instruction interface
 - Chat-like UI.
 - Rule-based intent parser first.
 - Knowledge retrieval.
@@ -44,11 +60,10 @@ Exit: at least one verified transformation imports into target Alight Motion ver
 
 Exit: supported requests produce deterministic plans; unsupported requests are rejected; no external API calls.
 
-## Phase 5 — Advanced
+## Phase 7 — Advanced
 - Preset composition.
 - More effects/transitions.
 - Optional local model.
-- Video reference analysis as a separate subsystem.
 - Other editor formats via independent adapters.
 
-Do not start Phase 5 until project generation and compatibility are reliable.
+Do not start Phase 7 until project generation and compatibility are reliable.
