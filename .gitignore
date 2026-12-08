@@ -1,0 +1,5 @@
+.DS_Store
+# Raw exports hold personal filenames and device URIs; tests use fixtures/anonymized/.
+fixtures/raw/
+core/target/
+__pycache__/

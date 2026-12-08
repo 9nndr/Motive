@@ -1,0 +1,167 @@
+use am_core::Document;
+use am_core::inspect::inspect;
+use std::path::{Path, PathBuf};
+
+const PROFILE: &str = "android/5.0.273.1028427";
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures")
+}
+
+fn xml_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(xml_files(&p));
+        } else if p.extension().is_some_and(|x| x == "xml") {
+            out.push(p);
+        }
+    }
+    out.sort();
+    out
+}
+
+fn load(name: &str) -> Document {
+    let bytes = std::fs::read(fixtures().join("anonymized").join(PROFILE).join(name)).unwrap();
+    Document::parse(&bytes).unwrap()
+}
+
+#[test]
+fn anonymized_fixtures_round_trip_byte_for_byte() {
+    let files = xml_files(&fixtures().join("anonymized"));
+    assert!(
+        files.len() >= 10,
+        "expected the committed fixtures, found {}",
+        files.len()
+    );
+    for f in files {
+        let bytes = std::fs::read(&f).unwrap();
+        let doc = Document::parse(&bytes).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        assert!(
+            doc.to_bytes() == bytes,
+            "round trip changed {}",
+            f.display()
+        );
+    }
+}
+
+/// Raw exports and community files are not committed; this checks them when present locally.
+#[test]
+fn local_raw_corpus_round_trips_when_present() {
+    let files = xml_files(&fixtures().join("raw"));
+    eprintln!("raw corpus: {} files", files.len());
+    for f in files {
+        let bytes = std::fs::read(&f).unwrap();
+        let doc = Document::parse(&bytes).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        assert!(
+            doc.to_bytes() == bytes,
+            "round trip changed {}",
+            f.display()
+        );
+        assert!(
+            inspect(&doc).unknown_elements.is_empty(),
+            "unknown elements in {}",
+            f.display()
+        );
+    }
+}
+
+#[test]
+fn empty_scene() {
+    let i = inspect(&load("01-empty.xml"));
+    assert_eq!(i.scene.title.as_deref(), Some("01-empty"));
+    assert_eq!(i.scene.total_time.as_deref(), Some("0"));
+    assert_eq!(i.scene.fps.as_deref(), Some("60"));
+    assert_eq!(i.scene.amver.as_deref(), Some("1028427"));
+    assert_eq!(i.scene.amplatform.as_deref(), Some("android"));
+    assert!(i.layers.is_empty());
+    assert!(i.unknown_elements.is_empty());
+}
+
+#[test]
+fn image_and_audio_layers() {
+    let img = inspect(&load("02-image.xml"));
+    assert_eq!(img.layers.len(), 1);
+    let l = &img.layers[0];
+    assert_eq!(
+        (l.kind.as_str(), l.label.as_deref()),
+        ("shape", Some("image-01.jpg"))
+    );
+    assert_eq!(
+        (l.start_time.as_deref(), l.end_time.as_deref()),
+        (Some("0"), Some("2015"))
+    );
+
+    let aud = inspect(&load("04-audio.xml"));
+    assert_eq!(aud.layers.len(), 1);
+    assert_eq!(aud.layers[0].kind, "audio");
+}
+
+#[test]
+fn transforms_sample() {
+    let doc = load("14-transforms.xml");
+    let i = inspect(&doc);
+    let labels: Vec<_> = i.layers.iter().map(|l| l.label.clone().unwrap()).collect();
+    assert_eq!(
+        labels,
+        [
+            "control", "fillred", "kf3", "skewx20", "opa50", "rot45", "size100"
+        ]
+    );
+    let kf3 = i
+        .layers
+        .iter()
+        .find(|l| l.label.as_deref() == Some("kf3"))
+        .unwrap();
+    assert_eq!(kf3.keyframed, ["transform/location"]);
+    assert!(
+        i.layers
+            .iter()
+            .filter(|l| l.label.as_deref() != Some("kf3"))
+            .all(|l| l.keyframed.is_empty())
+    );
+
+    let rot = doc
+        .root()
+        .unwrap()
+        .elements()
+        .find(|e| e.attr("label").as_deref() == Some("rot45"))
+        .unwrap();
+    let value = rot
+        .child("transform")
+        .and_then(|t| t.child("rotation"))
+        .and_then(|r| r.attr("value"));
+    assert_eq!(value.as_deref(), Some("-45.000000"));
+}
+
+#[test]
+fn unknown_elements_are_counted_and_preserved() {
+    let src =
+        b"<scene title=\"t\"><shape id=\"1\"><futureThing a=\"b\" /></shape><mystery /></scene>";
+    let doc = Document::parse(src).unwrap();
+    let i = inspect(&doc);
+    assert_eq!(i.unknown_elements.get("futureThing"), Some(&1));
+    assert_eq!(i.unknown_elements.get("mystery"), Some(&1));
+    assert_eq!(i.layers.len(), 1);
+    assert_eq!(doc.to_bytes(), src.to_vec());
+}
+
+#[test]
+fn groups_effects_and_effect_keyframes() {
+    let src = br#"<scene><embedScene id="9" label="Group 1"><transform><location value="0,0,0" /></transform><effect id="com.alightcreative.effects.tile" locallyApplied="false"><property name="offs" type="vec2"><kf t="0" v="1,1" /></property></effect><scene><shape id="10" parent="9" /></scene></embedScene></scene>"#;
+    let i = inspect(&Document::parse(src).unwrap());
+    assert_eq!(i.layers.len(), 2);
+    assert_eq!(i.layers[0].effects, ["com.alightcreative.effects.tile"]);
+    assert_eq!(
+        i.layers[0].keyframed,
+        ["effect:com.alightcreative.effects.tile/offs"]
+    );
+    assert_eq!(
+        (i.layers[1].group_depth, i.layers[1].parent.as_deref()),
+        (1, Some("9"))
+    );
+}
