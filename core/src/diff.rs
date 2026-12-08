@@ -185,7 +185,7 @@ fn compare(a: &Element, b: &Element, path: &str, out: &mut Vec<Change>) {
 }
 
 /// Keys for sibling elements, in order. See the module docs.
-fn keys(elements: &[&Element]) -> Vec<String> {
+pub(crate) fn keys(elements: &[&Element]) -> Vec<String> {
     // Keyframes have no id and their document order can differ from time order (exp-008 obs-048),
     // so a <kf> is keyed by its rank in time among its siblings.
     let times: Vec<Option<f64>> = elements

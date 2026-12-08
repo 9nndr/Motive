@@ -248,3 +248,35 @@ fn generated_file_survives_import_and_reexport() {
     assert_eq!(changes.len(), 2, "{changes:#?}");
     assert!(changes.iter().all(|c| c.volatile.is_some()), "{changes:#?}");
 }
+
+/// The generator reproduces the exp-009 file that Alight Motion imported, byte for byte.
+#[test]
+fn generator_reproduces_the_import_tested_file() {
+    use am_core::edit::{Edit, apply};
+    let source = std::fs::read(
+        fixtures()
+            .join("anonymized")
+            .join(PROFILE)
+            .join("14-transforms.xml"),
+    )
+    .unwrap();
+    let out = apply(
+        &source,
+        &[
+            Edit::SetSceneTitle("15-import-test".into()),
+            Edit::SetShapeRotation {
+                layer_id: "1787713697464".into(),
+                xml_degrees: -90.0,
+            },
+        ],
+    )
+    .unwrap();
+    let expected = std::fs::read(
+        fixtures()
+            .join("generated")
+            .join(PROFILE)
+            .join("15-import-test.xml"),
+    )
+    .unwrap();
+    assert!(out == expected);
+}

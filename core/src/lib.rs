@@ -7,6 +7,7 @@
 //! Evidence for this format profile: Android 5.0.273.1028427, `fixtures/experiments/exp-001` to `exp-006`.
 
 pub mod diff;
+pub mod edit;
 pub mod inspect;
 
 use quick_xml::events::{BytesEnd, BytesStart, Event};
@@ -108,6 +109,61 @@ impl Element {
     pub fn child(&self, name: &str) -> Option<&Element> {
         self.elements().find(|e| e.name() == name)
     }
+
+    /// Replace the value of an existing attribute. Only the value's bytes change; attribute order,
+    /// spacing, quote style and a trailing space before `/>` stay as read. Returns false if the
+    /// attribute is absent.
+    pub fn set_attr(&mut self, key: &str, value: &str) -> bool {
+        let content: &str = self.start.as_ref();
+        let name_len = self.start.name().as_ref().len();
+        let b = content.as_bytes();
+        let skip_ws = |mut i: usize| {
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            i
+        };
+        let mut i = name_len;
+        loop {
+            i = skip_ws(i);
+            let key_start = i;
+            while i < b.len() && b[i] != b'=' && !b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let key_end = i;
+            i = skip_ws(i);
+            if i >= b.len() || b[i] != b'=' {
+                return false;
+            }
+            i = skip_ws(i + 1);
+            let Some(&quote) = b.get(i).filter(|q| **q == b'"' || **q == b'\'') else {
+                return false;
+            };
+            let value_start = i + 1;
+            let Some(len) = b[value_start..].iter().position(|c| *c == quote) else {
+                return false;
+            };
+            let value_end = value_start + len;
+            if &content[key_start..key_end] == key {
+                let escaped = quick_xml::escape::escape(value);
+                let new = format!(
+                    "{}{escaped}{}",
+                    &content[..value_start],
+                    &content[value_end..]
+                );
+                self.start = BytesStart::from_content(new, name_len);
+                return true;
+            }
+            i = value_end + 1;
+        }
+    }
+
+    pub fn elements_mut(&mut self) -> impl Iterator<Item = &mut Element> {
+        self.children.iter_mut().filter_map(|n| match n {
+            Node::Element(e) => Some(e),
+            Node::Other(_) => None,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +256,31 @@ impl Document {
             Node::Element(e) => Some(e),
             Node::Other(_) => None,
         })
+    }
+
+    pub fn root_mut(&mut self) -> Option<&mut Element> {
+        self.nodes.iter_mut().find_map(|n| match n {
+            Node::Element(e) => Some(e),
+            Node::Other(_) => None,
+        })
+    }
+
+    /// Element at a key path as `diff` prints it, e.g. `scene/shape[id=1]/transform/rotation`.
+    // shortcut: splits on '/', so a key whose id or name contains '/' cannot be addressed; none seen in samples, upgrade if one appears.
+    pub fn find_mut(&mut self, path: &str) -> Option<&mut Element> {
+        let mut parts = path.split('/');
+        let mut el = self.root_mut()?;
+        if diff::keys(&[&*el])[0] != parts.next()? {
+            return None;
+        }
+        for part in parts {
+            let idx = diff::keys(&el.elements().collect::<Vec<_>>())
+                .iter()
+                .position(|k| k == part)?;
+            let current = el;
+            el = current.elements_mut().nth(idx)?;
+        }
+        Some(el)
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
