@@ -232,3 +232,19 @@ fn edits_in_the_same_project_diff_cleanly() {
         }
     );
 }
+
+/// exp-009: Alight Motion imported our edited file and its re-export differs only in volatile values.
+#[test]
+fn generated_file_survives_import_and_reexport() {
+    use am_core::diff::diff;
+    let path = fixtures()
+        .join("generated")
+        .join(PROFILE)
+        .join("15-import-test.xml");
+    let bytes = std::fs::read(path).unwrap();
+    let generated = Document::parse(&bytes).unwrap();
+    assert!(generated.to_bytes() == bytes);
+    let changes = diff(&generated, &load("15-import-test-reexport.xml"));
+    assert_eq!(changes.len(), 2, "{changes:#?}");
+    assert!(changes.iter().all(|c| c.volatile.is_some()), "{changes:#?}");
+}
