@@ -3,7 +3,9 @@
 //! Child elements are matched by key, not by position: `tag[id=...]` when the element has an `id`
 //! attribute (layer ids are stable across re-exports, exp-004 obs-019; effects carry their effect
 //! id), `tag[name=...]` for named elements such as `<property>`, otherwise the tag alone. A `#n`
-//! suffix separates repeats of the same key among siblings. Comparing two separately created
+//! suffix separates repeats of the same key among siblings. `<kf>` elements are keyed by their
+//! rank in time (`kf[time-order=2]`), so dragging a keyframe past another shows as changed `t`
+//! values plus an order change. Comparing two separately created
 //! projects therefore shows their layers as removed and added, because their ids differ (exp-002).
 //!
 //! Changes known to happen on every export are flagged `volatile`, with the evidence, and are
@@ -184,11 +186,31 @@ fn compare(a: &Element, b: &Element, path: &str, out: &mut Vec<Change>) {
 
 /// Keys for sibling elements, in order. See the module docs.
 fn keys(elements: &[&Element]) -> Vec<String> {
+    // Keyframes have no id and their document order can differ from time order (exp-008 obs-048),
+    // so a <kf> is keyed by its rank in time among its siblings.
+    let times: Vec<Option<f64>> = elements
+        .iter()
+        .map(|e| {
+            (e.name() == "kf")
+                .then(|| e.attr("t")?.parse().ok())
+                .flatten()
+        })
+        .collect();
+    let mut by_time: Vec<usize> = (0..elements.len())
+        .filter(|&i| times[i].is_some())
+        .collect();
+    by_time.sort_by(|&a, &b| times[a].partial_cmp(&times[b]).unwrap().then(a.cmp(&b)));
+    let mut rank = vec![0; elements.len()];
+    for (r, &i) in by_time.iter().enumerate() {
+        rank[i] = r + 1;
+    }
     let mut seen: HashMap<String, usize> = HashMap::new();
     elements
         .iter()
-        .map(|e| {
+        .enumerate()
+        .map(|(i, e)| {
             let base = match (e.attr("id"), e.attr("name")) {
+                _ if rank[i] > 0 => format!("kf[time-order={}]", rank[i]),
                 (Some(id), _) => format!("{}[id={id}]", e.name()),
                 (None, Some(n)) => format!("{}[name={n}]", e.name()),
                 (None, None) => e.name(),
@@ -329,6 +351,38 @@ mod tests {
         assert_eq!(c[0].volatile, Some(VOLATILE_HEADER));
         let c = d(a, &a.replace("5.0", "5.1"));
         assert_eq!(c[0].volatile, None);
+    }
+
+    #[test]
+    fn keyframes_match_by_time_order_not_document_order() {
+        let c = d(
+            r#"<location><kf t="0.1" v="0" /><kf t="0.5" v="0" /><kf t="0.9" v="0" /></location>"#,
+            r#"<location><kf t="0.1" v="0" /><kf t="0.9" v="0" e="step" /><kf t="0.5" v="7" /></location>"#,
+        );
+        let kinds: Vec<_> = c.iter().map(|c| (c.path.as_str(), &c.kind)).collect();
+        assert!(matches!(kinds[0].1, ChangeKind::OrderChanged { .. }));
+        assert_eq!(
+            kinds[1],
+            (
+                "location/kf[time-order=2]",
+                &ChangeKind::AttrChanged {
+                    name: "v".into(),
+                    old: "0".into(),
+                    new: "7".into()
+                }
+            )
+        );
+        assert_eq!(
+            kinds[2],
+            (
+                "location/kf[time-order=3]",
+                &ChangeKind::AttrAdded {
+                    name: "e".into(),
+                    value: "step".into()
+                }
+            )
+        );
+        assert_eq!(c.len(), 3);
     }
 
     #[test]

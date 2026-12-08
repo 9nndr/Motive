@@ -196,3 +196,39 @@ fn adding_an_image_shows_media_and_layer() {
             new: "2015".into()
         }));
 }
+
+/// exp-007: same project edited between exports, so every layer matches by id.
+#[test]
+fn edits_in_the_same_project_diff_cleanly() {
+    use am_core::diff::{ChangeKind, diff};
+    let real = |a, b| {
+        diff(&load(a), &load(b))
+            .into_iter()
+            .filter(|c| c.volatile.is_none())
+            .collect::<Vec<_>>()
+    };
+    let ab = real("14-transforms.xml", "14-transforms-a.xml");
+    let paths: Vec<_> = ab.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "scene/shape[id=1787713697467]/transform/location/kf[time-order=1]",
+            "scene/shape[id=1787713697467]/transform/location/kf[time-order=3]",
+            "scene/shape[id=1787713697466]/transform/skew",
+            "scene/shape[id=1787713697464]/transform/rotation",
+        ]
+    );
+    let bc = real("14-transforms-a.xml", "14-transforms-b.xml");
+    assert_eq!(bc.len(), 1);
+    assert_eq!(
+        bc[0].path,
+        "scene/shape[id=1787713697467]/transform/location/kf[time-order=2]"
+    );
+    assert_eq!(
+        bc[0].kind,
+        ChangeKind::AttrAdded {
+            name: "e".into(),
+            value: "cubicBezier 0.42 0.0 0.58 1.0".into()
+        }
+    );
+}
