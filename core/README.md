@@ -18,6 +18,12 @@ The parser rejects:
 
 `inspect::inspect` returns the scene settings, every layer (including layers inside groups), each layer's effect ids and which values are keyframed. Element names that do not appear in our evidence are counted in `unknown_elements`; nothing is guessed about them. Attribute values are returned as strings, exactly as written.
 
+`diff::diff` compares two exports structurally. Child elements are matched by `id` (layers, effects), by `name` (properties), or by tag, so a moved layer shows up as an order change and not as a pile of edits. Changes that happen on every export (the `Exported:` line in the header comment, `scene@modifiedTime`, `media@infoUpdated`) are still reported, flagged volatile with the experiment that showed it. Two projects created separately have different layer ids, so their layers show as removed and added.
+
+```sh
+cargo run --bin am-diff -- BEFORE.xml AFTER.xml
+```
+
 ## Tests
 
 ```sh

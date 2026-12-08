@@ -165,3 +165,34 @@ fn groups_effects_and_effect_keyframes() {
         (1, Some("9"))
     );
 }
+
+#[test]
+fn reexport_of_unchanged_project_has_only_volatile_changes() {
+    use am_core::diff::diff;
+    for (a, b, expected) in [
+        ("01-empty.xml", "01-empty-reexport.xml", 2),
+        ("02-image.xml", "02-image-reexport.xml", 3),
+    ] {
+        let c = diff(&load(a), &load(b));
+        assert_eq!(c.len(), expected, "{a} vs {b}: {c:#?}");
+        assert!(c.iter().all(|c| c.volatile.is_some()), "{a} vs {b}: {c:#?}");
+    }
+}
+
+#[test]
+fn adding_an_image_shows_media_and_layer() {
+    use am_core::diff::{ChangeKind, diff};
+    let c = diff(&load("01-empty.xml"), &load("02-image.xml"));
+    let added: Vec<_> = c
+        .iter()
+        .filter(|c| c.kind == ChangeKind::ElementAdded)
+        .map(|c| c.path.as_str())
+        .collect();
+    assert_eq!(added, ["scene/media", "scene/shape[id=1787713697455]"]);
+    assert!(c.iter().any(|c| c.kind
+        == ChangeKind::AttrChanged {
+            name: "totalTime".into(),
+            old: "0".into(),
+            new: "2015".into()
+        }));
+}

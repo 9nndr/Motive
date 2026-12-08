@@ -6,6 +6,7 @@
 //!
 //! Evidence for this format profile: Android 5.0.273.1028427, `fixtures/experiments/exp-001` to `exp-006`.
 
+pub mod diff;
 pub mod inspect;
 
 use quick_xml::events::{BytesEnd, BytesStart, Event};
@@ -83,6 +84,18 @@ impl Element {
                     .ok()
                     .map(|v| v.into_owned())
             })
+    }
+
+    /// All attributes in document order, normalized like [`Element::attr`].
+    pub fn attrs(&self) -> Vec<(String, String)> {
+        self.start
+            .attributes()
+            .flatten()
+            .filter_map(|a| {
+                let v = a.normalized_value(XmlVersion::Explicit1_0).ok()?;
+                Some((AsRef::<str>::as_ref(&a.key).to_owned(), v.into_owned()))
+            })
+            .collect()
     }
 
     pub fn elements(&self) -> impl Iterator<Item = &Element> {
