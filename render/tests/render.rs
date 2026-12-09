@@ -227,7 +227,7 @@ fn unsupported_parts_are_reported() {
         <effect id="com.alightcreative.effect.growparts" />
         <effect id="com.alightcreative.effects.cube2" />
       </shape>
-      <text id="3" startTime="0" endTime="9" label="hello" />
+      <text id="3" startTime="0" endTime="9" label="hello" fillType="color" font="imported?name=missing.ttf"><content>hi</content></text>
     </scene>"##;
     let (scene, _) = read_project(&Document::parse(src).unwrap()).unwrap();
     let f = Renderer::new().unwrap().render(&scene, &assets, 0).unwrap();
@@ -239,7 +239,7 @@ fn unsupported_parts_are_reported() {
             "shape ``: effect com.alightcreative.effects.repeat: app-code effect, not run yet",
             "shape ``: effect com.alightcreative.effect.growparts: built-in script com.alightcreative.script.growparts, not run yet",
             "shape ``: effect com.alightcreative.effects.cube2: 3D vertex shader, not run yet",
-            "text `hello`: layer type not rendered yet",
+            "text `hello`: font missing.ttf not in the assets' fonts folder",
         ]
     );
 }
@@ -282,7 +282,7 @@ fn viewer_c_abi_opens_renders_and_edits() {
       <shape id="1" startTime="0" endTime="500" fillType="color" s=".rect">
         <transform><location value="1.0,1.0,0.0" /></transform>
         <fillColor value="#ffff0000" /><property name="size" type="vec2" value="1.0,1.0" /></shape>
-      <text id="2" startTime="0" endTime="800" /></scene>"##;
+      <text id="2" startTime="0" endTime="800" fillType="color" font="imported?name=missing.ttf"><content>x</content></text></scene>"##;
     let assets = CString::new(dir.to_str().unwrap()).unwrap();
     let mut viewer = std::ptr::null_mut();
     let info = json(unsafe { am_viewer_open(src.as_ptr(), src.len(), assets.as_ptr(), std::ptr::null(), &mut viewer) });
@@ -291,7 +291,7 @@ fn viewer_c_abi_opens_renders_and_edits() {
     let mut rgba = vec![0u8; 4 * 2 * 4];
     let r = json(unsafe { am_viewer_render(viewer, 100, rgba.as_mut_ptr(), rgba.len()) });
     assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(r["skipped"][0], "text ``: layer type not rendered yet");
+    assert_eq!(r["skipped"][0], "text ``: font missing.ttf not in the assets' fonts folder");
     assert_eq!((&rgba[0..4], &rgba[12..16]), (&[255, 0, 0, 255][..], &[0, 0, 255, 255][..]));
     let r = json(unsafe { am_viewer_render(viewer, 100, rgba.as_mut_ptr(), 3) });
     assert_eq!(r["ok"], false);
@@ -581,4 +581,34 @@ fn drawing_layers_draw_their_strokes() {
     assert_eq!(f.pixel(25, 42), [0, 255, 0, 255], "fill, its alpha left out");
     assert_eq!(f.pixel(63, 45), [0, 0, 0, 255], "thin brush start");
     assert_eq!(f.pixel(87, 45), [0, 0, 255, 255], "wide brush end");
+}
+
+/// Text with AM's default font, Roboto 400, from the assets' `fonts` folder: Android's bitmap of the
+/// layout, and outlines once the layer is scaled past 2.
+#[test]
+fn text_layers_draw_their_glyphs() {
+    let Some(assets) = assets() else { return };
+    if !assets.fonts.contains_key("Roboto-400.ttf") {
+        return;
+    }
+    let text = |scale: f32| {
+        format!(
+            r##"<scene width="100" height="100" fps="30" bgcolor="#ff000000">
+              <text id="1" startTime="0" endTime="1000" fillType="color" size="{}" font="" wrapWidth="100" align="center">
+                <transform><location value="50.0,50.0,0.0" /><scale value="{scale},{scale}" /></transform>
+                <fillColor value="#ffffffff" /><content>I</content></text></scene>"##,
+            30.0 / scale
+        )
+    };
+    let r = Renderer::new().unwrap();
+    for scale in [1.0, 3.0] {
+        let (scene, unread) = read_project(&Document::parse(text(scale).as_bytes()).unwrap()).unwrap();
+        assert!(unread.is_empty(), "{unread:?}");
+        let f = r.render(&scene, &assets, 0).unwrap();
+        assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+        // A 90 px "I": a stem about 9 px wide, centered, white through.
+        let lit = (0..100).filter(|&y| f.pixel(50, y) == [255, 255, 255, 255]).count();
+        assert!((55..75).contains(&lit), "scale {scale}: {lit} white rows in the stem");
+        assert_eq!(f.pixel(30, 50), [0, 0, 0, 255], "scale {scale}: beside the stem");
+    }
 }

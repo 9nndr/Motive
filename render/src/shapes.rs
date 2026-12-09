@@ -45,6 +45,8 @@ pub struct Assets {
     contexts: RefCell<HashMap<String, Context>>,
     /// Effect script contexts by effect id.
     pub(crate) fx_contexts: RefCell<HashMap<String, Context>>,
+    /// Font files from the `fonts` folder next to `shapes/`, by file name; the APK ships none.
+    pub fonts: HashMap<String, Vec<u8>>,
 }
 
 impl Assets {
@@ -93,7 +95,13 @@ impl Assets {
         }
         let runtime = Runtime::new().map_err(|e| e.to_string())?;
         let effects = crate::effects::load(&dir.join("effects"))?;
-        Ok(Assets { shapes, effects, runtime, contexts: Default::default(), fx_contexts: Default::default() })
+        let fonts = std::fs::read_dir(dir.join("fonts"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|f| Some((f.file_name().into_string().ok()?, std::fs::read(f.path()).ok()?)))
+            .collect();
+        Ok(Assets { shapes, effects, runtime, contexts: Default::default(), fx_contexts: Default::default(), fonts })
     }
 
     pub fn has_shape(&self, id: &str) -> bool {

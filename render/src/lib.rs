@@ -8,10 +8,11 @@ pub mod effects;
 pub mod ffi;
 pub mod scripts;
 pub mod shapes;
+pub mod text;
 
 use am_core::model::eval::{Affine, Env, TransformValue, frame_middle_ms, frame_number, retime_nested};
 use am_core::model::shape::{Direction, DrawingTool, EdgeDecoration, EdgeKind, GradientType, Stroke};
-use am_core::model::{Color, ElementKind, FillType, MediaFillMode, Scene, SceneElement};
+use am_core::model::{Align, Color, ElementKind, FillType, MediaFillMode, Scene, SceneElement};
 use effects::{EffectDef, Iterations, LayerSpace, ParamKind, TexSrc, UValue};
 use lyon_tessellation::math::point;
 use lyon_tessellation::path::Path;
@@ -131,10 +132,10 @@ fn ramp(st: vec2<f32>, kind: f32) -> vec4<f32> {
     if kind == 0.0 {
         return dst * v.color;
     }
-    // AM's group quad runs `st` up from the bottom edge.
+    // AM's group quad runs `st` up from the bottom edge; a text bitmap's (`kind.z` 1) runs down.
     var src = grad.color_start;
     if kind > 4.0 {
-        src = ramp(vec2<f32>(v.uv.x, 1.0 - v.uv.y), kind);
+        src = ramp(vec2<f32>(v.uv.x, select(1.0 - v.uv.y, v.uv.y, grad.kind.z == 1.0)), kind);
     }
     return (src * dst.a + dst * (1.0 - src.a) * vec4<f32>(1.0, 1.0, 1.0, dst.a)) * grad.kind.y;
 }
@@ -215,6 +216,9 @@ struct Layer<'a> {
     group: Option<(&'a Scene, At)>,
     /// A drawing's strokes and the opacity its layer composites them with.
     drawing: Option<(Vec<Mark>, f32)>,
+    /// A text's glyphs as AM rasterizes them (`getTextBitmap`): outlines in a bitmap of this size,
+    /// which is the fill texture.
+    glyphs: Option<(Vec<Outline>, [u32; 2])>,
 }
 
 /// One stroke of a drawing layer, as `DrawingElementTypeImpl.render` draws it.
@@ -385,7 +389,16 @@ impl Renderer {
                     let clear = wgpu::Color { r: bg.r as f64, g: bg.g as f64, b: bg.b as f64, a: bg.a as f64 };
                     Some((Rc::new(self.draw_scene(enc, inner, assets, at, clear, skipped)?), MediaFillMode::Stretch))
                 }
-                None => None,
+                // Android draws the glyphs black; `tex2d_solid` paints the fill color over them.
+                None => match &layer.glyphs {
+                    Some((glyphs, size)) => {
+                        let mut geo = VertexBuffers::new();
+                        fill(glyphs, &Affine::IDENTITY, [0.0, 0.0, 0.0, 1.0], &|_| [0.5, 0.5], &mut geo)?;
+                        let draws = [(geo.vertices, &geo.indices[..], &self.white, [0.0; 16], &self.fill)];
+                        Some((Rc::new(self.draw_geos(enc, &draws, size[0], size[1], SAMPLES)), MediaFillMode::Stretch))
+                    }
+                    None => None,
+                },
             },
         };
         let b = layer.bounds;
@@ -563,7 +576,11 @@ impl Renderer {
                 continue;
             } else if def.groups.is_empty() {
                 // Script-only effects already ran in `prepare`; a drawing's own in `drawing_marks`.
-                let drawn = matches!(layer.e.kind, ElementKind::Drawing(_)) && [PROGRESS, TAPER, STROKE_COLOR].contains(&fx.id.as_str());
+                let drawn = match layer.e.kind {
+                    ElementKind::Drawing(_) => [PROGRESS, TAPER, STROKE_COLOR].contains(&fx.id.as_str()),
+                    ElementKind::Text(_) => fx.id == TEXT_SPACING,
+                    _ => false,
+                };
                 if def.scripts.is_empty() && !drawn {
                     skip("app-code effect, not run yet");
                 }
@@ -1005,7 +1022,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     }
     let name = format!("{} `{}`", kind_name(&e.kind), e.label);
     let group = match &e.kind {
-        ElementKind::Shape { .. } | ElementKind::Drawing(_) => None,
+        ElementKind::Shape { .. } | ElementKind::Drawing(_) | ElementKind::Text(_) => None,
         ElementKind::Nested { scene: inner, .. } => {
             // `NestedSceneElementTypeImpl.render` draws nothing for a scene shorter than half a frame.
             let total = inner.elements.iter().map(|c| c.end_time).max().unwrap_or(0);
@@ -1044,16 +1061,56 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         ElementKind::Drawing(strokes) => Some(strokes.as_slice()),
         _ => None,
     };
-    let path_stroke = e.stroke.as_ref().filter(|s| s.enabled && shape);
+    let text = match &e.kind {
+        ElementKind::Text(t) => Some(t),
+        _ => None,
+    };
+    // `TextElementTypeImpl` strokes its glyph outlines through `StrokeKt.drawStroke` too.
+    let path_stroke = e.stroke.as_ref().filter(|s| s.enabled && (shape || text.is_some()));
     let centered: Vec<_> = e.borders.iter().filter(|b| b.enabled && b.direction == Direction::Centered && shape).collect();
     if (path_stroke.is_some() || !centered.is_empty()) && e.effects.iter().any(|f| !f.hidden && f.id == "com.alightcreative.effects.drawing.progress") {
         skip("drawing.progress trim".into());
     }
     let env = Env::for_element(e, t_ms, at.root_fphs);
     let color = e.fill_color.at(&env);
+    let layout = match text {
+        // AM draws blank text, or text with neither fill nor stroke, as nothing.
+        Some(t) if t.content.trim().is_empty() || (e.fill_type == FillType::None && path_stroke.is_none()) => return Ok(None),
+        Some(t) if t.align == Align::Justify => {
+            skip("justified text, which AM's renderer throws on".into());
+            return Ok(None);
+        }
+        Some(t) => {
+            let file = text::font_file(&t.font);
+            let Some(font) = assets.fonts.get(&file) else {
+                skip(format!("font {file} not in the assets' fonts folder"));
+                return Ok(None);
+            };
+            // `StyleParams.forElement`: letter spacing in em and the line spacing multiplier.
+            let spacing = |name, default| fx_param(e, assets, &env, TEXT_SPACING, name).map_or(default, |v| v[0]);
+            let size = t.size * 3.0;
+            match text::TextLayout::new(font, &t.content, size, spacing("letterspacing", 0.0), t.wrap_width, spacing("linespacing", 1.0)) {
+                Some(l) => Some(l),
+                None => {
+                    skip(format!("font {file} does not parse"));
+                    return Ok(None);
+                }
+            }
+        }
+        None => None,
+    };
     let image = match e.fill_type {
         // `DrawingElementTypeImpl.render` leaves the fill out.
         _ if drawing.is_some() => None,
+        _ if text.is_some() => match e.fill_type {
+            FillType::Media => {
+                skip("media fill on text, not done yet".into());
+                return Ok(None);
+            }
+            // AM throws on it.
+            FillType::Intrinsic => return Ok(None),
+            _ => None,
+        },
         _ if group.is_some() => match e.fill_type {
             // AM draws a group's frame only with these fills.
             FillType::Intrinsic | FillType::Color | FillType::Gradient => None,
@@ -1092,12 +1149,14 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
             return Ok(None);
         }
         ElementKind::Shape { path, .. } => shapes::path_outline(path, &env),
-        ElementKind::Drawing(_) => Vec::new(),
+        ElementKind::Drawing(_) | ElementKind::Text(_) => Vec::new(),
         _ => unreachable!(),
     };
-    let bounds = match drawing {
-        Some(strokes) => strokes.iter().map(stroke_bounds).fold([0.0; 4], union),
-        None => bounds(&outlines),
+    let bounds = match (drawing, &layout) {
+        (Some(strokes), _) => strokes.iter().map(stroke_bounds).fold([0.0; 4], union),
+        // `getTextDimensions`: the wrap width by the layout's height, centered.
+        (_, Some(l)) => [-l.width as f32 / 2.0, -l.height as f32 / 2.0, l.width as f32 / 2.0, l.height as f32 / 2.0],
+        _ => bounds(&outlines),
     };
     let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
     let prev_env = Env { time: env.previous_time, ..env };
@@ -1142,16 +1201,32 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     let decorated = e.borders.iter().any(|b| b.enabled) || e.shadow.as_ref().is_some_and(|s| s.enabled);
     let o = if (e.blending != "normal" || clipped) && !shader_fx && !decorated { tv.opacity } else { 1.0 };
     let a = c.a * o;
+    // `TextElementTypeImpl.render` fills the glyph outlines when they are stroked, scaled past 2 or
+    // transformed per letter; otherwise it draws Android's bitmap of the text over the bounds.
+    let shows = |id: &str| e.effects.iter().any(|f| !f.hidden && f.id == id);
+    let (outlines, glyphs) = match &layout {
+        Some(l) if tv.scale[0] > 2.0 || tv.scale[1] > 2.0 || path_stroke.is_some() || shows(TEXT_TRANSFORM) || shows(PROGRESS) => {
+            (l.path_outlines(text.expect("a text layer").align), None)
+        }
+        Some(l) => {
+            let k = |x, y| shapes::Knot { p: [x, y], handle_in: None, handle_out: None };
+            let quad = Outline { knots: vec![k(bounds[0], bounds[1]), k(bounds[2], bounds[1]), k(bounds[2], bounds[3]), k(bounds[0], bounds[3])], closed: true, exclude: false };
+            (vec![quad], Some((l.bitmap_outlines(text.expect("a text layer").align), [l.width.max(1) as u32, l.height.max(1) as u32])))
+        }
+        None => (outlines, None),
+    };
+    // A group or a text bitmap: a texture painted by `tex2d_solid` or `tex2d_grad_*`.
+    let textured = group.is_some() || glyphs.is_some();
     let mut geo = VertexBuffers::new();
     let m = tv.matrix();
-    let paint = match (image.is_some(), group.is_some()) {
+    let paint = match (image.is_some(), textured) {
         (true, _) => [a; 4],
         (_, true) => [o; 4],
         _ => [c.r * a, c.g * a, c.b * a, a],
     };
     let mut gradient = [0.0; 16];
     let pm = |c: Color| [c.r * c.a, c.g * c.a, c.b * c.a, c.a];
-    if group.is_some() && e.fill_type != FillType::Intrinsic {
+    if textured && e.fill_type != FillType::Intrinsic {
         // `tex2d_solid` / `tex2d_grad_*`: premultiplied colors, opacity applied after.
         let g = &e.gradient;
         gradient[0] = match (e.fill_type, g.kind) {
@@ -1161,6 +1236,8 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
             (_, GradientType::Sweep) => 7.0,
         };
         gradient[1] = o;
+        // `fillWithBitmap` builds the text quad top to bottom (`xM.T`), a group's bottom to top.
+        gradient[2] = if glyphs.is_some() { 1.0 } else { 0.0 };
         gradient[4..8].copy_from_slice(&[g.start[0], g.start[1], g.end[0], g.end[1]]);
         let (c0, c1) = if e.fill_type == FillType::Color { (c, c) } else { (g.start_color, g.end_color) };
         gradient[8..12].copy_from_slice(&pm(c0));
@@ -1182,7 +1259,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     }
     let to_local = effects::invert(&m);
     let span = [size[0].max(f32::EPSILON), size[1].max(f32::EPSILON)];
-    let uv = |p: [f32; 2]| match image.is_some() || group.is_some() || gradient[0] != 0.0 {
+    let uv = |p: [f32; 2]| match image.is_some() || textured || gradient[0] != 0.0 {
         true => {
             let q = to_local.apply(p);
             [(q[0] - bounds[0]) / span[0], (q[1] - bounds[1]) / span[1]]
@@ -1206,24 +1283,30 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         let b = EdgeDecoration { cap: "round".into(), join: "bevel".into(), start: "none".into(), end: "none".into(), ..b.clone() };
         stroke(&outlines, &m, &b, &env, tv.opacity, &mut stroke_geo)?;
     }
-    Ok(Some(Layer { e, name, geo, stroke: stroke_geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, gradient, group, drawing }))
+    Ok(Some(Layer { e, name, geo, stroke: stroke_geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, gradient, group, drawing, glyphs }))
 }
 
 const PROGRESS: &str = "com.alightcreative.effects.drawing.progress";
 const TAPER: &str = "com.alightcreative.effects.drawing.stroketaper";
 const STROKE_COLOR: &str = "com.alightcreative.effects.drawing.strokecolor";
+const TEXT_SPACING: &str = "com.alightcreative.effects.textspacing";
+const TEXT_TRANSFORM: &str = "com.alightcreative.effects.texttransform";
+
+/// The visible effect `id`'s float or color parameter `name` on `e` at `env`, or `None` without
+/// that effect.
+fn fx_param(e: &SceneElement, assets: &Assets, env: &Env, id: &str, name: &str) -> Option<Vec<f32>> {
+    let fx = e.effects.iter().find(|f| f.id == id && !f.hidden)?;
+    let values = effects::param_values(assets.effects.get(id)?, &fx.properties, env);
+    values.into_iter().find_map(|(n, v)| match v {
+        UValue::F(v) if n == name => Some(v),
+        _ => None,
+    })
+}
 
 /// `DrawingElementTypeImpl.render`: the strokes after the drawing effects, in order. `m` maps the
 /// layer into the scene.
 fn drawing_marks(e: &SceneElement, strokes: &[Stroke], assets: &Assets, env: &Env, m: &Affine) -> Result<Vec<Mark>, String> {
-    let param = |id: &str, name: &str| {
-        let fx = e.effects.iter().find(|f| f.id == id && !f.hidden)?;
-        let values = effects::param_values(assets.effects.get(id)?, &fx.properties, env);
-        values.into_iter().find_map(|(n, v)| match v {
-            UValue::F(v) if n == name => Some(v),
-            _ => None,
-        })
-    };
+    let param = |id: &str, name: &str| fx_param(e, assets, env, id, name);
     // Without the effect AM falls back to these, not to the effect's defaults.
     let float = |id, name, default: f32| param(id, name).map_or(default, |v| v[0]);
     let picked = param(STROKE_COLOR, "color");
