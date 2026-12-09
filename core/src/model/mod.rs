@@ -9,6 +9,7 @@
 
 pub mod eval;
 pub mod keyable;
+pub mod ops;
 pub mod scene;
 pub mod shape;
 pub mod write;

@@ -267,7 +267,7 @@ fn every_asset_script_runs() {
 }
 
 #[test]
-fn viewer_c_abi_opens_and_renders() {
+fn viewer_c_abi_opens_renders_and_edits() {
     use am_render::ffi::*;
     use std::ffi::{CStr, CString};
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../re/extracted/assets");
@@ -296,6 +296,23 @@ fn viewer_c_abi_opens_and_renders() {
     assert_eq!((&rgba[0..4], &rgba[12..16]), (&[255, 0, 0, 255][..], &[0, 0, 255, 255][..]));
     let r = json(unsafe { am_viewer_render(viewer, 100, rgba.as_mut_ptr(), 3) });
     assert_eq!(r["ok"], false);
+
+    let apply = |op: &str| json(unsafe { am_viewer_apply(viewer, CString::new(op).unwrap().as_ptr()) });
+    let s = apply(r#"{"op":"set_value","path":[1],"prop":"fill_color","value":[0,1,0,1]}"#);
+    assert_eq!((s["ok"].clone(), s["can_undo"].clone(), s["duration_ms"].as_i64()), (true.into(), true.into(), Some(800)));
+    json(unsafe { am_viewer_render(viewer, 100, rgba.as_mut_ptr(), rgba.len()) });
+    assert_eq!(&rgba[0..4], &[0, 255, 0, 255]);
+    let bad = apply(r#"{"op":"set_value","path":[5],"prop":"opacity","value":[1]}"#);
+    assert_eq!((bad["ok"].clone(), bad["error"].as_str()), (false.into(), Some("no layer 5")));
+    assert_eq!(apply("not json")["ok"], false);
+    let saved = json(unsafe { am_viewer_save(viewer) });
+    assert!(saved["xml"].as_str().unwrap().contains(r##"<fillColor value="#ff00ff00" />"##), "{saved}");
+    let u = json(unsafe { am_viewer_undo(viewer, false) });
+    assert_eq!((u["changed"].clone(), u["can_undo"].clone(), u["can_redo"].clone()), (true.into(), false.into(), true.into()));
+    json(unsafe { am_viewer_render(viewer, 100, rgba.as_mut_ptr(), rgba.len()) });
+    assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
+    assert_eq!(json(unsafe { am_viewer_undo(viewer, false) })["changed"], false);
+    assert_eq!(json(unsafe { am_viewer_undo(viewer, true) })["changed"], true);
     unsafe { am_viewer_close(viewer) };
     let bad = json(unsafe { am_viewer_open(b"<a>".as_ptr(), 3, assets.as_ptr(), std::ptr::null(), &mut viewer) });
     assert!(bad["ok"] == false && viewer.is_null(), "{bad}");

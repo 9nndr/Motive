@@ -7,15 +7,16 @@
 use crate::Renderer;
 use crate::shapes::Assets;
 use am_core::Document;
-use am_core::model::{Scene, read_project};
+use am_core::model::ops::{Op, Project};
+use am_core::model::{Scene, read_project, write_project};
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
-/// An opened project, ready to render frames.
+/// An opened project, ready to render frames and take edits.
 pub struct Viewer {
-    scene: Scene,
+    project: Project,
     assets: Assets,
     renderer: Renderer,
 }
@@ -26,16 +27,29 @@ fn open(bytes: &[u8], assets: PathBuf, media: Option<PathBuf>) -> Result<(Viewer
     let assets = Assets::load(&assets)?;
     let mut renderer = Renderer::new()?;
     renderer.media_dir = media;
-    let duration = scene.elements.iter().map(|e| e.end_time).max().unwrap_or(0).max(0);
     let info = json!({
         "ok": true,
         "width": scene.width,
         "height": scene.height,
-        "duration_ms": duration,
+        "duration_ms": duration_ms(&scene),
         "fphs": scene.fphs,
         "unread": unread,
     });
-    Ok((Viewer { scene, assets, renderer }, info))
+    Ok((Viewer { project: Project::new(scene), assets, renderer }, info))
+}
+
+fn duration_ms(scene: &Scene) -> i32 {
+    scene.elements.iter().map(|e| e.end_time).max().unwrap_or(0).max(0)
+}
+
+/// What the app needs after an edit: the new length and whether undo and redo are available.
+fn state(p: &Project) -> Value {
+    json!({
+        "ok": true,
+        "duration_ms": duration_ms(&p.scene),
+        "can_undo": p.can_undo(),
+        "can_redo": p.can_redo(),
+    })
 }
 
 fn error(e: impl std::fmt::Display) -> Value {
@@ -100,7 +114,7 @@ pub unsafe extern "C" fn am_viewer_render(viewer: *mut Viewer, t_ms: i64, rgba: 
     }
     // SAFETY: guaranteed by the caller.
     let v = unsafe { &*viewer };
-    let value = match catch_unwind(AssertUnwindSafe(|| v.renderer.render(&v.scene, &v.assets, t_ms))) {
+    let value = match catch_unwind(AssertUnwindSafe(|| v.renderer.render(&v.project.scene, &v.assets, t_ms))) {
         Ok(Ok(frame)) if frame.rgba.len() == len => {
             // SAFETY: `rgba` has `len` writable bytes, and `len` is the frame's size.
             unsafe { std::ptr::copy_nonoverlapping(frame.rgba.as_ptr(), rgba, len) };
@@ -111,6 +125,65 @@ pub unsafe extern "C" fn am_viewer_render(viewer: *mut Viewer, t_ms: i64, rgba: 
         Err(_) => error("internal error"),
     };
     to_c(value)
+}
+
+/// Applies one edit, given as the JSON form of `am_core::model::ops::Op`, as one undo step.
+/// The JSON result has `duration_ms`, `can_undo` and `can_redo`. A failed edit changes nothing.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `op` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_apply(viewer: *mut Viewer, op: *const c_char) -> *mut c_char {
+    if viewer.is_null() || op.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let (v, op) = (unsafe { &mut *viewer }, unsafe { CStr::from_ptr(op) }.to_string_lossy());
+    let value = catch_unwind(AssertUnwindSafe(|| {
+        let op: Op = serde_json::from_str(&op).map_err(|e| e.to_string())?;
+        v.project.apply(&op)?;
+        Ok::<_, String>(state(&v.project))
+    }));
+    to_c(match value {
+        Ok(Ok(state)) => state,
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    })
+}
+
+/// Undoes (`redo` false) or redoes one edit. `changed` is false when there was nothing to
+/// undo or redo; the rest is as for `am_viewer_apply`.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_undo(viewer: *mut Viewer, redo: bool) -> *mut c_char {
+    if viewer.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let p = &mut unsafe { &mut *viewer }.project;
+    let changed = if redo { p.redo() } else { p.undo() };
+    let mut value = state(p);
+    value["changed"] = changed.into();
+    to_c(value)
+}
+
+/// The project as AM XML, in `xml`.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_save(viewer: *mut Viewer) -> *mut c_char {
+    if viewer.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let v = unsafe { &*viewer };
+    to_c(match catch_unwind(AssertUnwindSafe(|| write_project(&v.project.scene))) {
+        Ok(xml) => json!({ "ok": true, "xml": xml }),
+        Err(_) => error("internal error"),
+    })
 }
 
 /// Releases a viewer. Null is ignored.

@@ -280,7 +280,7 @@ const COLOR_TAGS: &[&str] = &[
     "+ruby", "+red", "+orange", "+yellow", "+green", "+blue", "+darkblue", "+purple", "+magenta", "+gray",
     "+black",
 ];
-const BLEND_MODES: &[&str] = &[
+pub(crate) const BLEND_MODES: &[&str] = &[
     "normal", "multiply", "screen", "mask", "clipping-mask", "exclude", "diff", "exclusion", "lighten",
     "darken", "lighter-color", "darker-color", "color-burn", "linear-burn", "color-dodge", "linear-dodge",
     "overlay", "soft-light", "hard-light", "soft-overlay", "vivid-light", "linear-light", "pin-light", "hue",
