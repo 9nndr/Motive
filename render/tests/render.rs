@@ -354,3 +354,36 @@ fn gradient_fills_follow_am_shaders() {
     // Sweep from straight down, the angle as a fraction of 6.28: about 0.247 at 3 o'clock.
     near(275, [192, 63, 0, 255]);
 }
+
+/// Frames exported from AM, listed in the git-ignored `fixtures/raw/reference-frames.json` as
+/// `{xml, png, ms, min_psnr}` with paths relative to `fixtures/raw`, must match the render: the
+/// PSNR over RGBA must reach `min_psnr`. Skipped without the list or AM's assets.
+#[test]
+fn am_reference_frames_match_when_present() {
+    let raw = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw");
+    let Ok(list) = std::fs::read(raw.join("reference-frames.json")) else {
+        eprintln!("skipped: no fixtures/raw/reference-frames.json");
+        return;
+    };
+    let Some(assets) = assets() else { return };
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(&list).unwrap();
+    let renderer = Renderer::new().unwrap();
+    let mut failures = Vec::new();
+    for e in &entries {
+        let (xml, png) = (e["xml"].as_str().unwrap(), e["png"].as_str().unwrap());
+        let (ms, min) = (e["ms"].as_i64().unwrap(), e["min_psnr"].as_f64().unwrap());
+        let bytes = std::fs::read(raw.join(xml)).unwrap_or_else(|err| panic!("{xml}: {err}"));
+        let (scene, _) = read_project(&Document::parse(&bytes).unwrap()).unwrap();
+        let f = renderer.render(&scene, &assets, ms).unwrap();
+        let am = image::open(raw.join(png)).unwrap_or_else(|err| panic!("{png}: {err}")).to_rgba8();
+        assert_eq!((am.width(), am.height()), (f.width, f.height), "{png}: size");
+        let sq: f64 = am.as_raw().iter().zip(&f.rgba).map(|(a, b)| (*a as f64 - *b as f64).powi(2)).sum();
+        let mse = sq / f.rgba.len() as f64;
+        let psnr = if mse == 0.0 { f64::INFINITY } else { 10.0 * (255.0 * 255.0 / mse).log10() };
+        eprintln!("{xml} at {ms} ms: PSNR {psnr:.1} dB (min {min}), not drawn: {:?}", f.skipped);
+        if psnr < min {
+            failures.push(format!("{xml} at {ms} ms: PSNR {psnr:.1} dB < {min}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
