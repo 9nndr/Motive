@@ -364,7 +364,9 @@ impl Renderer {
     fn draw_scene(&self, enc: &mut wgpu::CommandEncoder, scene: &Scene, assets: &Assets, at: At, clear: wgpu::Color, skipped: &mut Vec<String>) -> Result<wgpu::Texture, String> {
         use wgpu::TextureUsages as U;
         let (w, h) = (scene.width.max(1) as u32, scene.height.max(1) as u32);
-        let canvas = new_texture(&self.device, w, h, 1, U::RENDER_ATTACHMENT | U::COPY_SRC | U::TEXTURE_BINDING);
+        let [ax, ay] = overdraw(scene, assets, at);
+        let usage = U::RENDER_ATTACHMENT | U::COPY_SRC | U::COPY_DST | U::TEXTURE_BINDING;
+        let canvas = new_texture(&self.device, w + 2 * ax, h + 2 * ay, 1, usage);
         render_pass(enc, &canvas.create_view(&Default::default()), None, wgpu::LoadOp::Clear(clear), |_| {});
         // `renderWithGpu`: clipping-mask layers are drawn by the layer they clip to, and the rest
         // sorted by z, farthest first, in a stable sort. A mask or exclude layer on top stays on top.
@@ -376,13 +378,20 @@ impl Renderer {
             order.into_iter().filter(|&i| shown(&scene.elements[i])).map(|i| (depth(scene, &scene.elements[i], assets, at), i)).collect();
         by_z.sort_by(|a, b| (-a.0).total_cmp(&-b.0));
         for i in by_z.into_iter().map(|(_, i)| i).chain(top) {
-            self.draw_element(enc, scene, assets, at, i, &canvas, &canvas, skipped)?;
+            self.draw_element(enc, scene, assets, at, i, [ax, ay], &canvas, &canvas, skipped)?;
         }
-        Ok(canvas)
+        if ax == 0 && ay == 0 {
+            return Ok(canvas);
+        }
+        // `OT2.N` draws the frame from the middle of the larger target.
+        let out = new_texture(&self.device, w, h, 1, usage);
+        let from = wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: ax, y: ay, z: 0 }, ..canvas.as_image_copy() };
+        enc.copy_texture_to_texture(from, out.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+        Ok(out)
     }
 
     /// `renderWithEffectsInternal`: element `i`, clipped to it the clipping-mask layers right above
-    /// it, composited into `dst`. Blend effects read the frame so far from `canvas`. Each of those layers clips the ones above it as well, so AM
+    /// it, composited into `dst`, which has `margin` pixels of overdraw around the frame on each side. Blend effects read the frame so far from `canvas`. Each of those layers clips the ones above it as well, so AM
     /// draws a chain of them more than once, and so does this.
     #[allow(clippy::too_many_arguments)]
     fn draw_element(
@@ -392,13 +401,15 @@ impl Renderer {
         assets: &Assets,
         at: At,
         i: usize,
+        margin: [u32; 2],
         dst: &wgpu::Texture,
         canvas: &wgpu::Texture,
         skipped: &mut Vec<String>,
     ) -> Result<(), String> {
         let clips: Vec<usize> = (i + 1..scene.elements.len()).take_while(|&j| scene.elements[j].clipping_mask).collect();
         let Some(layer) = prepare(scene, i, assets, at, !clips.is_empty(), skipped)? else { return Ok(()) };
-        let (w, h) = (scene.width as u32, scene.height as u32);
+        let (w, h) = (canvas.width(), canvas.height());
+        let off = [margin[0] as f32, margin[1] as f32];
         let image = match layer.image {
             Some((uri, video_ms, mode, aspect)) => match video_ms.map_or_else(|| self.image(uri), |ms| self.video(uri, ms)) {
                 Some(t) => Some((t, mode, aspect)),
@@ -417,7 +428,7 @@ impl Renderer {
                         let mut geo = VertexBuffers::new();
                         fill(glyphs, &Affine::IDENTITY, [0.0, 0.0, 0.0, 1.0], &|_| [0.5, 0.5], Edge::Text, &mut geo)?;
                         let draws = [(geo.vertices, &geo.indices[..], &self.white, [0.0; 16], &self.fill)];
-                        Some((Rc::new(self.draw_geos(enc, &draws, size[0], size[1], SAMPLES)), MediaFillMode::Stretch, 1.0))
+                        Some((Rc::new(self.draw_geos(enc, &draws, size[0], size[1], [0.0; 2], SAMPLES)), MediaFillMode::Stretch, 1.0))
                     }
                     None => None,
                 },
@@ -442,7 +453,7 @@ impl Renderer {
         let content = match &layer.drawing {
             Some(copies) => {
                 // Each copy of a drawing is its own `DrawingElementTypeImpl.render`, in order.
-                let textures: Vec<_> = copies.iter().map(|(marks, o)| self.draw_marks(enc, marks, *o, w, h)).collect();
+                let textures: Vec<_> = copies.iter().map(|(marks, o)| self.draw_marks(enc, marks, *o, w, h, off)).collect();
                 let mut textures = textures.into_iter();
                 let first = textures.next().unwrap_or_else(|| new_texture(&self.device, w, h, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING));
                 let view = first.create_view(&Default::default());
@@ -456,14 +467,14 @@ impl Renderer {
                     Some((_, t)) => Some((t, MediaFillMode::Stretch, ba)),
                     None => image.as_ref().map(|(t, m, aspect)| (&**t, *m, *aspect)),
                 });
-                self.draw_fill(enc, &layer.parts, &images.collect::<Vec<_>>(), w, h)
+                self.draw_fill(enc, &layer.parts, &images.collect::<Vec<_>>(), w, h, off)
             }
         };
-        let out = self.run_effects(enc, &layer, scene, assets, at.ms, content, canvas, skipped);
+        let out = self.run_effects(enc, &layer, scene, assets, at.ms, content, canvas, off, skipped);
         let out_view = out.create_view(&Default::default());
         for j in clips {
             let clip = new_texture(&self.device, w, h, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
-            self.draw_element(enc, scene, assets, at, j, &clip, canvas, skipped)?;
+            self.draw_element(enc, scene, assets, at, j, margin, &clip, canvas, skipped)?;
             self.composite(enc, &clip, &out_view, 1.0, CLIP);
         }
         // `OT2.endLayer` draws mask and exclude at full opacity, after the layer's own effects.
@@ -487,6 +498,7 @@ impl Renderer {
         images: &[Option<(&wgpu::Texture, MediaFillMode, f32)>],
         w: u32,
         h: u32,
+        off: [f32; 2],
     ) -> wgpu::Texture {
         let draws: Vec<Draw> = parts
             .iter()
@@ -498,11 +510,11 @@ impl Renderer {
                 [(fill, &p.geo.indices[..], tex, p.gradient, &self.fill), (p.stroke.vertices.clone(), &p.stroke.indices[..], &self.white, [0.0; 16], &self.fill)]
             })
             .collect();
-        self.draw_geos(enc, &draws, w, h, SAMPLES)
+        self.draw_geos(enc, &draws, w, h, off, SAMPLES)
     }
 
     /// A drawing layer's strokes, in scene pixels, into a new transparent texture.
-    fn draw_marks(&self, enc: &mut wgpu::CommandEncoder, marks: &[Mark], opacity: f32, w: u32, h: u32) -> wgpu::Texture {
+    fn draw_marks(&self, enc: &mut wgpu::CommandEncoder, marks: &[Mark], opacity: f32, w: u32, h: u32, off: [f32; 2]) -> wgpu::Texture {
         const QUAD: [u32; 6] = [0, 1, 2, 0, 2, 3];
         let corners = |c: [f32; 2], r: f32, color: [f32; 4]| {
             [[-r, -r], [r, -r], [r, r], [-r, r]].map(|d| Vertex { pos: [c[0] + d[0], c[1] + d[1]], color, uv: [(d[0] / r + 1.0) / 2.0, (d[1] / r + 1.0) / 2.0], aa: FULL })
@@ -515,7 +527,7 @@ impl Renderer {
                     let idx: Vec<u32> = (0..dots.len() as u32).flat_map(|i| QUAD.map(|k| i * 4 + k)).collect();
                     let mut dot = [0.0; 16];
                     dot[0] = 8.0;
-                    Some(self.draw_geos(enc, &[(verts, &idx, &self.white, dot, &self.dots)], size[0], size[1], 1))
+                    Some(self.draw_geos(enc, &[(verts, &idx, &self.white, dot, &self.dots)], size[0], size[1], [0.0; 2], 1))
                 }
                 Mark::Fill(_) => None,
             })
@@ -532,7 +544,7 @@ impl Renderer {
                 Mark::Fill(geo) => (geo.vertices.clone(), &geo.indices[..], &self.white, [0.0; 16], &self.fill),
             })
             .collect();
-        let out = self.draw_geos(enc, &draws, w, h, SAMPLES);
+        let out = self.draw_geos(enc, &draws, w, h, off, SAMPLES);
         if opacity == 1.0 {
             return out;
         }
@@ -542,13 +554,13 @@ impl Renderer {
         faded
     }
 
-    /// Runs `draws` in order into a new transparent `w` x `h` texture.
-    fn draw_geos(&self, enc: &mut wgpu::CommandEncoder, draws: &[Draw], w: u32, h: u32, samples: u32) -> wgpu::Texture {
+    /// Runs `draws` in order into a new transparent `w` x `h` texture, moved by `off` pixels.
+    fn draw_geos(&self, enc: &mut wgpu::CommandEncoder, draws: &[Draw], w: u32, h: u32, off: [f32; 2], samples: u32) -> wgpu::Texture {
         use wgpu::TextureUsages as U;
         let out = new_texture(&self.device, w, h, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let ov = out.create_view(&Default::default());
         let msaa = (samples > 1).then(|| new_texture(&self.device, w, h, samples, U::RENDER_ATTACHMENT).create_view(&Default::default()));
-        let to_ndc = |v: &Vertex| Vertex { pos: [v.pos[0] / w as f32 * 2.0 - 1.0, 1.0 - v.pos[1] / h as f32 * 2.0], ..*v };
+        let to_ndc = |v: &Vertex| Vertex { pos: [(v.pos[0] + off[0]) / w as f32 * 2.0 - 1.0, 1.0 - (v.pos[1] + off[1]) / h as f32 * 2.0], ..*v };
         let bufs: Vec<_> = draws
             .iter()
             .filter(|d| !d.1.is_empty())
@@ -615,6 +627,7 @@ impl Renderer {
         t_ms: i64,
         content: wgpu::Texture,
         canvas: &wgpu::Texture,
+        margin: [f32; 2],
         skipped: &mut Vec<String>,
     ) -> wgpu::Texture {
         let mut entries = Vec::new();
@@ -728,6 +741,7 @@ impl Renderer {
             scale: layer.tv.scale,
             skew: layer.tv.skew,
             rotation: layer.tv.rotation,
+            margin,
         };
         let mut input = content;
         let n = entries.len();
@@ -970,10 +984,9 @@ impl Renderer {
     }
 }
 
-/// Built-in uniforms of spec 04 §B.4. The layer is rendered at scene size with no overdraw, so
-/// `acTransform` and `acVtoRSpace` are identity.
-// shortcut: no overdraw margin, so effects that sample outside the frame (tile, blur near edges)
-// see transparent pixels there; add the margin when that shows up against AM output.
+/// Built-in uniforms of spec 04 §B.4. `target` is the size of the textures, the frame and its
+/// overdraw margin; `acTransform` takes their coordinates to the frame's and `acVtoRSpace` back,
+/// as `SceneElementRenderingKt` builds them from the larger viewport.
 fn builtins(set: &mut impl FnMut(&str, UValue), layer: &Layer, space: &LayerSpace, entry: &Entry, pass: usize, t_ms: i64, target: [f32; 2]) {
     let f = |v: &[f32]| UValue::F(v.to_vec());
     let [sw, sh] = space.scene;
@@ -983,7 +996,11 @@ fn builtins(set: &mut impl FnMut(&str, UValue), layer: &Layer, space: &LayerSpac
     let m = tv.matrix();
     set("acProjectSize", f(&space.scene));
     set("acScreenSize", f(&space.scene));
-    set("acPreviewSize", f(&target));
+    let [mx, my] = space.margin;
+    set("acPreviewSize", f(&[target[0] - 2.0 * mx, target[1] - 2.0 * my]));
+    set("ac_TargetSize", f(&target));
+    let to_frame = Affine { a: target[0] / sw, d: target[1] / sh, tx: -mx / sw, ty: -my / sh, ..Affine::IDENTITY };
+    set("acTransform", UValue::F(effects::glsl_mat4(&to_frame)));
     set("acLayerScale", f(&tv.scale));
     set("acLayerCenter", f(&tv.location[..2]));
     set("acLayerCenterNorm", f(&[tv.location[0] / sw, (sh - tv.location[1]) / sh]));
@@ -1001,7 +1018,7 @@ fn builtins(set: &mut impl FnMut(&str, UValue), layer: &Layer, space: &LayerSpac
     set("acLayerTransform", f(&[m.a, m.c, m.tx, m.b, m.d, m.ty, 0.0, 0.0, 1.0]));
     set("acScreenToLayer", UValue::F(effects::glsl_mat4(&space.screen_to_layer())));
     set("acLayerToScreen", UValue::F(effects::glsl_mat4(&space.layer_to_screen())));
-    set("acVtoRSpace", UValue::F(effects::glsl_mat4(&Affine::IDENTITY)));
+    set("acVtoRSpace", UValue::F(effects::glsl_mat4(&effects::invert(&to_frame))));
     set("acShowGuides", UValue::Int(0));
 }
 
@@ -1725,6 +1742,83 @@ fn depth(scene: &Scene, e: &SceneElement, assets: &Assets, at: At) -> f32 {
         assets.run_scripts(scene, e, Group::All, &clock, &prev, [0.0; 2], &mut st, &mut |_| {});
     }
     st.tv.location[2]
+}
+
+/// `renderWithGpu`'s overdraw margin, in pixels on each side: how far the layers showing now that
+/// carry an effect with `overdraw` (hidden or not) reach past the frame, from their
+/// `boundsAtTime` grown by 2 px, as a fraction of the frame's size, up to the largest
+/// `max-overdraw` among their effects. AM then draws the whole scene that much larger.
+fn overdraw(scene: &Scene, assets: &Assets, at: At) -> [u32; 2] {
+    let (w, h) = (scene.width as f32, scene.height as f32);
+    let (mut most, mut reach) = (0.0f32, None::<[f32; 4]>);
+    for (i, e) in scene.elements.iter().enumerate() {
+        let defs: Vec<&EffectDef> = e.effects.iter().filter_map(|f| assets.effects.get(&f.id)).collect();
+        if !(e.start_time as i64 <= at.ms && at.ms < e.end_time as i64) || !defs.iter().any(|d| d.overdraw) {
+            continue;
+        }
+        most = most.max(defs.iter().map(|d| d.max_overdraw).fold(0.0, f32::max));
+        let b = bounds_at(scene, i, assets, at);
+        let b = [b[0] - 2.0, b[1] - 2.0, b[2] + 2.0, b[3] + 2.0];
+        reach = Some(reach.map_or(b, |r| [r[0].min(b[0]), r[1].min(b[1]), r[2].max(b[2]), r[3].max(b[3])]));
+    }
+    let Some(r) = reach else { return [0, 0] };
+    let past = ((-r[0]).max(r[2] - w).max(0.0) / w).max((-r[1]).max(r[3] - h).max(0.0) / h);
+    let f = past.clamp(0.0, most);
+    if f <= 1e-6 {
+        return [0, 0];
+    }
+    // shortcut: the margin is whole pixels, so the frame's pixels stay put; AM scales the larger
+    // viewport onto the rounded target, a fraction of a pixel off when w * f is not whole.
+    [(w * f).round() as u32, (h * f).round() as u32]
+}
+
+/// `SceneElementKt.boundsAtTime`: layer `i`'s bounds in the scene after its scripts, through its
+/// own transform without parent or camera. A shape takes its stored outline's control points, and
+/// its border, stroke and shadow add their reach; for a live shape `unserializeElement` stores the
+/// outline at time 0. Other layers take their bounds as drawn, transformed.
+fn bounds_at(scene: &Scene, i: usize, assets: &Assets, at: At) -> [f32; 4] {
+    let e = &scene.elements[i];
+    let env = Env::for_element(e, at.ms, at.root_fphs);
+    let mut st = ElState { tv: e.transform.at(&env), fill: e.fill_color.at(&env), disabled: HashMap::new(), text: content(e) };
+    if has_scripts(e, assets) {
+        let prev = e.transform.at(&Env { time: env.previous_time, ..env });
+        let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
+        assets.run_scripts(scene, e, Group::All, &clock, &prev, [0.0; 2], &mut st, &mut |_| {});
+    }
+    let m = st.tv.matrix();
+    let corners = |b: [f32; 4]| bounds(&[polyline(vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], true)].map(|o| transformed(&o, &m)));
+    match &e.kind {
+        ElementKind::Shape { live, properties, path } => {
+            let outlines = match live {
+                Some(id) => assets.live_outline(id, properties, &Env { time: 0.0, previous_time: 0.0, ..env }).into_iter().collect(),
+                None => shapes::path_outline(path, &env),
+            };
+            let b = bounds(&outlines.iter().map(|o| transformed(o, &m)).collect::<Vec<_>>());
+            let mut grow = [0.0f32; 4];
+            for d in e.borders.iter().chain(&e.stroke).chain(&e.shadow).filter(|d| d.enabled) {
+                let o = d.offset.at(&env);
+                let size = match d.direction {
+                    Direction::Inside => 0.0,
+                    Direction::Outside => d.size.at(&env),
+                    Direction::Centered => d.size.at(&env) / 2.0,
+                };
+                grow = [grow[0].max(size - o[0]), grow[1].max(size - o[1]), grow[2].max(size + o[0]), grow[3].max(size + o[1])];
+            }
+            [b[0] - grow[0], b[1] - grow[1], b[2] + grow[2], b[3] + grow[3]]
+        }
+        // shortcut: a group's bounds are its scene's; AM takes those of what the group shows when
+        // that is not empty.
+        _ => match prepare(scene, i, assets, at, false, &mut Vec::new()) {
+            Ok(Some(layer)) => corners(layer.bounds),
+            _ => corners([0.0; 4]),
+        },
+    }
+}
+
+/// Every point of `o` through `m`.
+fn transformed(o: &Outline, m: &Affine) -> Outline {
+    let k = |k: &shapes::Knot| shapes::Knot { p: m.apply(k.p), handle_in: k.handle_in.map(|h| m.apply(h)), handle_out: k.handle_out.map(|h| m.apply(h)) };
+    Outline { knots: o.knots.iter().map(k).collect(), ..o.clone() }
 }
 
 /// `CameraElementKt.calcCameraZoom`: the distance at which one unit of z shows at scale 1.

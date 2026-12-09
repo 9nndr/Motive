@@ -81,6 +81,10 @@ pub struct EffectDef {
     pub scripts: Vec<String>,
     /// Built-in scripts implemented in app code (`<script external>`).
     pub external: Vec<String>,
+    /// `overdraw` and `max-overdraw` (or `maxOverdraw`): how far past the frame, as a fraction of
+    /// its size, the scene may be drawn so the effect can sample there.
+    pub overdraw: bool,
+    pub max_overdraw: f32,
 }
 
 /// Every `assets/effects/*.xml`, by id.
@@ -118,6 +122,8 @@ fn parse(bytes: &[u8]) -> Result<EffectDef, String> {
         iterations: None,
         scripts: Vec::new(),
         external: Vec::new(),
+        overdraw: root.attr("overdraw").is_some_and(|x| x == "true"),
+        max_overdraw: root.attr("max-overdraw").and_then(|x| x.parse().ok()).or_else(|| root.attr("maxOverdraw").and_then(|x| x.parse().ok())).unwrap_or(0.0),
     };
     for c in root.elements() {
         match c.name().as_str() {
@@ -337,6 +343,10 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("acLayerToScreen", "mat4"),
     ("acVtoRSpace", "mat4"),
     ("acShowGuides", "bool"),
+    // Not in AM's fragment prelude: its vertex shader applies acTransform, and gl_FragCoord is y up
+    // there. Motive does both in the fragment, so it needs them here.
+    ("acTransform", "mat4"),
+    ("ac_TargetSize", "vec2"),
 ];
 
 fn glsl_type(k: &ParamKind) -> Option<&'static str> {
@@ -474,7 +484,7 @@ pub fn translate(def: &EffectDef, fragment: &str, vertex: Option<&str>, helpers:
     let frag_coord = body.contains("gl_FragCoord");
     if frag_coord {
         privates += "vec4 ac_FragCoord;\n";
-        init += "    ac_FragCoord = vec4(gl_FragCoord.x, acPreviewSize.y - gl_FragCoord.y, gl_FragCoord.zw);\n";
+        init += "    ac_FragCoord = vec4(gl_FragCoord.x, ac_TargetSize.y - gl_FragCoord.y, gl_FragCoord.zw);\n";
         body = replace_word(&body, "gl_FragCoord", "ac_FragCoord");
     }
     body = replace_word(&body, "gl_FragColor", "ac_FragColor");
@@ -489,10 +499,10 @@ pub fn translate(def: &EffectDef, fragment: &str, vertex: Option<&str>, helpers:
     };
     format!(
         "#version 450\n\
-         layout(location = 0) in vec2 acScreenNorm;\n\
+         layout(location = 0) in vec2 ac_texcoord;\n\
          layout(location = 0) out vec4 ac_FragColor;\n\
          layout(set = 0, binding = 0) uniform ACUniforms {{\n{block}}};\n\
-         {textures}{privates}vec2 acLayerNorm;\n\
+         {textures}{privates}vec2 acScreenNorm;\nvec2 acLayerNorm;\n\
          // GL samples with y up; wgpu textures start at the top row.\n\
          #define texture2D(t, s, p) textureLod(sampler2D(t, s), ac_flip(p), 0.0)\n\
          #define texture2DCv(t, s, p) texture2D(t, s, (vec4((p).xy, 0.0, 1.0) * acVtoRSpace).xy)\n\
@@ -506,6 +516,7 @@ pub fn translate(def: &EffectDef, fragment: &str, vertex: Option<&str>, helpers:
          vec2 getTexSize(vec2 size) {{ return (vec4(size.xy, 0.0, 1.0) * acVtoRSpace).xy; }}\n\
          {helpers}\n{body}\n\
          void main() {{\n\
+         \x20   acScreenNorm = (vec4(ac_texcoord, 0.0, 1.0) * acTransform).xy;\n\
          \x20   acLayerNorm = (vec4(acScreenNorm, 0.0, 1.0) * acScreenToLayer).xy;\n{init}\
          \x20   ac_FragColor = vec4(0.0);\n{vmain}\
          \x20   ac_main();\n}}\n",
@@ -638,6 +649,8 @@ pub struct LayerSpace {
     pub scale: Vec2,
     pub skew: Vec2,
     pub rotation: f32,
+    /// Overdraw on each side of the frame, in pixels.
+    pub margin: Vec2,
 }
 
 /// `v * M` in GLSL applies `m` (AM uploads the transpose of a column-major matrix).
@@ -703,6 +716,7 @@ mod tests {
             scale: [1.0, 1.0],
             skew: [0.0, 0.0],
             rotation: 0.0,
+            margin: [0.0, 0.0],
         };
         let norm = |x: f32, y: f32| [x / 1000.0, (500.0 - y) / 500.0];
         let close = |a: Vec2, b: Vec2| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;

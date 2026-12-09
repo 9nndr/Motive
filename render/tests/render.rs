@@ -855,3 +855,32 @@ fn move_along_path_follows_the_path_below() {
     assert!(x0 < 5);
     assert_eq!(red(&fx("movealongpath3", false), r#" parent="1""#), [26, 33, 40, 59]);
 }
+
+/// AM draws the scene larger when a layer with an `overdraw` effect reaches past the frame, so a
+/// blur there spreads in what lies just outside.
+#[test]
+fn blur_spreads_in_from_past_the_frame() {
+    let Some(assets) = assets() else { return };
+    let edge = |shape: &str| {
+        let src = format!(
+            r##"<scene width="200" height="200" fps="30" bgcolor="#ff000000">
+          <shape id="1" startTime="0" endTime="1000" fillType="color"{shape}
+            <fillColor value="#ffffffff" />
+            <effect id="com.alightcreative.effects.gaussianblur"><property name="strength" type="float" value="1.0" /></effect>
+          </shape></scene>"##
+        );
+        let (scene, _) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+        let f = Renderer::new().unwrap().render(&scene, &assets, 0).unwrap();
+        assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+        f.pixel(199, 100)[0]
+    };
+    // A white square from x 203 to 263, all past the right edge.
+    let path = r#">
+            <transform><location value="233.0,100.0,0.0" /></transform>
+            <path d="M -30.0 -30.0L 30.0 -30.0L 30.0 30.0L -30.0 30.0Z" />"#;
+    assert!(edge(path) > 20, "{}", edge(path));
+    let live = r#" s=".rect">
+            <transform><location value="233.0,100.0,0.0" /></transform>
+            <property name="size" type="vec2" value="30.0,30.0" />"#;
+    assert_eq!(edge(live), edge(path));
+}
