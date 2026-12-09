@@ -524,3 +524,34 @@ fn layer_parenting_and_masks() {
     near(75, [0, 0, 255, 128], "background under the mask");
     near(50, [0, 0, 0, 0], "cut out by exclude");
 }
+
+#[test]
+fn depth_sorting_and_the_default_camera() {
+    let Some(assets) = assets() else { return };
+    let rect = |id: u32, x: f32, z: f32, color: &str, half: f32| {
+        format!(
+            r##"<shape id="{id}" startTime="0" endTime="1000" fillType="color" s=".rect">
+              <transform><location value="{x},50.0,{z}" /></transform>
+              <fillColor value="{color}" /><property name="size" type="vec2" value="{half},{half}" /></shape>"##
+        )
+    };
+    // The default camera sits 100 / tan(30°) / 2 = 86.6 in front of z = 0 and looks at the center.
+    let src = [
+        r##"<scene width="200" height="100" fps="30" bgcolor="#ff0000ff">"##.to_owned(),
+        rect(1, 50.0, 0.0, "#ffff0000", 10.0),
+        // Twice as far: half size, and half as far from the center (x 100), so at x 75.
+        rect(2, 50.0, 86.60254, "#ff00ff00", 40.0),
+        rect(3, 150.0, -100.0, "#ffffffff", 10.0),
+        "</scene>".to_owned(),
+    ]
+    .concat();
+    let (scene, unread) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let f = Renderer::new().unwrap().render(&scene, &assets, 0).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    assert_eq!(f.pixel(50, 50), [255, 0, 0, 255], "z = 0 as it is");
+    assert_eq!(f.pixel(58, 50), [255, 0, 0, 255], "the nearer layer is drawn last, though it comes first");
+    assert_eq!(f.pixel(80, 50), [0, 255, 0, 255], "the far layer, moved and shrunk");
+    assert_eq!(f.pixel(97, 50), [0, 0, 255, 255], "the far layer is half size");
+    assert_eq!(f.pixel(150, 50), [0, 0, 255, 255], "behind the camera: hidden");
+}

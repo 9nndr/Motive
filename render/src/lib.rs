@@ -51,12 +51,14 @@ impl Frame {
 }
 
 /// When a scene is drawn: `ms` on its timeline, its frame rate, and the root scene's, which sets
-/// the previous-frame step (`RenderEnvironment.rootFPHS`).
+/// the previous-frame step (`RenderEnvironment.rootFPHS`). `nested`: inside a group, where AM
+/// views the scene through a default camera and ignores its camera layers.
 #[derive(Clone, Copy)]
 struct At {
     ms: i64,
     fphs: i32,
     root_fphs: i32,
+    nested: bool,
 }
 
 #[repr(C)]
@@ -295,7 +297,7 @@ impl Renderer {
         let clear = wgpu::Color { r: (bg.r * bg.a) as f64, g: (bg.g * bg.a) as f64, b: (bg.b * bg.a) as f64, a: bg.a as f64 };
         let mut enc = self.device.create_command_encoder(&Default::default());
         let mut skipped = Vec::new();
-        let at = At { ms: time_ms, fphs: scene.fphs, root_fphs: scene.fphs };
+        let at = At { ms: time_ms, fphs: scene.fphs, root_fphs: scene.fphs, nested: false };
         let canvas = self.draw_scene(&mut enc, scene, assets, at, clear, &mut skipped)?;
         self.read(enc, &canvas, skipped)
     }
@@ -306,8 +308,16 @@ impl Renderer {
         let (w, h) = (scene.width.max(1) as u32, scene.height.max(1) as u32);
         let canvas = new_texture(&self.device, w, h, 1, U::RENDER_ATTACHMENT | U::COPY_SRC | U::TEXTURE_BINDING);
         render_pass(enc, &canvas.create_view(&Default::default()), None, wgpu::LoadOp::Clear(clear), |_| {});
-        // Clipping-mask layers are drawn by the layer they clip to.
-        for i in (0..scene.elements.len()).filter(|&i| !scene.elements[i].clipping_mask) {
+        // `renderWithGpu`: clipping-mask layers are drawn by the layer they clip to, and the rest
+        // sorted by z, farthest first, in a stable sort. A mask or exclude layer on top stays on top.
+        let shown = |e: &SceneElement| !e.hidden && (e.start_time as i64) <= at.ms && at.ms < e.end_time as i64;
+        let mut order: Vec<usize> = (0..scene.elements.len()).filter(|&i| !scene.elements[i].clipping_mask).collect();
+        let top = scene.elements.last().filter(|e| matches!(e.blending.as_str(), "mask" | "exclude")).and_then(|_| order.pop());
+        // Layers that draw nothing now keep no place, so their scripts need not run.
+        let mut by_z: Vec<(f32, usize)> =
+            order.into_iter().filter(|&i| shown(&scene.elements[i])).map(|i| (depth(scene, &scene.elements[i], assets, at), i)).collect();
+        by_z.sort_by(|a, b| (-a.0).total_cmp(&-b.0));
+        for i in by_z.into_iter().map(|(_, i)| i).chain(top) {
             self.draw_element(enc, scene, assets, at, i, &canvas, &canvas, skipped)?;
         }
         Ok(canvas)
@@ -916,8 +926,8 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     let e = &scene.elements[i];
     let t_ms = at.ms;
     let visible = !e.hidden && (e.start_time as i64) <= t_ms && t_ms < e.end_time as i64;
-    // Audio and null layers draw nothing in AM either.
-    if !visible || matches!(e.kind, ElementKind::Audio | ElementKind::NullObject) {
+    // Audio, null and camera layers draw nothing in AM either.
+    if !visible || matches!(e.kind, ElementKind::Audio | ElementKind::NullObject | ElementKind::Camera(_)) {
         return Ok(None);
     }
     let name = format!("{} `{}`", kind_name(&e.kind), e.label);
@@ -935,7 +945,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
                 return Ok(None);
             }
             let ms = r.frame as i64 * 100_000 / r.fphs.max(1) as i64;
-            Some((&**inner, At { ms, fphs: r.fphs, root_fphs: at.root_fphs }))
+            Some((&**inner, At { ms, fphs: r.fphs, root_fphs: at.root_fphs, nested: true }))
         }
         _ => {
             skipped.push(format!("{name}: layer type not rendered yet"));
@@ -1007,13 +1017,10 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     let bounds = bounds(&outlines);
     let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
     let prev_env = Env { time: env.previous_time, ..env };
-    // `renderWithRepeat` bakes the parented transform into the element, so its previous frame is
-    // the same value, and that is parented once more below, as AM does.
-    let mut report = |why: String| skipped.push(format!("{name}: {why}"));
-    let now = parented(scene, e, e.transform.at(&env), assets, at, &mut Vec::new(), &mut report);
-    let mut prev = now.unwrap_or_else(|| e.transform.at(&prev_env));
-    let mut state = ElState { tv: now.unwrap_or_else(|| e.transform.at(&env)), fill: color, disabled: HashMap::new() };
-    let scripted = e.effects.iter().any(|f| !f.hidden && assets.effects.get(&f.id).is_some_and(|d| !d.scripts.is_empty()));
+    let mut prev = e.transform.at(&prev_env);
+    let mut state = ElState { tv: e.transform.at(&env), fill: color, disabled: HashMap::new() };
+    let scripted = has_scripts(e, assets);
+    let at_prev = At { ms: t_ms - 100_000 / at.root_fphs.max(1) as i64, ..at };
     if scripted {
         // `renderWithEffectsNoReverseInterpolation`: the previous frame's scripted transform first,
         // then this frame's script-only effects (whose `prevFrameTime` is this frame, as in AM),
@@ -1021,20 +1028,26 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         let fphs = at.fphs;
         let frame = t_ms * fphs as i64 / 100_000;
         let mut before = ElState { tv: prev, fill: e.fill_color.at(&prev_env), disabled: HashMap::new() };
-        let at_prev = Clock { time: env.previous_time, prev_time: env.previous_time, frame: frame - 1, fphs };
-        assets.run_scripts(e, Group::BeforeRepeat, &at_prev, &prev, size, &mut before, &mut |_| {});
-        prev = before.tv;
+        let clock_prev = Clock { time: env.previous_time, prev_time: env.previous_time, frame: frame - 1, fphs };
+        assets.run_scripts(e, Group::BeforeRepeat, &clock_prev, &prev, size, &mut before, &mut |_| {});
+        // AM views the scripted previous frame through the parent and the camera; without scripts
+        // only through the parent.
+        prev = parented(scene, e, before.tv, assets, at_prev, &mut Vec::new(), &mut |_| {}).unwrap_or(before.tv);
+        prev = through_camera(scene, assets, at_prev, prev, &mut |_| {}).unwrap_or(prev);
         let report = &mut |why: String| skipped.push(format!("{name}: {why}"));
         let now = Clock { time: env.time, prev_time: env.time, frame, fphs };
         assets.run_scripts(e, Group::BeforeRepeat, &now, &prev, size, &mut state, report);
         let now = Clock { prev_time: env.previous_time, ..now };
         assets.run_scripts(e, Group::ShaderCoop, &now, &prev, size, &mut state, report);
-    }
-    if now.is_some() {
-        let at_prev = At { ms: t_ms - 100_000 / at.root_fphs.max(1) as i64, ..at };
+    } else {
         prev = parented(scene, e, prev, assets, at_prev, &mut Vec::new(), &mut |_| {}).unwrap_or(prev);
     }
-    let (tv, c) = (state.tv, state.fill);
+    // `renderWithRepeat`: after the scripts, the parent and then the camera; a layer not in front of
+    // the camera is hidden.
+    let report = &mut |why: String| skipped.push(format!("{name}: {why}"));
+    let tv = parented(scene, e, state.tv, assets, at, &mut Vec::new(), report).unwrap_or(state.tv);
+    let Some(tv) = through_camera(scene, assets, at, tv, report) else { return Ok(None) };
+    let c = state.fill;
     // AM draws a blended or clipped layer into a buffer composited with the layer's opacity, and
     // the shape paints with its opacity too unless shader effects or edge decorations make it
     // render at full opacity (`renderWithEffectsInternal`). So the opacity can apply twice.
@@ -1128,7 +1141,7 @@ fn parented(scene: &Scene, e: &SceneElement, own: TransformValue, assets: &Asset
     }
     let env = Env::for_element(p, at.ms, at.fphs);
     let mut st = ElState { tv: p.transform.at(&env), fill: p.fill_color.at(&env), disabled: HashMap::new() };
-    if p.effects.iter().any(|f| !f.hidden && assets.effects.get(&f.id).is_some_and(|d| !d.scripts.is_empty())) {
+    if has_scripts(p, assets) {
         let prev = p.transform.at(&Env { time: env.previous_time, ..env });
         let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
         // shortcut: the parent's bounds are not worked out, so its scripts see `scaleVelocity` 0.
@@ -1136,13 +1149,11 @@ fn parented(scene: &Scene, e: &SceneElement, own: TransformValue, assets: &Asset
     }
     chain.push(e.id);
     let pt = parented(scene, p, st.tv, assets, at, chain, report).unwrap_or(st.tv);
-    // The child's pivot point goes through the parent's matrix (`GeometryKt.rot2D`).
-    let (sin, cos) = (pt.rotation as f64 * 0.01745329252).sin_cos();
-    let (sin, cos) = (sin as f32, cos as f32);
-    let d = [(own.location[0] + own.pivot[0] - pt.pivot[0]) * pt.scale[0], (own.location[1] + own.pivot[1] - pt.pivot[1]) * pt.scale[1]];
+    // The child's pivot point goes through the parent's matrix.
+    let d = rot2d([(own.location[0] + own.pivot[0] - pt.pivot[0]) * pt.scale[0], (own.location[1] + own.pivot[1] - pt.pivot[1]) * pt.scale[1]], pt.rotation);
     let location = [
-        pt.location[0] + (d[0] * cos - d[1] * sin) - own.pivot[0] + pt.pivot[0],
-        pt.location[1] + (d[0] * sin + d[1] * cos) - own.pivot[1] + pt.pivot[1],
+        pt.location[0] + d[0] - own.pivot[0] + pt.pivot[0],
+        pt.location[1] + d[1] - own.pivot[1] + pt.pivot[1],
         pt.location[2] + own.location[2],
     ];
     let scale = match e.kind {
@@ -1150,6 +1161,86 @@ fn parented(scene: &Scene, e: &SceneElement, own: TransformValue, assets: &Asset
         _ => [pt.scale[0] * own.scale[0], pt.scale[1] * own.scale[1]],
     };
     Some(TransformValue { location, scale, rotation: pt.rotation + own.rotation, ..own })
+}
+
+/// `GeometryKt.rot2D`: `v` turned by `deg` degrees, clockwise on screen.
+fn rot2d(v: [f32; 2], deg: f32) -> [f32; 2] {
+    let (sin, cos) = (deg as f64 * 0.01745329252).sin_cos();
+    let (sin, cos) = (sin as f32, cos as f32);
+    [v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos]
+}
+
+fn has_scripts(e: &SceneElement, assets: &Assets) -> bool {
+    e.effects.iter().any(|f| !f.hidden && assets.effects.get(&f.id).is_some_and(|d| !d.scripts.is_empty()))
+}
+
+/// `sortByZ`'s key: the layer's z after its parent and every script.
+fn depth(scene: &Scene, e: &SceneElement, assets: &Assets, at: At) -> f32 {
+    let env = Env::for_element(e, at.ms, at.root_fphs);
+    let parent = parented(scene, e, e.transform.at(&env), assets, at, &mut Vec::new(), &mut |_| {});
+    let mut st = ElState { tv: parent.unwrap_or_else(|| e.transform.at(&env)), fill: e.fill_color.at(&env), disabled: HashMap::new() };
+    if has_scripts(e, assets) {
+        // A parented layer is baked to one value, so its previous frame is the same.
+        let prev = parent.unwrap_or_else(|| e.transform.at(&Env { time: env.previous_time, ..env }));
+        let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
+        // shortcut: size 0, so scripts see `scaleVelocity` 0 here; it only matters if one moves z by it.
+        assets.run_scripts(e, Group::All, &clock, &prev, [0.0; 2], &mut st, &mut |_| {});
+    }
+    st.tv.location[2]
+}
+
+/// `CameraElementKt.calcCameraZoom`: the distance at which one unit of z shows at scale 1.
+fn camera_zoom(scene: &Scene, fov: f32) -> f32 {
+    // AM's float pi, 3.1415927f, is f32's PI.
+    scene.width.max(scene.height) as f32 / ((fov / 2.0 * std::f32::consts::PI / 180.0) as f64).tan() as f32 / 2.0
+}
+
+/// `bakeCameraInternal`: `tv` as the active camera sees it at `at`, or `None` when the layer is not
+/// in front of the camera. Without a camera layer, or inside a group, AM uses a default perspective
+/// camera with a 60 degree field of view, which leaves layers at z = 0 as they are.
+fn through_camera(scene: &Scene, assets: &Assets, at: At, tv: TransformValue, report: &mut dyn FnMut(String)) -> Option<TransformValue> {
+    let center = [scene.width as f32 / 2.0, scene.height as f32 / 2.0];
+    // `getActiveCameraAtTime`: the first visible camera, replaced by any later one whose span holds the time.
+    let mut active = None;
+    for c in scene.elements.iter().filter(|c| matches!(c.kind, ElementKind::Camera(_)) && !c.hidden && !at.nested) {
+        if active.is_none() || (c.start_time as i64 <= at.ms && at.ms <= c.end_time as i64) {
+            active = Some(c);
+        }
+    }
+    let (location, rotation, zoom) = match active {
+        Some(c @ SceneElement { kind: ElementKind::Camera(props), .. }) => {
+            let env = Env::for_element(c, at.ms, at.root_fphs);
+            let mut st = ElState { tv: c.transform.at(&env), fill: c.fill_color.at(&env), disabled: HashMap::new() };
+            if has_scripts(c, assets) {
+                let prev = c.transform.at(&Env { time: env.previous_time, ..env });
+                let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
+                assets.run_scripts(c, Group::BeforeRepeat, &clock, &prev, [0.0; 2], &mut st, report);
+            }
+            if props.fog || props.focus_blur || c.effects.iter().any(|f| !f.hidden && f.id == "com.alightcreative.effects.motionblur4") {
+                report("camera fog, focus blur or motion blur, not drawn yet".into());
+            }
+            let ct = parented(scene, c, st.tv, assets, at, &mut Vec::new(), report).unwrap_or(st.tv);
+            (ct.location, ct.rotation, (!props.orthographic).then(|| camera_zoom(scene, props.fov.at(&env))))
+        }
+        _ => {
+            let zoom = camera_zoom(scene, 60.0);
+            ([center[0], center[1], -zoom], 0.0, Some(zoom))
+        }
+    };
+    // The camera's transform is moved by minus the frame center first.
+    let cam = [location[0] - center[0], location[1] - center[1], location[2]];
+    if tv.location[2] <= cam[2] {
+        return None;
+    }
+    let z = tv.location[2] - cam[2];
+    let k = zoom.map_or(1.0, |zoom| zoom / z);
+    let d = rot2d([tv.location[0] + tv.pivot[0] - center[0] - cam[0], tv.location[1] + tv.pivot[1] - center[1] - cam[1]], -rotation);
+    Some(TransformValue {
+        location: [d[0] * k + center[0] - tv.pivot[0], d[1] * k + center[1] - tv.pivot[1], z * k],
+        scale: [tv.scale[0] * k, tv.scale[1] * k],
+        rotation: tv.rotation - rotation,
+        ..tv
+    })
 }
 
 /// `AbstractC3854p.R2g`: the internal effects that draw the element's enabled borders and its
