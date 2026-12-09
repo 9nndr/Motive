@@ -220,7 +220,7 @@ fn media_fill_modes() {
 fn unsupported_parts_are_reported() {
     let Some(assets) = assets() else { return };
     let src = br##"<scene width="10" height="10">
-      <shape id="1" startTime="0" endTime="9" fillType="gradient" s=".rect" />
+      <shape id="1" startTime="0" endTime="9" fillType="intrinsic" s=".rect" />
       <shape id="2" startTime="0" endTime="9" s=".rect" blending="mask">
         <effect id="com.alightcreative.effects.blur" />
         <effect id="com.alightcreative.effects.repeat" />
@@ -234,7 +234,7 @@ fn unsupported_parts_are_reported() {
     assert_eq!(
         f.skipped,
         [
-            "shape ``: Gradient fill",
+            "shape ``: Intrinsic fill",
             "shape ``: blending mask",
             "shape ``: effect com.alightcreative.effects.blur: not in assets",
             "shape ``: effect com.alightcreative.effects.repeat: app-code effect, not run yet",
@@ -319,4 +319,38 @@ fn viewer_c_abi_opens_renders_and_edits() {
     unsafe { am_viewer_close(viewer) };
     let bad = json(unsafe { am_viewer_open(b"<a>".as_ptr(), 3, assets.as_ptr(), std::ptr::null(), &mut viewer) });
     assert!(bad["ok"] == false && viewer.is_null(), "{bad}");
+}
+
+#[test]
+fn gradient_fills_follow_am_shaders() {
+    let Some(assets) = assets() else { return };
+    let square = |id: i32, x: i32, g: &str| {
+        format!(
+            r##"<shape id="{id}" startTime="0" endTime="1000" fillType="gradient">
+              <transform><location value="{x}.0,50.0,0.0" /></transform>
+              <path d="M -50.0 -50.0L 50.0 -50.0L 50.0 50.0L -50.0 50.0L -50.0 -50.0Z" />{g}</shape>"##
+        )
+    };
+    let src = format!(
+        r##"<scene width="300" height="100" fps="30" bgcolor="#ff000000">{}{}{}</scene>"##,
+        square(1, 50, r##"<gradient type="linear" startColor="#ffff0000" endColor="#ff0000ff" start="0.0,0.0" end="1.0,0.0" />"##),
+        square(2, 150, r##"<gradient type="radial" startColor="#ffffffff" endColor="#ff000000" start="0.5,0.5" end="1.0,0.5" />"##),
+        square(3, 250, r##"<gradient type="sweep" startColor="#ffff0000" endColor="#ff00ff00" start="0.5,0.5" end="0.5,1.0" />"##),
+    );
+    let (scene, unread) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let f = Renderer::new().unwrap().render(&scene, &assets, 0).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    let near = |x: u32, want: [u8; 4]| {
+        let got = f.pixel(x, 50);
+        assert!(got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2), "pixel {x}: {got:?}, want {want:?}");
+    };
+    // Pixel centers: x + 0.5. Linear: f = smoothstep(u) along x.
+    near(10, [247, 0, 8, 255]);
+    near(50, [126, 0, 129, 255]);
+    // Radial: f = smoothstep(distance / 0.5).
+    near(150, [255, 255, 255, 255]);
+    near(190, [24, 24, 24, 255]);
+    // Sweep from straight down, the angle as a fraction of 6.28: about 0.247 at 3 o'clock.
+    near(275, [192, 63, 0, 255]);
 }

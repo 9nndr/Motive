@@ -10,7 +10,8 @@ pub mod scripts;
 pub mod shapes;
 
 use am_core::model::eval::{Affine, Env, TransformValue};
-use am_core::model::{ElementKind, FillType, MediaFillMode, Scene, SceneElement};
+use am_core::model::shape::GradientType;
+use am_core::model::{Color, ElementKind, FillType, MediaFillMode, Scene, SceneElement};
 use effects::{EffectDef, Iterations, LayerSpace, ParamKind, TexSrc, UValue};
 use lyon_tessellation::math::point;
 use lyon_tessellation::path::Path;
@@ -69,7 +70,33 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) color: vec4<f32>, 
 }
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
+// AM's assets/shaders/grad_{linear,radial,sweep}.frag. `kind.x` is 0 for no gradient, else 1 to 3;
+// `ends` holds start.xy and end.xy, 0..1 over the layer bounds as `uv` is.
+struct Grad { kind: vec4<f32>, ends: vec4<f32>, color_start: vec4<f32>, color_end: vec4<f32> };
+@group(0) @binding(2) var<uniform> grad: Grad;
+fn gradient(st: vec2<f32>) -> vec4<f32> {
+    let start = grad.ends.xy;
+    let end = grad.ends.zw;
+    var f: f32;
+    if grad.kind.x == 1.0 {
+        let b = end - start;
+        let p = clamp(dot(st - start, b) / dot(b, b), 0.0, 1.0) * b + start;
+        f = smoothstep(0.0, 1.0, distance(p, start) / distance(end, start));
+    } else if grad.kind.x == 2.0 {
+        f = smoothstep(0.0, 1.0, distance(st, start) / distance(end, start));
+    } else {
+        let xy = st - start;
+        let zw = end - start;
+        // GLSL atan(y, x) with y = x component, as AM writes it; GLSL mod floors.
+        let a = (atan2(xy.x, xy.y) - atan2(zw.x, zw.y)) + 6.28;
+        f = (a - 6.28 * floor(a / 6.28)) / 6.28;
+    }
+    return mix(grad.color_start, grad.color_end, f);
+}
 @fragment fn fs(v: VOut) -> @location(0) vec4<f32> {
+    if grad.kind.x != 0.0 {
+        return gradient(v.uv);
+    }
     // `fit` leaves part of the bounds outside the image.
     if any(v.uv < vec2<f32>(0.0)) || any(v.uv > vec2<f32>(1.0)) {
         return vec4<f32>(0.0);
@@ -142,6 +169,8 @@ struct Layer<'a> {
     blend_fx: Option<String>,
     /// A media fill's image URI and fill mode.
     image: Option<(&'a str, MediaFillMode)>,
+    /// The fill shader's `Grad` uniform; all zero for fills without a gradient.
+    gradient: [f32; 16],
 }
 
 pub struct Renderer {
@@ -265,7 +294,7 @@ impl Renderer {
         };
         let b = layer.bounds;
         let ba = (b[2] - b[0]) / (b[3] - b[1]);
-        let content = self.draw_fill(enc, &layer.geo, image.as_ref().map(|(t, m)| (&**t, *m, ba)), w, h);
+        let content = self.draw_fill(enc, &layer.geo, image.as_ref().map(|(t, m)| (&**t, *m, ba)), &layer.gradient, w, h);
         let out = self.run_effects(enc, &layer, scene, assets, t_ms, content, canvas, skipped);
         let out_view = out.create_view(&Default::default());
         for j in clips {
@@ -283,6 +312,7 @@ impl Renderer {
         enc: &mut wgpu::CommandEncoder,
         geo: &VertexBuffers<Vertex, u32>,
         image: Option<(&wgpu::Texture, MediaFillMode, f32)>,
+        gradient: &[f32; 16],
         w: u32,
         h: u32,
     ) -> wgpu::Texture {
@@ -296,12 +326,14 @@ impl Renderer {
             uv: map.map_or(v.uv, |(ta, ba, mode)| media_uv(v.uv, ta, ba, mode)),
         };
         let tex = image.map_or(&self.white, |(t, ..)| t).create_view(&Default::default());
+        let ub = self.buffer(bytemuck::cast_slice(gradient), wgpu::BufferUsages::UNIFORM);
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.fill.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tex) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: ub.as_entire_binding() },
             ],
         });
         let verts: Vec<Vertex> = geo.vertices.iter().map(to_ndc).collect();
@@ -820,6 +852,7 @@ fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, c
             }
             (None, None) => return Ok(None),
         },
+        FillType::Gradient => None,
         other => {
             skip(format!("{other:?} fill"));
             return Ok(None);
@@ -866,21 +899,38 @@ fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, c
         assets.effects.get(&f.id).is_some_and(|d| d.groups.keys().any(|g| !state.disabled.get(&i).is_some_and(|off| off.contains(g))))
     });
     let decorated = e.borders.iter().any(|b| b.enabled) || e.shadow.as_ref().is_some_and(|s| s.enabled);
-    let a = if (e.blending != "normal" || clipped) && !shader_fx && !decorated { c.a * tv.opacity } else { c.a };
+    let o = if (e.blending != "normal" || clipped) && !shader_fx && !decorated { tv.opacity } else { 1.0 };
+    let a = c.a * o;
     let mut geo = VertexBuffers::new();
     let m = tv.matrix();
     let paint = if image.is_some() { [a; 4] } else { [c.r * a, c.g * a, c.b * a, a] };
+    let mut gradient = [0.0; 16];
+    if e.fill_type == FillType::Gradient {
+        // `ShapeElementTypeImpl.render` -> `dO`: premultiplied colors times the paint opacity,
+        // which leaves out the fill color's alpha.
+        let g = &e.gradient;
+        let pm = |c: Color| [c.r * c.a * o, c.g * c.a * o, c.b * c.a * o, c.a * o];
+        let kind = match g.kind {
+            GradientType::Linear => 1.0,
+            GradientType::Radial => 2.0,
+            GradientType::Sweep => 3.0,
+        };
+        gradient[0] = kind;
+        gradient[4..8].copy_from_slice(&[g.start[0], g.start[1], g.end[0], g.end[1]]);
+        gradient[8..12].copy_from_slice(&pm(g.start_color));
+        gradient[12..16].copy_from_slice(&pm(g.end_color));
+    }
     let to_local = effects::invert(&m);
     let span = [size[0].max(f32::EPSILON), size[1].max(f32::EPSILON)];
-    let uv = |p: [f32; 2]| match image {
-        Some(_) => {
+    let uv = |p: [f32; 2]| match image.is_some() || gradient[0] != 0.0 {
+        true => {
             let q = to_local.apply(p);
             [(q[0] - bounds[0]) / span[0], (q[1] - bounds[1]) / span[1]]
         }
-        None => [0.5, 0.5],
+        false => [0.5, 0.5],
     };
     fill(&outlines, &m, paint, &uv, &mut geo)?;
-    Ok(Some(Layer { e, name, geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image }))
+    Ok(Some(Layer { e, name, geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, gradient }))
 }
 
 /// Control-point bounds, as Android's `Path.computeBounds` gives them.
