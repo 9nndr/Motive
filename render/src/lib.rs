@@ -158,11 +158,14 @@ const SAMPLES: u32 = 4;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const PREMUL: Option<wgpu::BlendState> = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
 /// The GL blend functions AM composites a layer buffer with, as indexes into
-/// `Renderer::composite`: normal (ONE, ONE_MINUS_SRC_ALPHA), screen (ONE, ONE_MINUS_SRC_COLOR)
-/// and clipping mask (DST_ALPHA, ONE_MINUS_SRC_ALPHA).
+/// `Renderer::composite`: normal (ONE, ONE_MINUS_SRC_ALPHA), screen (ONE, ONE_MINUS_SRC_COLOR),
+/// clipping mask (DST_ALPHA, ONE_MINUS_SRC_ALPHA), and for a target with alpha, mask (ZERO,
+/// SRC_ALPHA) and exclude (ZERO, ONE_MINUS_SRC_ALPHA).
 const NORMAL: usize = 0;
 const SCREEN: usize = 1;
 const CLIP: usize = 2;
+const MASK: usize = 3;
+const EXCLUDE: usize = 4;
 
 /// A compiled effect shader group: pipelines without and with premultiplied blending.
 struct Compiled {
@@ -211,7 +214,7 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     fill: wgpu::RenderPipeline,
-    composite: [wgpu::RenderPipeline; 3],
+    composite: [wgpu::RenderPipeline; 5],
     fullscreen: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     dummy: wgpu::Texture,
@@ -252,8 +255,14 @@ impl Renderer {
             Some(wgpu::BlendState { color: c, alpha: c })
         };
         use wgpu::BlendFactor as F;
-        let composite = [gl(F::One, F::OneMinusSrcAlpha), gl(F::One, F::OneMinusSrc), gl(F::DstAlpha, F::OneMinusSrcAlpha)]
-            .map(|blend| pipeline(&device, None, (&fullscreen, "fullscreen", &[]), (&fullscreen, "composite"), blend, 1));
+        let composite = [
+            gl(F::One, F::OneMinusSrcAlpha),
+            gl(F::One, F::OneMinusSrc),
+            gl(F::DstAlpha, F::OneMinusSrcAlpha),
+            gl(F::Zero, F::SrcAlpha),
+            gl(F::Zero, F::OneMinusSrcAlpha),
+        ]
+        .map(|blend| pipeline(&device, None, (&fullscreen, "fullscreen", &[]), (&fullscreen, "composite"), blend, 1));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -320,7 +329,7 @@ impl Renderer {
         skipped: &mut Vec<String>,
     ) -> Result<(), String> {
         let clips: Vec<usize> = (i + 1..scene.elements.len()).take_while(|&j| scene.elements[j].clipping_mask).collect();
-        let Some(layer) = prepare(&scene.elements[i], assets, at, !clips.is_empty(), skipped)? else { return Ok(()) };
+        let Some(layer) = prepare(scene, i, assets, at, !clips.is_empty(), skipped)? else { return Ok(()) };
         let (w, h) = (scene.width as u32, scene.height as u32);
         let image = match layer.image {
             Some((uri, mode)) => match self.image(uri) {
@@ -354,7 +363,14 @@ impl Renderer {
             self.draw_element(enc, scene, assets, at, j, &clip, canvas, skipped)?;
             self.composite(enc, &clip, &out_view, 1.0, CLIP);
         }
-        self.composite(enc, &out, &dst.create_view(&Default::default()), layer.tv.opacity, layer.mode);
+        // `OT2.endLayer` draws mask and exclude at full opacity, after the layer's own effects.
+        // shortcut: AM's targets here have alpha (PNG export, groups). An opaque target (video
+        // export) paints the background over what mask and exclude remove instead.
+        let (mode, opacity) = match layer.mode {
+            m @ (MASK | EXCLUDE) => (m, 1.0),
+            m => (m, layer.tv.opacity),
+        };
+        self.composite(enc, &out, &dst.create_view(&Default::default()), opacity, mode);
         Ok(())
     }
 
@@ -894,9 +910,10 @@ fn kind_name(k: &ElementKind) -> &'static str {
     }
 }
 
-/// The element's fill geometry and transform at `at`, or `None` when it draws nothing here.
+/// Element `i`'s fill geometry and transform at `at`, or `None` when it draws nothing here.
 /// `clipped`: clipping-mask layers follow it.
-fn prepare<'a>(e: &'a SceneElement, assets: &Assets, at: At, clipped: bool, skipped: &mut Vec<String>) -> Result<Option<Layer<'a>>, String> {
+fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: bool, skipped: &mut Vec<String>) -> Result<Option<Layer<'a>>, String> {
+    let e = &scene.elements[i];
     let t_ms = at.ms;
     let visible = !e.hidden && (e.start_time as i64) <= t_ms && t_ms < e.end_time as i64;
     // Audio and null layers draw nothing in AM either.
@@ -926,14 +943,13 @@ fn prepare<'a>(e: &'a SceneElement, assets: &Assets, at: At, clipped: bool, skip
         }
     };
     let mut skip = |what: String| skipped.push(format!("{name}: {what}"));
-    if e.parent.is_some() {
-        skip("layer parenting".into());
-    }
     let (mode, blend_fx) = match e.blending.as_str() {
         "normal" => (NORMAL, None),
         "screen" => (SCREEN, None),
         "multiply" => (NORMAL, Some("com.alightcreative.blend.colormultiply".to_owned())),
-        m @ ("mask" | "exclude" | "clipping-mask") => {
+        "mask" => (MASK, None),
+        "exclude" => (EXCLUDE, None),
+        m @ "clipping-mask" => {
             skip(format!("blending {m}"));
             (NORMAL, None)
         }
@@ -991,8 +1007,12 @@ fn prepare<'a>(e: &'a SceneElement, assets: &Assets, at: At, clipped: bool, skip
     let bounds = bounds(&outlines);
     let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
     let prev_env = Env { time: env.previous_time, ..env };
-    let mut prev = e.transform.at(&prev_env);
-    let mut state = ElState { tv: e.transform.at(&env), fill: color, disabled: HashMap::new() };
+    // `renderWithRepeat` bakes the parented transform into the element, so its previous frame is
+    // the same value, and that is parented once more below, as AM does.
+    let mut report = |why: String| skipped.push(format!("{name}: {why}"));
+    let now = parented(scene, e, e.transform.at(&env), assets, at, &mut Vec::new(), &mut report);
+    let mut prev = now.unwrap_or_else(|| e.transform.at(&prev_env));
+    let mut state = ElState { tv: now.unwrap_or_else(|| e.transform.at(&env)), fill: color, disabled: HashMap::new() };
     let scripted = e.effects.iter().any(|f| !f.hidden && assets.effects.get(&f.id).is_some_and(|d| !d.scripts.is_empty()));
     if scripted {
         // `renderWithEffectsNoReverseInterpolation`: the previous frame's scripted transform first,
@@ -1009,6 +1029,10 @@ fn prepare<'a>(e: &'a SceneElement, assets: &Assets, at: At, clipped: bool, skip
         assets.run_scripts(e, Group::BeforeRepeat, &now, &prev, size, &mut state, report);
         let now = Clock { prev_time: env.previous_time, ..now };
         assets.run_scripts(e, Group::ShaderCoop, &now, &prev, size, &mut state, report);
+    }
+    if now.is_some() {
+        let at_prev = At { ms: t_ms - 100_000 / at.root_fphs.max(1) as i64, ..at };
+        prev = parented(scene, e, prev, assets, at_prev, &mut Vec::new(), &mut |_| {}).unwrap_or(prev);
     }
     let (tv, c) = (state.tv, state.fill);
     // AM draws a blended or clipped layer into a buffer composited with the layer's opacity, and
@@ -1082,6 +1106,50 @@ fn prepare<'a>(e: &'a SceneElement, assets: &Assets, at: At, clipped: bool, skip
         stroke(&outlines, &m, &b, &env, tv.opacity, &mut stroke_geo)?;
     }
     Ok(Some(Layer { e, name, geo, stroke: stroke_geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, gradient, group }))
+}
+
+/// `LayerParentingKt.applyParentingInternal`: `own`, element `e`'s transform at `at`, carried
+/// through its parent's, or `None` when there is no parent to follow. The parent runs its scripts
+/// and follows its own parent first; `chain` holds the ids below it, so a loop ends. The parent's
+/// skew and opacity do not pass down.
+// shortcut: transforms here include the first-frame extrapolation AM leaves out of parenting; it
+// only differs when a first keyframe sits inside the first frame but not at its start.
+fn parented(scene: &Scene, e: &SceneElement, own: TransformValue, assets: &Assets, at: At, chain: &mut Vec<i64>, report: &mut dyn FnMut(String)) -> Option<TransformValue> {
+    let shows = |el: &SceneElement, id: &str| el.effects.iter().any(|f| !f.hidden && f.id == id);
+    if chain.contains(&e.id) || shows(e, "com.alightcreative.effect.movealongpath3") {
+        return None;
+    }
+    let p = scene.elements.iter().find(|p| Some(p.id) == e.parent)?;
+    if shows(p, "com.alightcreative.effects.bendwarp") {
+        report("bendwarp parenting, not done yet".into());
+    }
+    if shows(e, "com.alightcreative.effects.parenthelper") {
+        report("parenthelper, not done yet".into());
+    }
+    let env = Env::for_element(p, at.ms, at.fphs);
+    let mut st = ElState { tv: p.transform.at(&env), fill: p.fill_color.at(&env), disabled: HashMap::new() };
+    if p.effects.iter().any(|f| !f.hidden && assets.effects.get(&f.id).is_some_and(|d| !d.scripts.is_empty())) {
+        let prev = p.transform.at(&Env { time: env.previous_time, ..env });
+        let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
+        // shortcut: the parent's bounds are not worked out, so its scripts see `scaleVelocity` 0.
+        assets.run_scripts(p, Group::All, &clock, &prev, [0.0; 2], &mut st, report);
+    }
+    chain.push(e.id);
+    let pt = parented(scene, p, st.tv, assets, at, chain, report).unwrap_or(st.tv);
+    // The child's pivot point goes through the parent's matrix (`GeometryKt.rot2D`).
+    let (sin, cos) = (pt.rotation as f64 * 0.01745329252).sin_cos();
+    let (sin, cos) = (sin as f32, cos as f32);
+    let d = [(own.location[0] + own.pivot[0] - pt.pivot[0]) * pt.scale[0], (own.location[1] + own.pivot[1] - pt.pivot[1]) * pt.scale[1]];
+    let location = [
+        pt.location[0] + (d[0] * cos - d[1] * sin) - own.pivot[0] + pt.pivot[0],
+        pt.location[1] + (d[0] * sin + d[1] * cos) - own.pivot[1] + pt.pivot[1],
+        pt.location[2] + own.location[2],
+    ];
+    let scale = match e.kind {
+        ElementKind::Camera(_) => own.scale,
+        _ => [pt.scale[0] * own.scale[0], pt.scale[1] * own.scale[1]],
+    };
+    Some(TransformValue { location, scale, rotation: pt.rotation + own.rotation, ..own })
 }
 
 /// `AbstractC3854p.R2g`: the internal effects that draw the element's enabled borders and its

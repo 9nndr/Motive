@@ -235,7 +235,6 @@ fn unsupported_parts_are_reported() {
         f.skipped,
         [
             "shape ``: Intrinsic fill",
-            "shape ``: blending mask",
             "shape ``: effect com.alightcreative.effects.blur: not in assets",
             "shape ``: effect com.alightcreative.effects.repeat: app-code effect, not run yet",
             "shape ``: effect com.alightcreative.effect.growparts: built-in script com.alightcreative.script.growparts, not run yet",
@@ -473,4 +472,55 @@ fn borders_shadows_and_path_strokes() {
     near(350, 27, [255, 255, 255, 255], "centered border, outside half");
     near(350, 24, [64, 64, 64, 255], "past the centered border");
     near(350, 50, [255, 0, 0, 255], "fill inside the centered border");
+}
+
+#[test]
+fn layer_parenting_and_masks() {
+    let Some(assets) = assets() else { return };
+    let rect = |id: u32, attrs: &str, transform: &str, color: &str, half: &str| {
+        format!(
+            r##"<shape id="{id}" startTime="0" endTime="1000" fillType="color" s=".rect" {attrs}>
+              <transform>{transform}</transform>
+              <fillColor value="{color}" /><property name="size" type="vec2" value="{half}" /></shape>"##
+        )
+    };
+    let parenting = [
+        r##"<scene width="100" height="100" fps="30" bgcolor="#ff0000ff">"##.to_owned(),
+        rect(1, "", r#"<location value="50.0,50.0,0.0" /><rotation value="90.0" /><scale value="1.5,1.5" />"#, "#ffff0000", "10.0,10.0"),
+        // At (20, 0) in the parent's space: 30 px down once scaled and turned, and turned itself.
+        rect(2, r#"parent="1""#, r#"<location value="20.0,0.0,0.0" />"#, "#ff00ff00", "8.0,2.0"),
+        "</scene>".to_owned(),
+    ]
+    .concat();
+    let (scene, unread) = read_project(&Document::parse(parenting.as_bytes()).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let r = Renderer::new().unwrap();
+    let f = r.render(&scene, &assets, 0).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    assert_eq!(f.pixel(50, 50), [255, 0, 0, 255], "parent");
+    assert_eq!(f.pixel(50, 80), [0, 255, 0, 255], "child under the parent, not right of it");
+    assert_eq!(f.pixel(50, 90), [0, 255, 0, 255], "child turned: 8 x 1.5 = 12 px half height");
+    assert_eq!(f.pixel(56, 80), [0, 0, 255, 255], "child turned: 2 x 1.5 = 3 px half width");
+
+    let masks = [
+        r##"<scene width="100" height="40" fps="30" bgcolor="#ff0000ff">"##.to_owned(),
+        rect(1, "", r#"<location value="30.0,20.0,0.0" />"#, "#ffff0000", "30.0,20.0"),
+        rect(2, r#"blending="mask""#, r#"<location value="50.0,20.0,0.0" /><opacity value="0.5" />"#, "#ffffffff", "40.0,20.0"),
+        rect(3, r#"blending="exclude""#, r#"<location value="50.0,20.0,0.0" />"#, "#ffffffff", "10.0,20.0"),
+        "</scene>".to_owned(),
+    ]
+    .concat();
+    let (scene, unread) = read_project(&Document::parse(masks.as_bytes()).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let f = r.render(&scene, &assets, 0).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    let near = |x, want: [u8; 4], what: &str| {
+        let got = f.pixel(x, 20);
+        assert!(got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 1), "{what}: {got:?} at x={x}");
+    };
+    // The mask keeps what is below it times its alpha, background included; its opacity counts once.
+    near(5, [0, 0, 0, 0], "outside the mask");
+    near(25, [255, 0, 0, 128], "red under the half-opaque mask");
+    near(75, [0, 0, 255, 128], "background under the mask");
+    near(50, [0, 0, 0, 0], "cut out by exclude");
 }

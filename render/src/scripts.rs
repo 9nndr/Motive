@@ -16,6 +16,8 @@ pub enum Group {
     BeforeRepeat,
     /// Effects with shaders.
     ShaderCoop,
+    /// Every scripted effect, in order.
+    All,
 }
 
 /// What scripts may change, carried from one effect to the next.
@@ -57,7 +59,12 @@ impl Assets {
                 return;
             }
             let Some(def) = self.effects.get(&fx.id) else { continue };
-            if fx.hidden || def.scripts.is_empty() || def.groups.is_empty() == (group == Group::ShaderCoop) {
+            let wrong_group = match group {
+                Group::BeforeRepeat => !def.groups.is_empty(),
+                Group::ShaderCoop => def.groups.is_empty(),
+                Group::All => false,
+            };
+            if fx.hidden || def.scripts.is_empty() || wrong_group {
                 continue;
             }
             if let Err(err) = self.animate(idx, def, fx, e, clock, prev_tf, size, state) {
