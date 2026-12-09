@@ -818,3 +818,40 @@ fn timequant_holds_a_groups_frame() {
     assert!(frame(quant, 600) == frame("", 750));
     assert!(frame(quant, 600) != frame("", 600));
 }
+
+/// movealongpath puts the layer `progress` along the first contour of the layer below it, turned
+/// along the path; movealongpath3 does it on its parent's path and takes the pivot off.
+#[test]
+fn move_along_path_follows_the_path_below() {
+    let Some(assets) = assets() else { return };
+    let red = |fx: &str, parent: &str| {
+        let src = format!(
+            r##"<scene width="100" height="100" fps="30" bgcolor="#ff000000">
+          <shape id="1" startTime="0" endTime="1000" fillType="none">
+            <transform><location value="10.0,50.0,0.0" /></transform>
+            <path d="M 0.0 0.0L 80.0 0.0" /></shape>
+          <shape id="2" startTime="0" endTime="1000" fillType="color" s=".rect"{parent}>
+            <transform><location value="0.0,0.0,0.0" /></transform>
+            <fillColor value="#ffff0000" />
+            <property name="size" type="vec2" value="4.0,10.0" />{fx}</shape></scene>"##
+        );
+        let (scene, unread) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+        assert!(unread.is_empty(), "{unread:?}");
+        let f = Renderer::new().unwrap().render(&scene, &assets, 0).unwrap();
+        assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+        let px: Vec<(u32, u32)> = (0..100).flat_map(|y| (0..100).map(move |x| (x, y))).filter(|&(x, y)| f.pixel(x, y)[0] > 128).collect();
+        let (xs, ys): (Vec<u32>, Vec<u32>) = px.into_iter().unzip();
+        [*xs.iter().min().unwrap(), *xs.iter().max().unwrap(), *ys.iter().min().unwrap(), *ys.iter().max().unwrap()]
+    };
+    let fx = |id: &str, tangent: bool| {
+        format!(r#"<effect id="com.alightcreative.effect.{id}"><property name="progress" type="float" value="0.25" /><property name="tangent" type="bool" value="{tangent}" /></effect>"#)
+    };
+    // 20 px along the line from (10, 50): the rect, 8 by 20 px, centered on (30, 50).
+    assert_eq!(red(&fx("movealongpath", false), ""), [26, 33, 40, 59]);
+    // Turned along the line, a quarter turn: now 20 wide and 8 high.
+    assert_eq!(red(&fx("movealongpath", true), ""), [20, 39, 46, 53]);
+    // movealongpath3 needs a parent; without one nothing moves.
+    let [x0, ..] = red(&fx("movealongpath3", false), "");
+    assert!(x0 < 5);
+    assert_eq!(red(&fx("movealongpath3", false), r#" parent="1""#), [26, 33, 40, 59]);
+}

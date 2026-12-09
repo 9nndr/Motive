@@ -629,7 +629,9 @@ impl Renderer {
                 _ => None,
             });
             if let Some(x) = def.external.first() {
-                skip(&format!("built-in script {x}, not run yet"));
+                if !MOVE_ALONG_PATH.contains(&x.as_str()) {
+                    skip(&format!("built-in script {x}, not run yet"));
+                }
                 continue;
             } else if def.groups.is_empty() {
                 // Script-only effects already ran in `prepare`; a drawing's own in `drawing_marks`.
@@ -1266,16 +1268,16 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         let frame = t_ms * fphs as i64 / 100_000;
         let mut before = ElState { tv: prev, fill: e.fill_color.at(&prev_env), disabled: HashMap::new(), text: content(e) };
         let clock_prev = Clock { time: raw.previous_time, prev_time: raw.previous_time, frame: frame - 1, fphs };
-        assets.run_scripts(e, Group::BeforeRepeat, &clock_prev, &prev, size, &mut before, &mut |_| {});
+        assets.run_scripts(scene, e, Group::BeforeRepeat, &clock_prev, &prev, size, &mut before, &mut |_| {});
         // AM views the scripted previous frame through the parent and the camera; without scripts
         // only through the parent.
         prev = parented(scene, e, before.tv, assets, at_prev, &mut Vec::new(), &mut |_| {}).unwrap_or(before.tv);
         prev = through_camera(scene, assets, at_prev, prev, &mut |_| {}).unwrap_or(prev);
         let report = &mut |why: String| skipped.push(format!("{name}: {why}"));
         let now = Clock { time: raw.time, prev_time: raw.time, frame, fphs };
-        assets.run_scripts(e, Group::BeforeRepeat, &now, &prev, size, &mut state, report);
+        assets.run_scripts(scene, e, Group::BeforeRepeat, &now, &prev, size, &mut state, report);
         let now = Clock { prev_time: raw.previous_time, ..now };
-        assets.run_scripts(e, Group::ShaderCoop, &now, &prev, size, &mut state, report);
+        assets.run_scripts(scene, e, Group::ShaderCoop, &now, &prev, size, &mut state, report);
     } else {
         prev = parented(scene, e, prev, assets, at_prev, &mut Vec::new(), &mut |_| {}).unwrap_or(prev);
     }
@@ -1673,7 +1675,7 @@ fn parented(scene: &Scene, e: &SceneElement, own: TransformValue, assets: &Asset
         let prev = p.transform.at(&Env { time: env.previous_time, ..env });
         let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
         // shortcut: the parent's bounds are not worked out, so its scripts see `scaleVelocity` 0.
-        assets.run_scripts(p, Group::All, &clock, &prev, [0.0; 2], &mut st, report);
+        assets.run_scripts(scene, p, Group::All, &clock, &prev, [0.0; 2], &mut st, report);
     }
     chain.push(e.id);
     let pt = parented(scene, p, st.tv, assets, at, chain, report).unwrap_or(st.tv);
@@ -1707,7 +1709,7 @@ fn content(e: &SceneElement) -> String {
 }
 
 fn has_scripts(e: &SceneElement, assets: &Assets) -> bool {
-    e.effects.iter().any(|f| !f.hidden && assets.effects.get(&f.id).is_some_and(|d| !d.scripts.is_empty()))
+    e.effects.iter().any(|f| !f.hidden && assets.effects.get(&f.id).is_some_and(|d| !d.scripts.is_empty() || !d.external.is_empty()))
 }
 
 /// `sortByZ`'s key: the layer's z after its parent and every script.
@@ -1720,7 +1722,7 @@ fn depth(scene: &Scene, e: &SceneElement, assets: &Assets, at: At) -> f32 {
         let prev = parent.unwrap_or_else(|| e.transform.at(&Env { time: env.previous_time, ..env }));
         let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
         // shortcut: size 0, so scripts see `scaleVelocity` 0 here; it only matters if one moves z by it.
-        assets.run_scripts(e, Group::All, &clock, &prev, [0.0; 2], &mut st, &mut |_| {});
+        assets.run_scripts(scene, e, Group::All, &clock, &prev, [0.0; 2], &mut st, &mut |_| {});
     }
     st.tv.location[2]
 }
@@ -1750,7 +1752,7 @@ fn through_camera(scene: &Scene, assets: &Assets, at: At, tv: TransformValue, re
             if has_scripts(c, assets) {
                 let prev = c.transform.at(&Env { time: env.previous_time, ..env });
                 let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
-                assets.run_scripts(c, Group::BeforeRepeat, &clock, &prev, [0.0; 2], &mut st, report);
+                assets.run_scripts(scene, c, Group::BeforeRepeat, &clock, &prev, [0.0; 2], &mut st, report);
             }
             if props.fog || props.focus_blur || c.effects.iter().any(|f| !f.hidden && f.id == "com.alightcreative.effects.motionblur4") {
                 report("camera fog, focus blur or motion blur, not drawn yet".into());
@@ -1977,9 +1979,14 @@ fn convex_fan(path: &Path) -> Option<Vec<[f32; 2]>> {
 /// that layer has no outline. As in AM, that layer is evaluated at `env`, the repeated layer's
 /// time, which differs from its own when the two layers start or end at different times.
 fn below_contour(scene: &Scene, i: usize, assets: &Assets, env: &Env) -> Option<Vec<[f32; 2]>> {
+    let b = &scene.elements[i.checked_sub(1)?];
+    Some(first_contour(b, &b.transform.at(env).matrix(), assets, env))
+}
+
+/// `PathMeasure` over layer `b`'s outline at `env` through `m`: its first contour, flattened.
+fn first_contour(b: &SceneElement, m: &Affine, assets: &Assets, env: &Env) -> Vec<[f32; 2]> {
     use lyon_tessellation::path::PathEvent;
     use lyon_tessellation::path::iterator::PathIterator;
-    let b = &scene.elements[i.checked_sub(1)?];
     let outlines = match &b.kind {
         ElementKind::Shape { live: Some(id), properties, .. } => assets.live_outline(id, properties, env).map(|o| vec![o]).unwrap_or_default(),
         ElementKind::Shape { path, .. } => shapes::path_outline(path, env),
@@ -1987,7 +1994,7 @@ fn below_contour(scene: &Scene, i: usize, assets: &Assets, env: &Env) -> Option<
     };
     let first: Vec<Outline> = outlines.into_iter().filter(|o| !o.knots.is_empty()).take(1).collect();
     let mut line = Vec::new();
-    for ev in scene_path(&first, &b.transform.at(env).matrix()).iter().flattened(0.01) {
+    for ev in scene_path(&first, m).iter().flattened(0.01) {
         match ev {
             PathEvent::Begin { at } => line.push([at.x, at.y]),
             PathEvent::Line { to, .. } => line.push([to.x, to.y]),
@@ -1995,7 +2002,58 @@ fn below_contour(scene: &Scene, i: usize, assets: &Assets, env: &Env) -> Option<
             _ => {}
         }
     }
-    Some(line)
+    line
+}
+
+const MOVE_ALONG_PATH: [&str; 3] = ["com.alightcreative.script.movealongpath", "com.alightcreative.script.movealongpath2", "com.alightcreative.script.movealongpath3"];
+
+/// `MoveAlongPathKt`: AM's built-in scripts `script` (one of `MOVE_ALONG_PATH`). They move the
+/// layer to `progress` along the first contour of the layer right below it, or of its parent for
+/// movealongpath3, at the layer's own fractional time. The location becomes that point in scene
+/// pixels, pushed `inset` along the path's left normal and by `offset`, with z 0; movealongpath3
+/// also takes the pivot off. `tangent` turns the layer along the path (movealongpath) or along
+/// that normal (the other two), on top of `angle`.
+// shortcut: a path of no length leaves the layer as it is; AM's normal is NaN there.
+#[allow(clippy::too_many_arguments)]
+fn move_along_path(scene: &Scene, e: &SceneElement, assets: &Assets, script: &str, def: &EffectDef, fx: &am_core::model::Effect, clock: &Clock, st: &mut ElState) {
+    let scene_ms = e.start_time as i64 + (clock.time as f64 * (e.end_time - e.start_time) as f64) as i64;
+    let env = Env { time: clock.time, previous_time: clock.prev_time, ..Env::for_element(e, scene_ms, clock.fphs) };
+    let p = repeat::Params(effects::param_values(def, &fx.properties, &env));
+    let v3 = script == MOVE_ALONG_PATH[2];
+    let line = if v3 {
+        let Some(pi) = scene.elements.iter().position(|x| Some(x.id) == e.parent) else { return };
+        let parent = &scene.elements[pi];
+        // `indirectParent`: a parent that hangs from this layer leaves it as it is.
+        let mut up = parent.parent;
+        while let Some(id) = up {
+            if id == e.id {
+                return;
+            }
+            up = scene.elements.iter().find(|x| x.id == id).and_then(|x| x.parent);
+        }
+        let penv = Env::for_element(parent, scene_ms, clock.fphs);
+        let at = At { ms: scene_ms, fphs: clock.fphs, root_fphs: clock.fphs, nested: false };
+        let own = parent.transform.at(&penv);
+        let ptv = parented(scene, parent, own, assets, at, &mut Vec::new(), &mut |_| {}).unwrap_or(own);
+        first_contour(parent, &ptv.matrix(), assets, &penv)
+    } else {
+        let Some(i) = scene.elements.iter().position(|x| x.id == e.id).filter(|&i| i >= 1) else { return };
+        let b = &scene.elements[i - 1];
+        let benv = Env { time: clock.time, previous_time: clock.prev_time, ..Env::for_element(b, scene_ms, clock.fphs) };
+        first_contour(b, &b.transform.at(&benv).matrix(), assets, &benv)
+    };
+    let length = repeat::path_length(&line);
+    if length <= 0.0 {
+        return;
+    }
+    let (pos, tan) = repeat::pos_tan(&line, length * p.f("progress", 0.0));
+    let perp = [tan[1], -tan[0]];
+    let (inset, offset) = (p.f("inset", 0.0), p.v2("offset"));
+    let pivot = if v3 { st.tv.pivot } else { [0.0; 2] };
+    st.tv.location = [pos[0] + perp[0] * inset + offset[0] - pivot[0], pos[1] + perp[1] * inset + offset[1] - pivot[1], 0.0];
+    let along = if script == MOVE_ALONG_PATH[0] { tan } else { perp };
+    let turn = if p.on("tangent") { -along[0].atan2(along[1]) * 57.2958 } else { 0.0 };
+    st.tv.rotation += turn + p.f("angle", 0.0);
 }
 
 /// The outlines' contours flattened finely, each with whether it is closed, as `PathMeasure` walks

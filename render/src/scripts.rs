@@ -4,7 +4,7 @@
 use crate::effects::{self, EffectDef, ParamKind, UValue};
 use crate::shapes::Assets;
 use am_core::model::eval::{Env, TransformValue, simplex2, simplex3, simplex4};
-use am_core::model::{Color, Effect, SceneElement};
+use am_core::model::{Color, Effect, Scene, SceneElement};
 use rquickjs::function::Rest;
 use rquickjs::{Array, Context, Ctx, Function, Object, Value};
 use std::collections::HashMap;
@@ -48,6 +48,7 @@ impl Assets {
     #[allow(clippy::too_many_arguments)]
     pub fn run_scripts(
         &self,
+        scene: &Scene,
         e: &SceneElement,
         group: Group,
         clock: &Clock,
@@ -66,7 +67,14 @@ impl Assets {
                 Group::ShaderCoop => def.groups.is_empty(),
                 Group::All => false,
             };
-            if fx.hidden || def.scripts.is_empty() || wrong_group {
+            if fx.hidden || (def.scripts.is_empty() && def.external.is_empty()) || wrong_group {
+                continue;
+            }
+            // AM's built-in scripts run in their place among the others.
+            if let Some(x) = def.external.first() {
+                if crate::MOVE_ALONG_PATH.contains(&x.as_str()) {
+                    crate::move_along_path(scene, e, self, x, def, fx, clock, state);
+                }
                 continue;
             }
             if let Err(err) = self.animate(idx, def, fx, e, clock, prev_tf, size, state) {
