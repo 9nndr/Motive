@@ -213,6 +213,19 @@ fn media_fill_modes() {
     let f = render("fill", "content://media/external/images/media/1");
     assert_eq!(f.skipped, ["shape ``: image content://media/external/images/media/1 not found"]);
     assert_eq!(f.pixel(20, 20), BLACK);
+    // Text paints the image through its glyph outlines, stretched over the glyphs' bounds: the
+    // columns run green, red, blue, green from the first letter to the last.
+    let src = r##"<scene width="200" height="60" fps="30" bgcolor="#ff000000">
+      <text id="1" startTime="0" endTime="1000" fillType="media" fillImage="am:strip.png" mediaFillMode="stretch" size="30.0" font="" wrapWidth="900" align="center">
+        <transform><location value="100.0,30.0,0.0" /></transform><content>IIIIIIII</content></text></scene>"##;
+    let (scene, _) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+    let f = r.render(&scene, &assets, 0).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    let row: Vec<[u8; 4]> = (0..200).map(|x| f.pixel(x, 30)).filter(|p| *p != BLACK).collect();
+    let mut runs = row.clone();
+    runs.dedup();
+    assert_eq!(runs.first(), Some(&G), "{runs:?}");
+    assert!(runs.contains(&R) && runs.contains(&B) && runs.last() == Some(&G), "{runs:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -778,4 +791,30 @@ fn spherize_runs_its_vertex_shader() {
     assert_eq!(px(50, 50)[..3], [0, 0, 255]);
     assert_eq!(px(50, 22)[..3], [0, 0, 255]);
     assert_eq!(px(2, 2)[..3], [0, 0, 0]);
+}
+
+#[test]
+fn timequant_holds_a_groups_frame() {
+    let Some(assets) = assets() else { return };
+    let frame = |fx: &str, ms| {
+        let src = format!(
+            r##"<scene width="120" height="20" fps="30" bgcolor="#ff000000">
+        <embedScene id="1" startTime="0" endTime="1000" fillType="intrinsic">
+        <transform><location value="60.0,10.0,0.0" /></transform>
+        <scene width="120" height="20" bgcolor="#00000000" fps="30" retime="off">
+        <shape id="2" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location><kf t="0" v="10.0,10.0,0.0" /><kf t="1" v="110.0,10.0,0.0" /></location></transform>
+        <fillColor value="#ffff0000" />
+        <property name="size" type="vec2" value="4.0,4.0" /></shape></scene>{fx}</embedScene></scene>"##
+        );
+        let (scene, unread) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+        assert!(unread.is_empty(), "{unread:?}");
+        let f = Renderer::new().unwrap().render(&scene, &assets, ms).unwrap();
+        assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+        f.rgba
+    };
+    // 2 steps a second: frame 18 (600 ms) has its middle in the step from 500 to 1000 ms, held at 750.
+    let quant = r#"<effect id="com.alightcreative.effects.timequant"><property name="stepsPerSecond" type="float" value="2.0" /></effect>"#;
+    assert!(frame(quant, 600) == frame("", 750));
+    assert!(frame(quant, 600) != frame("", 600));
 }

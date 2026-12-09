@@ -57,7 +57,7 @@ impl Frame {
 /// When a scene is drawn: `ms` on its timeline, its frame rate, and the root scene's, which sets
 /// the previous-frame step (`RenderEnvironment.rootFPHS`). `nested`: inside a group, where AM
 /// views the scene through a default camera and ignores its camera layers.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct At {
     ms: i64,
     fphs: i32,
@@ -223,9 +223,11 @@ struct Layer<'a> {
     mode: usize,
     /// The `com.alightcreative.blend.*` effect that blends this layer with the frame below.
     blend_fx: Option<String>,
-    /// A media fill's URI, the media time in ms when it is a video, and the fill mode.
-    image: Option<(&'a str, Option<i64>, MediaFillMode)>,
-    /// A group's scene and when to draw it; its frame is the fill texture.
+    /// A media fill's URI, the media time in ms when it is a video, the fill mode, and the width
+    /// over the height of the bounds it spans.
+    image: Option<(&'a str, Option<i64>, MediaFillMode, f32)>,
+    /// A group's scene and when to draw it for the layer itself; each part's frame of it is that
+    /// part's fill texture.
     group: Option<(&'a Scene, At)>,
     /// A drawing's strokes and the opacity its layer composites them with, per repeat copy.
     drawing: Option<Vec<(Vec<Mark>, f32)>>,
@@ -241,6 +243,8 @@ struct Part {
     stroke: VertexBuffers<Vertex, u32>,
     /// The fill shader's `Grad` uniform; all zero for fills without a gradient.
     gradient: [f32; 16],
+    /// When to draw a group layer's scene for this copy.
+    group: Option<At>,
 }
 
 /// One stroke of a drawing layer, as `DrawingElementTypeImpl.render` draws it.
@@ -396,8 +400,8 @@ impl Renderer {
         let Some(layer) = prepare(scene, i, assets, at, !clips.is_empty(), skipped)? else { return Ok(()) };
         let (w, h) = (scene.width as u32, scene.height as u32);
         let image = match layer.image {
-            Some((uri, video_ms, mode)) => match video_ms.map_or_else(|| self.image(uri), |ms| self.video(uri, ms)) {
-                Some(t) => Some((t, mode)),
+            Some((uri, video_ms, mode, aspect)) => match video_ms.map_or_else(|| self.image(uri), |ms| self.video(uri, ms)) {
+                Some(t) => Some((t, mode, aspect)),
                 // AM draws nothing when the media does not load.
                 None => {
                     let what = if video_ms.is_some() { "video" } else { "image" };
@@ -406,27 +410,33 @@ impl Renderer {
                 }
             },
             None => match layer.group {
-                // `NestedSceneElementTypeImpl.render`: at depth > 1 AM clears to the background as
-                // stored, not premultiplied.
-                // shortcut: drawn at the group scene's own size, as `fixedResolution` does;
-                // `dynamicResolution` draws at the size on screen, which is sharper when scaled up.
-                Some((inner, at)) => {
-                    let bg = inner.background;
-                    let clear = wgpu::Color { r: bg.r as f64, g: bg.g as f64, b: bg.b as f64, a: bg.a as f64 };
-                    Some((Rc::new(self.draw_scene(enc, inner, assets, at, clear, skipped)?), MediaFillMode::Stretch))
-                }
+                Some(_) => None,
                 // Android draws the glyphs black; `tex2d_solid` paints the fill color over them.
                 None => match &layer.glyphs {
                     Some((glyphs, size)) => {
                         let mut geo = VertexBuffers::new();
                         fill(glyphs, &Affine::IDENTITY, [0.0, 0.0, 0.0, 1.0], &|_| [0.5, 0.5], Edge::Text, &mut geo)?;
                         let draws = [(geo.vertices, &geo.indices[..], &self.white, [0.0; 16], &self.fill)];
-                        Some((Rc::new(self.draw_geos(enc, &draws, size[0], size[1], SAMPLES)), MediaFillMode::Stretch))
+                        Some((Rc::new(self.draw_geos(enc, &draws, size[0], size[1], SAMPLES)), MediaFillMode::Stretch, 1.0))
                     }
                     None => None,
                 },
             },
         };
+        // `NestedSceneElementTypeImpl.render`: at depth > 1 AM clears to the background as stored,
+        // not premultiplied. Repeat copies at other times each draw the group at their own frame.
+        // shortcut: drawn at the group scene's own size, as `fixedResolution` does;
+        // `dynamicResolution` draws at the size on screen, which is sharper when scaled up.
+        let mut frames: Vec<(At, wgpu::Texture)> = Vec::new();
+        if let Some((inner, _)) = layer.group {
+            let bg = inner.background;
+            let clear = wgpu::Color { r: bg.r as f64, g: bg.g as f64, b: bg.b as f64, a: bg.a as f64 };
+            for gat in layer.parts.iter().filter_map(|p| p.group) {
+                if !frames.iter().any(|f| f.0 == gat) {
+                    frames.push((gat, self.draw_scene(enc, inner, assets, gat, clear, skipped)?));
+                }
+            }
+        }
         let b = layer.bounds;
         let ba = (b[2] - b[0]) / (b[3] - b[1]);
         let content = match &layer.drawing {
@@ -441,7 +451,13 @@ impl Renderer {
                 }
                 first
             }
-            None => self.draw_fill(enc, &layer.parts, image.as_ref().map(|(t, m)| (&**t, *m, ba)), w, h),
+            None => {
+                let images = layer.parts.iter().map(|p| match p.group.and_then(|a| frames.iter().find(|f| f.0 == a)) {
+                    Some((_, t)) => Some((t, MediaFillMode::Stretch, ba)),
+                    None => image.as_ref().map(|(t, m, aspect)| (&**t, *m, *aspect)),
+                });
+                self.draw_fill(enc, &layer.parts, &images.collect::<Vec<_>>(), w, h)
+            }
         };
         let out = self.run_effects(enc, &layer, scene, assets, at.ms, content, canvas, skipped);
         let out_view = out.create_view(&Default::default());
@@ -461,21 +477,23 @@ impl Renderer {
         Ok(())
     }
 
-    /// The layer's fill, in scene pixels, into a new transparent texture.
+    /// The layer's fill, in scene pixels, into a new transparent texture; `images` holds each
+    /// part's fill texture.
     #[allow(clippy::too_many_arguments)]
     fn draw_fill(
         &self,
         enc: &mut wgpu::CommandEncoder,
         parts: &[Part],
-        image: Option<(&wgpu::Texture, MediaFillMode, f32)>,
+        images: &[Option<(&wgpu::Texture, MediaFillMode, f32)>],
         w: u32,
         h: u32,
     ) -> wgpu::Texture {
-        let map = image.map(|(t, mode, ba)| (t.width() as f32 / t.height() as f32, ba, mode));
-        let tex = image.map_or(&self.white, |(t, ..)| t);
         let draws: Vec<Draw> = parts
             .iter()
-            .flat_map(|p| {
+            .zip(images)
+            .flat_map(|(p, image)| {
+                let map = image.map(|(t, mode, ba)| (t.width() as f32 / t.height() as f32, ba, mode));
+                let tex = image.map_or(&self.white, |(t, ..)| t);
                 let fill = p.geo.vertices.iter().map(|v| Vertex { uv: map.map_or(v.uv, |(ta, ba, mode)| media_uv(v.uv, ta, ba, mode)), ..*v }).collect();
                 [(fill, &p.geo.indices[..], tex, p.gradient, &self.fill), (p.stroke.vertices.clone(), &p.stroke.indices[..], &self.white, [0.0; 16], &self.fill)]
             })
@@ -1074,21 +1092,44 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         return Ok(None);
     }
     let name = format!("{} `{}`", kind_name(&e.kind), e.label);
+    let raw = Env::for_element(e, t_ms, at.root_fphs);
+    // `RenderEnvironmentTimeQuant`: timequant holds the layer at the middle of each 1/stepsPerSecond
+    // s, counted from the layer's start, while the frame number steps the same way counted from the
+    // scene's start. Scripts and the previous frame's transform keep the time as it is.
+    let step = fx_param(e, assets, &raw, TIME_QUANT, "stepsPerSecond").map(|v| 1.0 / v[0] as f64);
+    let hold = |s: f64, d: f64| s - s % d + d * 0.5;
+    let (env, frame_q) = match step {
+        Some(d) => {
+            let q = |t: f32| (hold(t as f64 * raw.duration_s, d) / raw.duration_s) as f32;
+            let s = frame_middle_ms(frame_number(t_ms as i32, at.fphs), at.fphs) as f64 / 1000.0;
+            (Env { time: q(raw.time), previous_time: q(raw.previous_time), ..raw }, frame_number((hold(s, d) * 1000.0).round() as i32, at.fphs))
+        }
+        None => (raw, frame_number(t_ms as i32, at.fphs)),
+    };
+    // The parent and the camera see the held time too.
+    let at_held = match step {
+        Some(_) => At { ms: e.start_time as i64 + (env.time as f64 * (e.end_time - e.start_time) as f64).round() as i64, ..at },
+        None => at,
+    };
+    // `NestedSceneElementTypeImpl.render` retimes a group from the environment's frame, which
+    // timequant holds and a repeat copy at another time moves.
+    let group_at = |frame: i32| match &e.kind {
+        ElementKind::Nested { scene: inner, .. } => {
+            let r = retime_nested(e, inner, frame_middle_ms(frame, at.fphs), at.fphs);
+            r.render.then(|| At { ms: r.frame as i64 * 100_000 / r.fphs.max(1) as i64, fphs: r.fphs, root_fphs: at.root_fphs, nested: true })
+        }
+        _ => None,
+    };
     let group = match &e.kind {
         ElementKind::Shape { .. } | ElementKind::Drawing(_) | ElementKind::Text(_) => None,
         ElementKind::Nested { scene: inner, .. } => {
-            // `NestedSceneElementTypeImpl.render` draws nothing for a scene shorter than half a frame.
+            // It draws nothing for a scene shorter than half a frame.
             let total = inner.elements.iter().map(|c| c.end_time).max().unwrap_or(0);
             if total < 50_000 / at.fphs.max(1) {
                 return Ok(None);
             }
-            let middle = frame_middle_ms(frame_number(t_ms as i32, at.fphs), at.fphs);
-            let r = retime_nested(e, inner, middle, at.fphs);
-            if !r.render {
-                return Ok(None);
-            }
-            let ms = r.frame as i64 * 100_000 / r.fphs.max(1) as i64;
-            Some((&**inner, At { ms, fphs: r.fphs, root_fphs: at.root_fphs, nested: true }))
+            let Some(gat) = group_at(frame_q) else { return Ok(None) };
+            Some((&**inner, gat))
         }
         _ => {
             skipped.push(format!("{name}: layer type not rendered yet"));
@@ -1121,25 +1162,6 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     // `TextElementTypeImpl` strokes its glyph outlines through `StrokeKt.drawStroke` too.
     let path_stroke = e.stroke.as_ref().filter(|s| s.enabled && (shape || text.is_some()));
     let centered: Vec<_> = e.borders.iter().filter(|b| b.enabled && b.direction == Direction::Centered && shape).collect();
-    let raw = Env::for_element(e, t_ms, at.root_fphs);
-    // `RenderEnvironmentTimeQuant`: timequant holds the layer at the middle of each 1/stepsPerSecond
-    // s, counted from the layer's start, while the frame number steps the same way counted from the
-    // scene's start. Scripts and the previous frame's transform keep the time as it is.
-    let step = fx_param(e, assets, &raw, TIME_QUANT, "stepsPerSecond").map(|v| 1.0 / v[0] as f64);
-    let hold = |s: f64, d: f64| s - s % d + d * 0.5;
-    let (env, frame_q) = match step {
-        Some(d) => {
-            let q = |t: f32| (hold(t as f64 * raw.duration_s, d) / raw.duration_s) as f32;
-            let s = frame_middle_ms(frame_number(t_ms as i32, at.fphs), at.fphs) as f64 / 1000.0;
-            (Env { time: q(raw.time), previous_time: q(raw.previous_time), ..raw }, frame_number((hold(s, d) * 1000.0).round() as i32, at.fphs))
-        }
-        None => (raw, frame_number(t_ms as i32, at.fphs)),
-    };
-    // The parent and the camera see the held time too.
-    let at_held = match step {
-        Some(_) => At { ms: e.start_time as i64 + (env.time as f64 * (e.end_time - e.start_time) as f64).round() as i64, ..at },
-        None => at,
-    };
     let color = e.fill_color.at(&env);
     // AM draws blank text, or text with neither fill nor stroke, as nothing.
     let blank = |s: &str| s.trim().is_empty() || (e.fill_type == FillType::None && path_stroke.is_none());
@@ -1176,15 +1198,9 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     let image = match e.fill_type {
         // `DrawingElementTypeImpl.render` leaves the fill out.
         _ if drawing.is_some() => None,
-        _ if text.is_some() => match e.fill_type {
-            FillType::Media => {
-                skip("media fill on text, not done yet".into());
-                return Ok(None);
-            }
-            // AM throws on it.
-            FillType::Intrinsic => return Ok(None),
-            _ => None,
-        },
+        // AM throws on it.
+        FillType::Intrinsic if text.is_some() => return Ok(None),
+        _ if text.is_some() && e.fill_type != FillType::Media => None,
         _ if group.is_some() => match e.fill_type {
             // AM draws a group's frame only with these fills.
             FillType::Intrinsic | FillType::Color | FillType::Gradient => None,
@@ -1288,23 +1304,12 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     let mut below = |env: &Env| below_contour(scene, i, assets, env);
     let now = repeat::Time { env, ms: at_held.ms, frame: frame_q };
     let copies = repeat::copies(&mut repeat::Ctx { e, assets, fphs: at.fphs, now, base: &base, below: &mut below }, report);
-    if step.is_some() {
-        // shortcut: a group's frame and a video's frame are taken at the time as is; AM may hold
-        // them too. Upgrade when a project needs it.
-        for (yes, what) in [(group.is_some(), "a group"), (image.is_some_and(|i| i.1.is_some()), "a video fill")] {
-            if yes {
-                report(format!("timequant on a layer with {what}, drawn at the time as is"));
-            }
-        }
-    }
-    if copies.iter().any(|c| c.time.is_some()) {
-        // shortcut: these copies are drawn with the layer's group frame, video frame and script
-        // results of now; AM takes them at the copy's time. Upgrade when a project needs it.
-        for (yes, what) in [(scripted, "scripts"), (group.is_some(), "a group"), (image.is_some_and(|i| i.1.is_some()), "a video fill")] {
-            if yes {
-                report(format!("repeat copies at another time of a layer with {what}, drawn as now"));
-            }
-        }
+    // A video fill stays at the time as is under timequant and in copies at other times: the
+    // environments that move the time pass `textureForVideoTrack` to the one they wrap.
+    if scripted && copies.iter().any(|c| c.time.is_some()) {
+        // shortcut: these copies are drawn with the script results of now; AM runs the scripts at
+        // the copy's time. Upgrade when a project needs it.
+        report("repeat copies at another time of a layer with scripts, drawn as now".into());
     }
     // AM draws a blended or clipped layer into a buffer composited with the layer's opacity, and
     // the shape paints with its opacity too unless shader effects or edge decorations make it
@@ -1315,8 +1320,9 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     });
     let decorated = e.borders.iter().any(|b| b.enabled) || e.shadow.as_ref().is_some_and(|s| s.enabled);
     let o = if (e.blending != "normal" || clipped) && !shader_fx && !decorated { tv.opacity } else { 1.0 };
-    // `TextElementTypeImpl.render` fills the glyph outlines when they are stroked, scaled past 2 or
-    // transformed per letter; otherwise it draws Android's bitmap of the text over the bounds.
+    // `TextElementTypeImpl.render` fills the glyph outlines when they are stroked, media filled,
+    // scaled past 2 or transformed per letter; otherwise it draws Android's bitmap of the text over
+    // the bounds.
     // shortcut: decided once from the layer's own scale; AM decides per repeat copy, so a copy
     // scaled past 2 would switch to outlines there.
     let shows = |id: &str| e.effects.iter().any(|f| !f.hidden && f.id == id);
@@ -1328,7 +1334,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         ((from as f64) > 1e-5 || (to as f64) < 0.99999).then_some((from, to))
     };
     let (outlines, glyphs) = match &layout {
-        Some(l) if tv.scale[0] > 2.0 || tv.scale[1] > 2.0 || path_stroke.is_some() || shows(TEXT_TRANSFORM) || progress(&env).is_some() => {
+        Some(l) if tv.scale[0] > 2.0 || tv.scale[1] > 2.0 || path_stroke.is_some() || image.is_some() || shows(TEXT_TRANSFORM) || progress(&env).is_some() => {
             (l.path_outlines(text.expect("a text layer").align), None)
         }
         Some(l) => {
@@ -1363,6 +1369,15 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         // which differs where copies overlap on a layer below opacity 1.
         // shortcut: with the layer at opacity 0 now, a copy from a time it showed stays hidden.
         let (cenv, cat) = copy.time.map_or((env, at_held), |t| (t.env, At { ms: t.ms, ..at }));
+        // A copy whose group frame AM does not render draws nothing.
+        let group_part = match (group, copy.time) {
+            (Some((_, now)), None) => Some(now),
+            (Some(_), Some(t)) => match group_at(t.frame) {
+                Some(a) => Some(a),
+                None => continue,
+            },
+            (None, _) => None,
+        };
         let (btv, own_fill) = base(copy.time.as_ref());
         let own = copy.mods.apply(btv);
         let ctv = parented(scene, e, own, assets, cat, &mut Vec::new(), &mut |_| {}).unwrap_or(own);
@@ -1467,14 +1482,17 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
                 let c = if p.on("useFillColor") { repeat::mix_color(c, p.color("fillColor"), v) } else { c };
                 let a = c.a * og;
                 let mut geo = VertexBuffers::new();
-                if e.fill_type != FillType::None {
+                // A gradient or media fill paints with the layer's opacity, through each group's clip.
+                if image.is_some() {
+                    fill(&comps[i], &gm, [c.a * o; 4], &uv, Edge::Hard, &mut geo)?;
+                } else if e.fill_type != FillType::None {
                     fill(&comps[i], &gm, [c.r * a, c.g * a, c.b * a, a], &uv, if gradient[0] == 0.0 { Edge::Text } else { Edge::Hard }, &mut geo)?;
                 }
                 let mut stroke_geo = VertexBuffers::new();
                 if let Some(s) = path_stroke {
                     stroke(&comps[i], &gm, s, &cenv, og, &mut stroke_geo)?;
                 }
-                parts.push(Part { geo, stroke: stroke_geo, gradient });
+                parts.push(Part { geo, stroke: stroke_geo, gradient, group: None });
             }
             continue;
         }
@@ -1489,7 +1507,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         if let Some(s) = path_stroke {
             stroke(outlines, &m, s, &cenv, o, &mut stroke_geo)?;
         }
-        parts.push(Part { geo, stroke: stroke_geo, gradient });
+        parts.push(Part { geo, stroke: stroke_geo, gradient, group: group_part });
     }
     // `renderOutline`: a round-capped stroke over the content, before the effects run, painted
     // with the layer's own opacity even where the fill is not. AM draws it once, for the layer
@@ -1504,9 +1522,12 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         stroke(&edge, &tv.matrix(), &b, &env, tv.opacity, &mut outline)?;
     }
     if !outline.vertices.is_empty() {
-        parts.push(Part { geo: VertexBuffers::new(), stroke: outline, gradient: [0.0; 16] });
+        parts.push(Part { geo: VertexBuffers::new(), stroke: outline, gradient: [0.0; 16], group: None });
     }
     let drawing = drawing.map(|_| marks);
+    // `renderMediaFill` spans text's glyph path bounds (`computeBounds` for media and gradient fills).
+    let span = if text.is_some() { text::hull_bounds(&outlines) } else { bounds };
+    let image = image.map(|(uri, video, mode)| (uri, video, mode, (span[2] - span[0]) / (span[3] - span[1])));
     Ok(Some(Layer { e, name, parts, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, group, drawing, glyphs }))
 }
 
