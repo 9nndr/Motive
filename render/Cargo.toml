@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 am_core = { path = "../core" }
 bytemuck = { version = "1.25.2", features = ["derive"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 lyon_tessellation = "1.0.23"
 naga = { version = "31.0.1", features = ["glsl-in"] }
 png = "0.18.1"

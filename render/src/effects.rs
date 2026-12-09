@@ -624,7 +624,7 @@ impl LayerSpace {
     }
 }
 
-fn invert(m: &Affine) -> Affine {
+pub(crate) fn invert(m: &Affine) -> Affine {
     let det = m.a * m.d - m.b * m.c;
     let (a, b, c, d) = (m.d / det, -m.b / det, -m.c / det, m.a / det);
     Affine { a, b, c, d, tx: -(a * m.tx + c * m.ty), ty: -(b * m.tx + d * m.ty) }

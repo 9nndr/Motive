@@ -9,7 +9,7 @@ pub mod scripts;
 pub mod shapes;
 
 use am_core::model::eval::{Affine, Env, TransformValue};
-use am_core::model::{ElementKind, FillType, Scene, SceneElement};
+use am_core::model::{ElementKind, FillType, MediaFillMode, Scene, SceneElement};
 use effects::{EffectDef, Iterations, LayerSpace, ParamKind, TexSrc, UValue};
 use lyon_tessellation::math::point;
 use lyon_tessellation::path::Path;
@@ -50,19 +50,31 @@ impl Frame {
 struct Vertex {
     /// Normalized device coordinates.
     pos: [f32; 2],
-    /// Premultiplied RGBA.
+    /// Premultiplied RGBA, multiplied with the fill texture.
     color: [f32; 4],
+    /// Fill texture coordinates. A media fill stores 0..1 over the layer bounds here until
+    /// `draw_fill` maps them by `mediaFillMode`.
+    uv: [f32; 2],
 }
 
 const FILL_SHADER: &str = r#"
-struct VOut { @builtin(position) pos: vec4<f32>, @location(0) color: vec4<f32> };
-@vertex fn vs(@location(0) p: vec2<f32>, @location(1) c: vec4<f32>) -> VOut {
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) color: vec4<f32>, @location(1) uv: vec2<f32> };
+@vertex fn vs(@location(0) p: vec2<f32>, @location(1) c: vec4<f32>, @location(2) uv: vec2<f32>) -> VOut {
     var o: VOut;
     o.pos = vec4<f32>(p, 0.0, 1.0);
     o.color = c;
+    o.uv = uv;
     return o;
 }
-@fragment fn fs(v: VOut) -> @location(0) vec4<f32> { return v.color; }
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
+@fragment fn fs(v: VOut) -> @location(0) vec4<f32> {
+    // `fit` leaves part of the bounds outside the image.
+    if any(v.uv < vec2<f32>(0.0)) || any(v.uv > vec2<f32>(1.0)) {
+        return vec4<f32>(0.0);
+    }
+    return textureSampleLevel(image, smp, v.uv, 0.0) * v.color;
+}
 "#;
 
 /// One triangle over the whole target. `acScreenNorm` runs 0 to 1 with y up, as in AM.
@@ -127,6 +139,8 @@ struct Layer<'a> {
     mode: usize,
     /// The `com.alightcreative.blend.*` effect that blends this layer with the frame below.
     blend_fx: Option<String>,
+    /// A media fill's image URI and fill mode.
+    image: Option<(&'a str, MediaFillMode)>,
 }
 
 pub struct Renderer {
@@ -137,6 +151,12 @@ pub struct Renderer {
     fullscreen: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     dummy: wgpu::Texture,
+    /// 1x1 white: the fill texture of solid fills.
+    white: wgpu::Texture,
+    /// Where `am:` and `amproj:` media names are looked up.
+    pub media_dir: Option<std::path::PathBuf>,
+    /// Decoded fill images by URI; `None` when the image could not be loaded.
+    images: RefCell<HashMap<String, Option<Rc<wgpu::Texture>>>>,
     /// Compile results by effect id and shader group, failures included.
     programs: RefCell<HashMap<(String, i32), CompileResult>>,
 }
@@ -156,7 +176,7 @@ impl Renderer {
         };
         let fill_module = wgsl("fill", FILL_SHADER);
         let fullscreen = wgsl("fullscreen", FULLSCREEN_SHADER);
-        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
+        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4, 2 => Float32x2];
         let buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -176,7 +196,20 @@ impl Renderer {
             ..Default::default()
         });
         let dummy = new_texture(&device, 1, 1, 1, wgpu::TextureUsages::TEXTURE_BINDING);
-        Ok(Renderer { device, queue, fill, composite, fullscreen, sampler, dummy, programs: Default::default() })
+        let white = upload(&device, &queue, 1, 1, &[255; 4]);
+        Ok(Renderer {
+            device,
+            queue,
+            fill,
+            composite,
+            fullscreen,
+            sampler,
+            dummy,
+            white,
+            media_dir: None,
+            images: Default::default(),
+            programs: Default::default(),
+        })
     }
 
     /// Renders the root scene at `time_ms` at its canvas size.
@@ -218,7 +251,20 @@ impl Renderer {
         let clips: Vec<usize> = (i + 1..scene.elements.len()).take_while(|&j| scene.elements[j].clipping_mask).collect();
         let Some(layer) = prepare(&scene.elements[i], scene, assets, t_ms, !clips.is_empty(), skipped)? else { return Ok(()) };
         let (w, h) = (scene.width as u32, scene.height as u32);
-        let content = self.draw_fill(enc, &layer.geo, w, h);
+        let image = match layer.image {
+            Some((uri, mode)) => match self.image(uri) {
+                Some(t) => Some((t, mode)),
+                // AM draws nothing when the image does not load.
+                None => {
+                    skipped.push(format!("{}: image {uri} not found", layer.name));
+                    return Ok(());
+                }
+            },
+            None => None,
+        };
+        let b = layer.bounds;
+        let ba = (b[2] - b[0]) / (b[3] - b[1]);
+        let content = self.draw_fill(enc, &layer.geo, image.as_ref().map(|(t, m)| (&**t, *m, ba)), w, h);
         let out = self.run_effects(enc, &layer, scene, assets, t_ms, content, canvas, skipped);
         let out_view = out.create_view(&Default::default());
         for j in clips {
@@ -231,11 +277,32 @@ impl Renderer {
     }
 
     /// The layer's fill, in scene pixels, into a new transparent texture.
-    fn draw_fill(&self, enc: &mut wgpu::CommandEncoder, geo: &VertexBuffers<Vertex, u32>, w: u32, h: u32) -> wgpu::Texture {
+    fn draw_fill(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        geo: &VertexBuffers<Vertex, u32>,
+        image: Option<(&wgpu::Texture, MediaFillMode, f32)>,
+        w: u32,
+        h: u32,
+    ) -> wgpu::Texture {
         use wgpu::TextureUsages as U;
         let msaa = new_texture(&self.device, w, h, SAMPLES, U::RENDER_ATTACHMENT);
         let out = new_texture(&self.device, w, h, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
-        let to_ndc = |v: &Vertex| Vertex { pos: [v.pos[0] / w as f32 * 2.0 - 1.0, 1.0 - v.pos[1] / h as f32 * 2.0], color: v.color };
+        let map = image.map(|(t, mode, ba)| (t.width() as f32 / t.height() as f32, ba, mode));
+        let to_ndc = |v: &Vertex| Vertex {
+            pos: [v.pos[0] / w as f32 * 2.0 - 1.0, 1.0 - v.pos[1] / h as f32 * 2.0],
+            color: v.color,
+            uv: map.map_or(v.uv, |(ta, ba, mode)| media_uv(v.uv, ta, ba, mode)),
+        };
+        let tex = image.map_or(&self.white, |(t, ..)| t).create_view(&Default::default());
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.fill.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tex) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
         let verts: Vec<Vertex> = geo.vertices.iter().map(to_ndc).collect();
         let vb = self.buffer(bytemuck::cast_slice(&verts), wgpu::BufferUsages::VERTEX);
         let ib = self.buffer(bytemuck::cast_slice(&geo.indices), wgpu::BufferUsages::INDEX);
@@ -243,6 +310,7 @@ impl Renderer {
         render_pass(enc, &mv, Some(&ov), wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), |p| {
             if !geo.indices.is_empty() {
                 p.set_pipeline(&self.fill);
+                p.set_bind_group(0, &bg, &[]);
                 p.set_vertex_buffer(0, vb.slice(..));
                 p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 p.draw_indexed(0..geo.indices.len() as u32, 0, 0..1);
@@ -465,6 +533,28 @@ impl Renderer {
             });
         }
         out
+    }
+
+    /// `am:` and `amproj:` name a file in the project's media; other URIs (`content://` on the
+    /// phone) cannot be opened here. Images upload premultiplied, as Android bitmaps do.
+    fn image(&self, uri: &str) -> Option<Rc<wgpu::Texture>> {
+        if let Some(t) = self.images.borrow().get(uri) {
+            return t.clone();
+        }
+        let name = uri.strip_prefix("am:").or_else(|| uri.strip_prefix("amproj:"));
+        let file = name.zip(self.media_dir.as_ref()).map(|(n, dir)| dir.join(n));
+        let tex = file.and_then(|f| image::open(f).ok()).map(|img| {
+            let mut px = img.into_rgba8();
+            for p in px.pixels_mut() {
+                let a = p[3] as u32;
+                for c in 0..3 {
+                    p[c] = ((p[c] as u32 * a + 127) / 255) as u8;
+                }
+            }
+            Rc::new(upload(&self.device, &self.queue, px.width(), px.height(), px.as_raw()))
+        });
+        self.images.borrow_mut().insert(uri.to_owned(), tex.clone());
+        tex
     }
 
     fn program(&self, def: &EffectDef, group: i32) -> Result<Rc<Compiled>, String> {
@@ -716,9 +806,19 @@ fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, c
         skip("border / stroke / shadow".into());
     }
     let env = Env::for_element(e, t_ms, scene.fphs);
-    let color = match e.fill_type {
-        FillType::Color => e.fill_color.at(&env),
+    let color = e.fill_color.at(&env);
+    let image = match e.fill_type {
+        FillType::Color => None,
         FillType::None => return Ok(None),
+        // `renderMediaFill`: the image wins over the video.
+        FillType::Media => match (&e.fill_image, &e.fill_video) {
+            (Some(uri), _) => Some((uri.as_str(), e.media_fill_mode)),
+            (None, Some(_)) => {
+                skip("video fill not decoded yet".into());
+                return Ok(None);
+            }
+            (None, None) => return Ok(None),
+        },
         other => {
             skip(format!("{other:?} fill"));
             return Ok(None);
@@ -767,8 +867,19 @@ fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, c
     let decorated = e.borders.iter().any(|b| b.enabled) || e.shadow.as_ref().is_some_and(|s| s.enabled);
     let a = if (e.blending != "normal" || clipped) && !shader_fx && !decorated { c.a * tv.opacity } else { c.a };
     let mut geo = VertexBuffers::new();
-    fill(&outlines, &tv.matrix(), [c.r * a, c.g * a, c.b * a, a], &mut geo)?;
-    Ok(Some(Layer { e, name, geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx }))
+    let m = tv.matrix();
+    let paint = if image.is_some() { [a; 4] } else { [c.r * a, c.g * a, c.b * a, a] };
+    let to_local = effects::invert(&m);
+    let span = [size[0].max(f32::EPSILON), size[1].max(f32::EPSILON)];
+    let uv = |p: [f32; 2]| match image {
+        Some(_) => {
+            let q = to_local.apply(p);
+            [(q[0] - bounds[0]) / span[0], (q[1] - bounds[1]) / span[1]]
+        }
+        None => [0.5, 0.5],
+    };
+    fill(&outlines, &m, paint, &uv, &mut geo)?;
+    Ok(Some(Layer { e, name, geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image }))
 }
 
 /// Control-point bounds, as Android's `Path.computeBounds` gives them.
@@ -783,7 +894,8 @@ fn bounds(outlines: &[Outline]) -> [f32; 4] {
 /// Bezier rules of spec 03 §2.4, transformed to scene pixels, tessellated with non-zero fill.
 // shortcut: AM forces solids and holes (`exclude`) to opposite windings (NanoVG); here holes only
 // work if the file already winds them opposite. Fix when a path with holes renders wrong.
-fn fill(outlines: &[Outline], m: &Affine, color: [f32; 4], geo: &mut VertexBuffers<Vertex, u32>) -> Result<(), String> {
+/// `uv` maps a scene point to its fill texture coordinates.
+fn fill(outlines: &[Outline], m: &Affine, color: [f32; 4], uv: &dyn Fn([f32; 2]) -> [f32; 2], geo: &mut VertexBuffers<Vertex, u32>) -> Result<(), String> {
     let mut b = Path::builder();
     let pt = |p: [f32; 2]| {
         let q = m.apply(p);
@@ -812,6 +924,46 @@ fn fill(outlines: &[Outline], m: &Affine, color: [f32; 4], geo: &mut VertexBuffe
     let path = b.build();
     let opts = FillOptions::tolerance(0.1).with_fill_rule(FillRule::NonZero);
     FillTessellator::new()
-        .tessellate_path(&path, &opts, &mut BuffersBuilder::new(geo, |v: FillVertex| Vertex { pos: v.position().to_array(), color }))
+        .tessellate_path(&path, &opts, &mut BuffersBuilder::new(geo, |v: FillVertex| {
+            let pos = v.position().to_array();
+            Vertex { pos, color, uv: uv(pos) }
+        }))
         .map_err(|e| format!("tessellation failed: {e:?}"))
+}
+
+/// `mediaFillMode` (`F/TQ`): maps `n`, 0..1 over the layer bounds, to image coordinates for an
+/// image of aspect `ta` (width / height) in bounds of aspect `ba`. `fit` shrinks the
+/// drawn area to the image's aspect, so coordinates outside 0..1 are left empty; `fill` crops the
+/// image around its center.
+fn media_uv(n: [f32; 2], ta: f32, ba: f32, mode: MediaFillMode) -> [f32; 2] {
+    match mode {
+        MediaFillMode::Stretch => n,
+        MediaFillMode::Fit => {
+            let (qw, qh) = if ta > ba { (1.0, ba / ta) } else { (ta / ba, 1.0) };
+            [(n[0] - 0.5) / qw + 0.5, (n[1] - 0.5) / qh + 0.5]
+        }
+        MediaFillMode::Fill => {
+            let (hu, hv) = if ta >= ba { (ba * 0.5 / ta, 0.5) } else { (0.5, ta * 0.5 / ba) };
+            [0.5 - hu + n[0] * 2.0 * hu, 0.5 - hv + n[1] * 2.0 * hv]
+        }
+    }
+}
+
+fn upload(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, rgba: &[u8]) -> wgpu::Texture {
+    device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        rgba,
+    )
 }

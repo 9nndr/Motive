@@ -164,6 +164,59 @@ fn blend_modes_and_clipping_masks() {
 }
 
 #[test]
+fn media_fill_modes() {
+    let Some(assets) = assets() else { return };
+    // A 40x10 image: green, red, blue, green in 10-pixel columns.
+    let dir = std::env::temp_dir().join(format!("am-render-media-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut px = Vec::new();
+    for _ in 0..10 {
+        for x in 0..40 {
+            px.extend_from_slice(match x / 10 {
+                0 | 3 => &[0, 255, 0, 255],
+                1 => &[255, 0, 0, 255],
+                _ => &[0, 0, 255, 255],
+            });
+        }
+    }
+    let file = std::fs::File::create(dir.join("strip.png")).unwrap();
+    let mut enc = png::Encoder::new(file, 40, 10);
+    enc.set_color(png::ColorType::Rgba);
+    enc.write_header().unwrap().write_image_data(&px).unwrap();
+
+    let mut r = Renderer::new().unwrap();
+    r.media_dir = Some(dir.clone());
+    let render = |mode: &str, image: &str| {
+        let src = format!(
+            r##"<scene width="40" height="40" fps="30" bgcolor="#ff000000">
+              <shape id="1" startTime="0" endTime="1000" fillType="media" fillImage="{image}" mediaFillMode="{mode}" s=".rect">
+                <transform><location value="20.0,20.0,0.0" /></transform>
+                <property name="size" type="vec2" value="20.0,20.0" /></shape></scene>"##
+        );
+        let (scene, _) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+        r.render(&scene, &assets, 0).unwrap()
+    };
+    const G: [u8; 4] = [0, 255, 0, 255];
+    const R: [u8; 4] = [255, 0, 0, 255];
+    const B: [u8; 4] = [0, 0, 255, 255];
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    // The whole image over the 40x40 square.
+    let f = render("stretch", "am:strip.png");
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    assert_eq!([f.pixel(3, 3), f.pixel(15, 36), f.pixel(25, 20)], [G, R, B]);
+    // Cropped to the middle half of its width, so the green columns fall outside.
+    let f = render("fill", "am:strip.png");
+    assert_eq!([f.pixel(3, 3), f.pixel(36, 36)], [R, B]);
+    // Shrunk to 40x10 in the middle; the rest stays empty.
+    let f = render("fit", "amproj:strip.png");
+    assert_eq!([f.pixel(3, 20), f.pixel(15, 20), f.pixel(15, 12), f.pixel(15, 28)], [G, R, BLACK, BLACK]);
+    let f = render("fill", "content://media/external/images/media/1");
+    assert_eq!(f.skipped, ["shape ``: image content://media/external/images/media/1 not found"]);
+    assert_eq!(f.pixel(20, 20), BLACK);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn unsupported_parts_are_reported() {
     let Some(assets) = assets() else { return };
     let src = br##"<scene width="10" height="10">

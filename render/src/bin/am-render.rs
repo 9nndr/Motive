@@ -1,4 +1,6 @@
-//! am-render <project.xml> --assets <apk assets dir> [--ms N | --frame N] --out <frame.png>
+//! am-render <project.xml> --assets <apk assets dir> [--media <dir>] [--ms N | --frame N] --out <frame.png>
+//!
+//! `--media` is the folder holding the project's `am:` and `amproj:` media files.
 
 use am_core::Document;
 use am_core::model::{eval::frame_time_ms, read_project};
@@ -14,11 +16,12 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let (mut input, mut assets, mut out, mut ms, mut frame) = (None, None, None, None, None);
+    let (mut input, mut assets, mut media, mut out, mut ms, mut frame) = (None, None, None, None, None, None);
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
             "--assets" => assets = Some(PathBuf::from(val()?)),
+            "--media" => media = Some(PathBuf::from(val()?)),
             "--out" => out = Some(PathBuf::from(val()?)),
             "--ms" => ms = Some(val()?.parse::<i64>().map_err(|e| e.to_string())?),
             "--frame" => frame = Some(val()?.parse::<i64>().map_err(|e| e.to_string())?),
@@ -26,7 +29,7 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("unknown argument {a}")),
         }
     }
-    let usage = "usage: am-render <project.xml> --assets <dir> [--ms N | --frame N] --out <frame.png>";
+    let usage = "usage: am-render <project.xml> --assets <dir> [--media <dir>] [--ms N | --frame N] --out <frame.png>";
     let (input, assets, out) = (input.ok_or(usage)?, assets.ok_or(usage)?, out.ok_or(usage)?);
     let bytes = std::fs::read(&input).map_err(|e| format!("{}: {e}", input.display()))?;
     let doc = Document::parse(&bytes).map_err(|e| e.to_string())?;
@@ -39,7 +42,9 @@ fn run() -> Result<(), String> {
         (None, Some(f)) => frame_time_ms(f, scene.fphs),
         (None, None) => 0,
     };
-    let frame = Renderer::new()?.render(&scene, &Assets::load(&assets)?, t)?;
+    let mut renderer = Renderer::new()?;
+    renderer.media_dir = media;
+    let frame = renderer.render(&scene, &Assets::load(&assets)?, t)?;
     for s in &frame.skipped {
         eprintln!("not drawn: {s}");
     }
