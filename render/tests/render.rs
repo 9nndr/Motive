@@ -225,7 +225,6 @@ fn unsupported_parts_are_reported() {
         <effect id="com.alightcreative.effects.blur" />
         <effect id="com.alightcreative.effects.drawing.stroketaper" />
         <effect id="com.alightcreative.effect.growparts" />
-        <effect id="com.alightcreative.effects.cube2" />
       </shape>
       <text id="3" startTime="0" endTime="9" label="hello" fillType="color" font="imported?name=missing.ttf"><content>hi</content></text>
     </scene>"##;
@@ -238,7 +237,6 @@ fn unsupported_parts_are_reported() {
             "shape ``: effect com.alightcreative.effects.blur: not in assets",
             "shape ``: effect com.alightcreative.effects.drawing.stroketaper: app-code effect, not run yet",
             "shape ``: effect com.alightcreative.effect.growparts: built-in script com.alightcreative.script.growparts, not run yet",
-            "shape ``: effect com.alightcreative.effects.cube2: 3D vertex shader, not run yet",
             "text `hello`: font missing.ttf not in the assets' fonts folder",
         ]
     );
@@ -760,4 +758,24 @@ fn timequant_holds_the_layer_mid_step() {
     let quant = r#"<effect id="com.alightcreative.effects.timequant"><property name="stepsPerSecond" type="float" value="4.0" /></effect>"#;
     assert!(frame(quant, 600) == frame("", 625));
     assert!(frame(quant, 600) != frame("", 600));
+}
+
+#[test]
+fn spherize_runs_its_vertex_shader() {
+    let Some(assets) = assets() else { return };
+    let src = br##"<scene width="100" height="100" fps="30" bgcolor="#ff000000">
+      <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="50.0,50.0,0.0" /></transform>
+        <fillColor value="#ff0000ff" />
+        <property name="size" type="vec2" value="40.0,40.0" />
+        <effect id="com.alightcreative.effects.spherize2"><property name="shadingType" type="int" value="0" /></effect>
+      </shape></scene>"##;
+    let (scene, _) = read_project(&Document::parse(src).unwrap()).unwrap();
+    let f = Renderer::new().unwrap().render(&scene, &assets, 0).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    let px = |x: usize, y: usize| &f.rgba[(y * 100 + x) * 4..][..4];
+    // Flat shading keeps the blue texture; the sphere reaches past the 40 px layer, the corners stay empty.
+    assert_eq!(px(50, 50)[..3], [0, 0, 255]);
+    assert_eq!(px(50, 22)[..3], [0, 0, 255]);
+    assert_eq!(px(2, 2)[..3], [0, 0, 0]);
 }

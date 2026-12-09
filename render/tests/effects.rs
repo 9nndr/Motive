@@ -1,8 +1,8 @@
 use am_render::effects;
 use std::path::Path;
 
-/// Every fragment shader AM ships must translate and pass naga validation, except in effects with
-/// their own vertex shader (3D effects), which the renderer does not run yet.
+/// Every fragment shader AM ships, with its group's vertex shader, must translate and pass naga
+/// validation.
 #[test]
 fn asset_shaders_compile() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../re/extracted/assets/effects");
@@ -17,9 +17,6 @@ fn asset_shaders_compile() {
     ids.sort();
     for id in ids {
         let def = &defs[id];
-        if def.groups.values().any(|g| g.vertex.is_some()) {
-            continue;
-        }
         for (&g, grp) in &def.groups {
             if grp.fragment.is_none() {
                 continue;

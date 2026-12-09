@@ -420,12 +420,28 @@ fn split_sampler_params(src: &str) -> String {
 
 /// GLSL 450 source for one shader group's fragment shader (spec 04 §B.1). Uniforms go in one
 /// block at set 0; texture parameter `i` is a texture at set 1 binding `2i` and a sampler at `2i+1`.
-pub fn translate(def: &EffectDef, fragment: &str, helpers: bool) -> String {
+/// `vertex` is the group's vertex shader. AM runs it at the layer quad's corners (`F.gy`), but
+/// every one it ships only sets its varyings from uniforms, so here it runs before each fragment,
+/// without the functions the fragment shader also defines.
+pub fn translate(def: &EffectDef, fragment: &str, vertex: Option<&str>, helpers: bool) -> String {
     let mut block = String::new();
     let mut privates = String::new();
     let mut init = String::new();
     let mut textures = String::new();
-    let mut body = fragment.to_owned();
+    // Varyings become globals that the vertex shader sets.
+    let (varyings, rest): (Vec<_>, Vec<_>) = fragment.lines().partition(|l| l.trim_start().starts_with("varying "));
+    let varyings: String = varyings.iter().map(|l| l.trim_start().trim_start_matches("varying ").to_owned() + "\n").collect();
+    let mut body = rest.join("\n");
+    if let Some(v) = vertex {
+        let mut v: String = v.lines().filter(|l| !l.trim_start().starts_with("varying ")).collect::<Vec<_>>().join("\n");
+        let shared: Vec<_> = functions(&body).into_iter().map(|f| f.0).filter(|n| n != "main").collect();
+        for (_, range) in functions(&v).into_iter().filter(|f| shared.contains(&f.0)).rev() {
+            v.replace_range(range, "");
+        }
+        // After the fragment shader, whose functions it may call.
+        body = format!("{body}\nvoid vertShaderInit() {{}}\n{}\n", replace_word(&v, "main", "ac_vmain"));
+    }
+    body = varyings + &body;
     let decls = BUILTINS.iter().map(|&(n, t)| (n, t)).chain(def.params.iter().filter_map(|p| Some((p.id.as_str(), glsl_type(&p.kind)?))));
     for (name, ty) in decls {
         let name = safe(name);
@@ -462,6 +478,7 @@ pub fn translate(def: &EffectDef, fragment: &str, helpers: bool) -> String {
         body = replace_word(&body, "gl_FragCoord", "ac_FragCoord");
     }
     body = replace_word(&body, "gl_FragColor", "ac_FragColor");
+    body = replace_word(&body, "asin", "ac_asin");
     let helpers = if helpers {
         "int max(int a, int b) { return a > b ? a : b; }\nint min(int a, int b) { return a < b ? a : b; }\n\
          int abs(int a) { return a < 0 ? -a : a; }\nint clamp(int x, int a, int b) { return min(max(x, a), b); }\n\
@@ -480,13 +497,53 @@ pub fn translate(def: &EffectDef, fragment: &str, helpers: bool) -> String {
          #define texture2D(t, s, p) textureLod(sampler2D(t, s), ac_flip(p), 0.0)\n\
          #define texture2DCv(t, s, p) texture2D(t, s, (vec4((p).xy, 0.0, 1.0) * acVtoRSpace).xy)\n\
          vec2 ac_flip(vec2 p) {{ return vec2(p.x, 1.0 - p.y); }}\n\
+         // The s3d shapes take asin(length(w)) of two unit vectors' cross product, a hair over 1 on\n\
+         // flat faces. Metal returns NaN there and speckles the faces; AM's frames show none.\n\
+         float ac_asin(float x) {{ return asin(clamp(x, -1.0, 1.0)); }}\n\
+         vec2 ac_asin(vec2 x) {{ return asin(clamp(x, -1.0, 1.0)); }}\n\
+         vec3 ac_asin(vec3 x) {{ return asin(clamp(x, -1.0, 1.0)); }}\n\
+         vec4 ac_asin(vec4 x) {{ return asin(clamp(x, -1.0, 1.0)); }}\n\
          vec2 getTexSize(vec2 size) {{ return (vec4(size.xy, 0.0, 1.0) * acVtoRSpace).xy; }}\n\
          {helpers}\n{body}\n\
          void main() {{\n\
          \x20   acLayerNorm = (vec4(acScreenNorm, 0.0, 1.0) * acScreenToLayer).xy;\n{init}\
-         \x20   ac_FragColor = vec4(0.0);\n\
-         \x20   ac_main();\n}}\n"
+         \x20   ac_FragColor = vec4(0.0);\n{vmain}\
+         \x20   ac_main();\n}}\n",
+        vmain = if vertex.is_some() { "    ac_vmain();\n" } else { "" },
     )
+}
+
+/// Each top-level function definition in GLSL source: its name and byte range.
+fn functions(src: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    let (mut out, mut depth, mut start, mut name) = (Vec::new(), 0, 0, String::new());
+    for (i, c) in src.char_indices() {
+        match c {
+            '{' if depth == 0 => {
+                let head = &src[start..i];
+                let before = head.rfind('(').map_or("", |p| head[..p].trim_end());
+                name = before.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or_default().to_owned();
+                depth = 1;
+            }
+            '{' => depth += 1,
+            '}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    out.push((std::mem::take(&mut name), start..i + 1));
+                    start = i + 1;
+                }
+            }
+            ';' if depth == 0 => start = i + 1,
+            // A preprocessor line or comment before a function is not part of it.
+            '\n' if depth == 0 => {
+                let line = src[..i].rsplit('\n').next().unwrap_or_default().trim_start();
+                if line.starts_with('#') || line.starts_with("//") {
+                    start = i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// A compiled fragment shader and where each uniform lives in its block.
@@ -505,10 +562,11 @@ pub fn compile(def: &EffectDef, group: i32) -> Result<Program, String> {
     let src = def.groups.get(&group).and_then(|g| g.fragment.clone()).unwrap_or_else(|| {
         "void main() { gl_FragColor = vec4(0.5, 0.5, 0.5, 1.0); }".into()
     });
-    let first = parse_and_validate(&translate(def, &src, false));
+    let vertex = def.groups.get(&group).and_then(|g| g.vertex.as_deref());
+    let first = parse_and_validate(&translate(def, &src, vertex, false));
     let module = match first {
         Ok(m) => m,
-        Err(_) => parse_and_validate(&translate(def, &src, true))?,
+        Err(_) => parse_and_validate(&translate(def, &src, vertex, true))?,
     };
     let block = module
         .global_variables

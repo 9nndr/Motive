@@ -626,9 +626,6 @@ impl Renderer {
                     skip("app-code effect, not run yet");
                 }
                 continue;
-            } else if def.groups.values().any(|g| g.vertex.is_some()) {
-                skip("3D vertex shader, not run yet");
-                continue;
             } else if def.passes.iter().any(|p| p.effect.is_some()) {
                 skip("pass that runs another effect, not run yet");
                 continue;
