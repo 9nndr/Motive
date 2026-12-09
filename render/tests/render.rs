@@ -555,3 +555,30 @@ fn depth_sorting_and_the_default_camera() {
     assert_eq!(f.pixel(97, 50), [0, 0, 255, 255], "the far layer is half size");
     assert_eq!(f.pixel(150, 50), [0, 0, 255, 255], "behind the camera: hidden");
 }
+
+/// Strokes are dots along the points: a pen keeps its width, a brush follows the pressure, an
+/// eraser clears the layer's own strokes and a fill stroke is an opaque polygon.
+#[test]
+fn drawing_layers_draw_their_strokes() {
+    let Some(assets) = assets() else { return };
+    let src = br##"<scene width="100" height="60" fps="30" bgcolor="#ff000000">
+      <drawing id="1" startTime="0" endTime="1000">
+        <transform><location value="0.0,0.0,0.0" /></transform>
+        <stroke color="#ffff0000" width="10" type="pen" points="10,15,0.2;90,15,0.2" />
+        <stroke color="#ffffffff" width="10" type="eraser" points="50,5,1;50,25,1" />
+        <stroke color="#8000ff00" width="5" type="fill" points="10,30,1;40,30,1;40,55,1;10,55,1" />
+        <stroke color="#ff0000ff" width="20" type="brush" points="60,40,0.1;90,40,1" />
+      </drawing>
+    </scene>"##;
+    let (scene, unread) = read_project(&Document::parse(src).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let f = Renderer::new().unwrap().render(&scene, &assets, 0).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    assert_eq!(f.pixel(30, 15), [255, 0, 0, 255], "pen, pressure left out");
+    assert_eq!(f.pixel(30, 18), [255, 0, 0, 255], "pen, 5 px radius");
+    assert_eq!(f.pixel(30, 22), [0, 0, 0, 255], "outside the pen stroke");
+    assert_eq!(f.pixel(50, 15), [0, 0, 0, 255], "erased down to the background");
+    assert_eq!(f.pixel(25, 42), [0, 255, 0, 255], "fill, its alpha left out");
+    assert_eq!(f.pixel(63, 45), [0, 0, 0, 255], "thin brush start");
+    assert_eq!(f.pixel(87, 45), [0, 0, 255, 255], "wide brush end");
+}
