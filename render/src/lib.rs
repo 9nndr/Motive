@@ -6,6 +6,7 @@
 
 pub mod effects;
 pub mod ffi;
+pub mod repeat;
 pub mod scripts;
 pub mod shapes;
 pub mod text;
@@ -196,9 +197,8 @@ struct Entry<'a> {
 struct Layer<'a> {
     e: &'a SceneElement,
     name: String,
-    geo: VertexBuffers<Vertex, u32>,
-    /// The path stroke and its end shapes, in a plain color over the fill.
-    stroke: VertexBuffers<Vertex, u32>,
+    /// What the layer paints, one part per repeat copy, in order.
+    parts: Vec<Part>,
     env: Env,
     tv: TransformValue,
     prev: TransformValue,
@@ -211,15 +211,22 @@ struct Layer<'a> {
     blend_fx: Option<String>,
     /// A media fill's URI, the media time in ms when it is a video, and the fill mode.
     image: Option<(&'a str, Option<i64>, MediaFillMode)>,
-    /// The fill shader's `Grad` uniform; all zero for fills without a gradient.
-    gradient: [f32; 16],
     /// A group's scene and when to draw it; its frame is the fill texture.
     group: Option<(&'a Scene, At)>,
-    /// A drawing's strokes and the opacity its layer composites them with.
-    drawing: Option<(Vec<Mark>, f32)>,
+    /// A drawing's strokes and the opacity its layer composites them with, per repeat copy.
+    drawing: Option<Vec<(Vec<Mark>, f32)>>,
     /// A text's glyphs as AM rasterizes them (`getTextBitmap`): outlines in a bitmap of this size,
     /// which is the fill texture.
     glyphs: Option<(Vec<Outline>, [u32; 2])>,
+}
+
+/// One copy of a layer's paint.
+struct Part {
+    geo: VertexBuffers<Vertex, u32>,
+    /// The path stroke and its end shapes, in a plain color over the fill.
+    stroke: VertexBuffers<Vertex, u32>,
+    /// The fill shader's `Grad` uniform; all zero for fills without a gradient.
+    gradient: [f32; 16],
 }
 
 /// One stroke of a drawing layer, as `DrawingElementTypeImpl.render` draws it.
@@ -409,8 +416,18 @@ impl Renderer {
         let b = layer.bounds;
         let ba = (b[2] - b[0]) / (b[3] - b[1]);
         let content = match &layer.drawing {
-            Some((marks, o)) => self.draw_marks(enc, marks, *o, w, h),
-            None => self.draw_fill(enc, &layer.geo, &layer.stroke, image.as_ref().map(|(t, m)| (&**t, *m, ba)), &layer.gradient, w, h),
+            Some(copies) => {
+                // Each copy of a drawing is its own `DrawingElementTypeImpl.render`, in order.
+                let textures: Vec<_> = copies.iter().map(|(marks, o)| self.draw_marks(enc, marks, *o, w, h)).collect();
+                let mut textures = textures.into_iter();
+                let first = textures.next().unwrap_or_else(|| new_texture(&self.device, w, h, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING));
+                let view = first.create_view(&Default::default());
+                for t in textures {
+                    self.composite(enc, &t, &view, 1.0, NORMAL);
+                }
+                first
+            }
+            None => self.draw_fill(enc, &layer.parts, image.as_ref().map(|(t, m)| (&**t, *m, ba)), w, h),
         };
         let out = self.run_effects(enc, &layer, scene, assets, at.ms, content, canvas, skipped);
         let out_view = out.create_view(&Default::default());
@@ -435,17 +452,20 @@ impl Renderer {
     fn draw_fill(
         &self,
         enc: &mut wgpu::CommandEncoder,
-        geo: &VertexBuffers<Vertex, u32>,
-        stroke: &VertexBuffers<Vertex, u32>,
+        parts: &[Part],
         image: Option<(&wgpu::Texture, MediaFillMode, f32)>,
-        gradient: &[f32; 16],
         w: u32,
         h: u32,
     ) -> wgpu::Texture {
         let map = image.map(|(t, mode, ba)| (t.width() as f32 / t.height() as f32, ba, mode));
-        let fill = geo.vertices.iter().map(|v| Vertex { uv: map.map_or(v.uv, |(ta, ba, mode)| media_uv(v.uv, ta, ba, mode)), ..*v }).collect();
         let tex = image.map_or(&self.white, |(t, ..)| t);
-        let draws = [(fill, &geo.indices[..], tex, *gradient, &self.fill), (stroke.vertices.clone(), &stroke.indices[..], &self.white, [0.0; 16], &self.fill)];
+        let draws: Vec<Draw> = parts
+            .iter()
+            .flat_map(|p| {
+                let fill = p.geo.vertices.iter().map(|v| Vertex { uv: map.map_or(v.uv, |(ta, ba, mode)| media_uv(v.uv, ta, ba, mode)), ..*v }).collect();
+                [(fill, &p.geo.indices[..], tex, p.gradient, &self.fill), (p.stroke.vertices.clone(), &p.stroke.indices[..], &self.white, [0.0; 16], &self.fill)]
+            })
+            .collect();
         self.draw_geos(enc, &draws, w, h, SAMPLES)
     }
 
@@ -585,7 +605,7 @@ impl Renderer {
                     ElementKind::Drawing(_) => [PROGRESS, TAPER, STROKE_COLOR].contains(&fx.id.as_str()),
                     ElementKind::Text(_) => fx.id == TEXT_SPACING,
                     _ => false,
-                };
+                } || fx.id.starts_with(repeat::REPEAT);
                 if def.scripts.is_empty() && !drawn {
                     skip("app-code effect, not run yet");
                 }
@@ -1207,7 +1227,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     let report = &mut |why: String| skipped.push(format!("{name}: {why}"));
     let tv = parented(scene, e, state.tv, assets, at, &mut Vec::new(), report).unwrap_or(state.tv);
     let Some(tv) = through_camera(scene, assets, at, tv, report) else { return Ok(None) };
-    let c = state.fill;
+    let copies = repeat::copies(e, assets, &env, state.tv, state.fill, report);
     // AM draws a blended or clipped layer into a buffer composited with the layer's opacity, and
     // the shape paints with its opacity too unless shader effects or edge decorations make it
     // render at full opacity (`renderWithEffectsInternal`). So the opacity can apply twice.
@@ -1217,9 +1237,10 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     });
     let decorated = e.borders.iter().any(|b| b.enabled) || e.shadow.as_ref().is_some_and(|s| s.enabled);
     let o = if (e.blending != "normal" || clipped) && !shader_fx && !decorated { tv.opacity } else { 1.0 };
-    let a = c.a * o;
     // `TextElementTypeImpl.render` fills the glyph outlines when they are stroked, scaled past 2 or
     // transformed per letter; otherwise it draws Android's bitmap of the text over the bounds.
+    // shortcut: decided once from the layer's own scale; AM decides per repeat copy, so a copy
+    // scaled past 2 would switch to outlines there.
     let shows = |id: &str| e.effects.iter().any(|f| !f.hidden && f.id == id);
     let (outlines, glyphs) = match &layout {
         Some(l) if tv.scale[0] > 2.0 || tv.scale[1] > 2.0 || path_stroke.is_some() || shows(TEXT_TRANSFORM) || shows(PROGRESS) => {
@@ -1234,73 +1255,92 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     };
     // A group or a text bitmap: a texture painted by `tex2d_solid` or `tex2d_grad_*`.
     let textured = group.is_some() || glyphs.is_some();
-    let mut geo = VertexBuffers::new();
-    let m = tv.matrix();
-    let paint = match (image.is_some(), textured) {
-        (true, _) => [a; 4],
-        (_, true) => [o; 4],
-        _ => [c.r * a, c.g * a, c.b * a, a],
-    };
-    let mut gradient = [0.0; 16];
-    let pm = |c: Color| [c.r * c.a, c.g * c.a, c.b * c.a, c.a];
-    if textured && e.fill_type != FillType::Intrinsic {
-        // `tex2d_solid` / `tex2d_grad_*`: premultiplied colors, opacity applied after.
-        let g = &e.gradient;
-        gradient[0] = match (e.fill_type, g.kind) {
-            (FillType::Color, _) => 4.0,
-            (_, GradientType::Linear) => 5.0,
-            (_, GradientType::Radial) => 6.0,
-            (_, GradientType::Sweep) => 7.0,
-        };
-        gradient[1] = o;
-        // `fillWithBitmap` builds the text quad top to bottom (`xM.T`), a group's bottom to top.
-        gradient[2] = if glyphs.is_some() { 1.0 } else { 0.0 };
-        gradient[4..8].copy_from_slice(&[g.start[0], g.start[1], g.end[0], g.end[1]]);
-        let (c0, c1) = if e.fill_type == FillType::Color { (c, c) } else { (g.start_color, g.end_color) };
-        gradient[8..12].copy_from_slice(&pm(c0));
-        gradient[12..16].copy_from_slice(&pm(c1));
-    } else if e.fill_type == FillType::Gradient {
-        // `ShapeElementTypeImpl.render` -> `dO`: premultiplied colors times the paint opacity,
-        // which leaves out the fill color's alpha.
-        let g = &e.gradient;
-        let pm = |c: Color| [c.r * c.a * o, c.g * c.a * o, c.b * c.a * o, c.a * o];
-        let kind = match g.kind {
-            GradientType::Linear => 1.0,
-            GradientType::Radial => 2.0,
-            GradientType::Sweep => 3.0,
-        };
-        gradient[0] = kind;
-        gradient[4..8].copy_from_slice(&[g.start[0], g.start[1], g.end[0], g.end[1]]);
-        gradient[8..12].copy_from_slice(&pm(g.start_color));
-        gradient[12..16].copy_from_slice(&pm(g.end_color));
-    }
-    let to_local = effects::invert(&m);
     let span = [size[0].max(f32::EPSILON), size[1].max(f32::EPSILON)];
-    let uv = |p: [f32; 2]| match image.is_some() || textured || gradient[0] != 0.0 {
-        true => {
-            let q = to_local.apply(p);
-            [(q[0] - bounds[0]) / span[0], (q[1] - bounds[1]) / span[1]]
+    let mut parts = Vec::new();
+    let mut marks = Vec::new();
+    for copy in &copies {
+        // Each copy through the parent and the camera, painted with its own fill color and with the
+        // opacity the repeat gave it. Without repeat effects the one copy is the layer itself.
+        // shortcut: when the layer is drawn straight onto the frame, AM paints each copy with its
+        // full opacity; here they are painted into the layer and it is composited with its opacity,
+        // which differs where copies overlap on a layer below opacity 1.
+        let ctv = parented(scene, e, copy.tv, assets, at, &mut Vec::new(), &mut |_| {}).unwrap_or(copy.tv);
+        let Some(ctv) = through_camera(scene, assets, at, ctv, &mut |_| {}) else { continue };
+        let (c, o) = (copy.fill, o * copy.alpha);
+        let a = c.a * o;
+        let m = ctv.matrix();
+        let paint = match (image.is_some(), textured) {
+            (true, _) => [a; 4],
+            (_, true) => [o; 4],
+            _ => [c.r * a, c.g * a, c.b * a, a],
+        };
+        let mut gradient = [0.0; 16];
+        let pm = |c: Color| [c.r * c.a, c.g * c.a, c.b * c.a, c.a];
+        if textured && e.fill_type != FillType::Intrinsic {
+            // `tex2d_solid` / `tex2d_grad_*`: premultiplied colors, opacity applied after.
+            let g = &e.gradient;
+            gradient[0] = match (e.fill_type, g.kind) {
+                (FillType::Color, _) => 4.0,
+                (_, GradientType::Linear) => 5.0,
+                (_, GradientType::Radial) => 6.0,
+                (_, GradientType::Sweep) => 7.0,
+            };
+            gradient[1] = o;
+            // `fillWithBitmap` builds the text quad top to bottom (`xM.T`), a group's bottom to top.
+            gradient[2] = if glyphs.is_some() { 1.0 } else { 0.0 };
+            gradient[4..8].copy_from_slice(&[g.start[0], g.start[1], g.end[0], g.end[1]]);
+            let (c0, c1) = if e.fill_type == FillType::Color { (c, c) } else { (g.start_color, g.end_color) };
+            gradient[8..12].copy_from_slice(&pm(c0));
+            gradient[12..16].copy_from_slice(&pm(c1));
+        } else if e.fill_type == FillType::Gradient {
+            // `ShapeElementTypeImpl.render` -> `dO`: premultiplied colors times the paint opacity,
+            // which leaves out the fill color's alpha.
+            let g = &e.gradient;
+            let pm = |c: Color| [c.r * c.a * o, c.g * c.a * o, c.b * c.a * o, c.a * o];
+            let kind = match g.kind {
+                GradientType::Linear => 1.0,
+                GradientType::Radial => 2.0,
+                GradientType::Sweep => 3.0,
+            };
+            gradient[0] = kind;
+            gradient[4..8].copy_from_slice(&[g.start[0], g.start[1], g.end[0], g.end[1]]);
+            gradient[8..12].copy_from_slice(&pm(g.start_color));
+            gradient[12..16].copy_from_slice(&pm(g.end_color));
         }
-        false => [0.5, 0.5],
-    };
-    if e.fill_type != FillType::None && drawing.is_none() {
-        fill(&outlines, &m, paint, &uv, &mut geo)?;
-    }
-    let drawing = match drawing {
-        Some(strokes) => Some((drawing_marks(e, strokes, assets, &env, &m)?, o)),
-        None => None,
-    };
-    let mut stroke_geo = VertexBuffers::new();
-    if let Some(s) = path_stroke {
-        stroke(&outlines, &m, s, &env, o, &mut stroke_geo)?;
+        let to_local = effects::invert(&m);
+        let uv = |p: [f32; 2]| match image.is_some() || textured || gradient[0] != 0.0 {
+            true => {
+                let q = to_local.apply(p);
+                [(q[0] - bounds[0]) / span[0], (q[1] - bounds[1]) / span[1]]
+            }
+            false => [0.5, 0.5],
+        };
+        let mut geo = VertexBuffers::new();
+        if e.fill_type != FillType::None && drawing.is_none() {
+            fill(&outlines, &m, paint, &uv, &mut geo)?;
+        }
+        if let Some(strokes) = drawing {
+            marks.push((drawing_marks(e, strokes, assets, &env, &m)?, o));
+        }
+        let mut stroke_geo = VertexBuffers::new();
+        if let Some(s) = path_stroke {
+            stroke(&outlines, &m, s, &env, o, &mut stroke_geo)?;
+        }
+        parts.push(Part { geo, stroke: stroke_geo, gradient });
     }
     // `renderOutline`: a round-capped stroke over the content, before the effects run, painted
-    // with the layer's own opacity even where the fill is not.
+    // with the layer's own opacity even where the fill is not. AM draws it once, for the layer
+    // itself, after its repeat copies.
+    let mut outline = VertexBuffers::new();
     for b in centered {
         let b = EdgeDecoration { cap: "round".into(), join: "bevel".into(), start: "none".into(), end: "none".into(), ..b.clone() };
-        stroke(&outlines, &m, &b, &env, tv.opacity, &mut stroke_geo)?;
+        stroke(&outlines, &tv.matrix(), &b, &env, tv.opacity, &mut outline)?;
     }
-    Ok(Some(Layer { e, name, geo, stroke: stroke_geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, gradient, group, drawing, glyphs }))
+    if !outline.vertices.is_empty() {
+        parts.push(Part { geo: VertexBuffers::new(), stroke: outline, gradient: [0.0; 16] });
+    }
+    let drawing = drawing.map(|_| marks);
+    Ok(Some(Layer { e, name, parts, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, group, drawing, glyphs }))
 }
 
 const PROGRESS: &str = "com.alightcreative.effects.drawing.progress";

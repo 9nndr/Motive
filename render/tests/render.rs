@@ -223,7 +223,7 @@ fn unsupported_parts_are_reported() {
       <shape id="1" startTime="0" endTime="9" fillType="intrinsic" s=".rect" />
       <shape id="2" startTime="0" endTime="9" s=".rect" blending="mask">
         <effect id="com.alightcreative.effects.blur" />
-        <effect id="com.alightcreative.effects.repeat" />
+        <effect id="com.alightcreative.effects.timequant" />
         <effect id="com.alightcreative.effect.growparts" />
         <effect id="com.alightcreative.effects.cube2" />
       </shape>
@@ -236,7 +236,7 @@ fn unsupported_parts_are_reported() {
         [
             "shape ``: Intrinsic fill",
             "shape ``: effect com.alightcreative.effects.blur: not in assets",
-            "shape ``: effect com.alightcreative.effects.repeat: app-code effect, not run yet",
+            "shape ``: effect com.alightcreative.effects.timequant: app-code effect, not run yet",
             "shape ``: effect com.alightcreative.effect.growparts: built-in script com.alightcreative.script.growparts, not run yet",
             "shape ``: effect com.alightcreative.effects.cube2: 3D vertex shader, not run yet",
             "text `hello`: font missing.ttf not in the assets' fonts folder",
@@ -652,4 +652,32 @@ fn video_fills_show_the_frame_at_media_time() {
     // Trimmed by 300 ms: 816 ms, n = 8.
     assert!((render(300, 500) as i32 - gray(8.0)).abs() <= 2, "{}", render(300, 500));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `repeat.line`: copies spread along `position`, colored from the fill toward `fillColor` as the
+/// default ramp takes them (3/8, 5/8 and 7/8 of the way for three copies).
+#[test]
+fn line_repeat_draws_its_copies() {
+    let Some(assets) = assets() else { return };
+    let src = r##"<scene width="100" height="20" fps="30" bgcolor="#ff000000">
+      <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="10.0,10.0,0.0" /></transform>
+        <fillColor value="#ffff0000" />
+        <property name="size" type="vec2" value="4.0,4.0" />
+        <effect id="com.alightcreative.effects.repeat.line">
+          <property name="count" type="float" value="3.0" />
+          <property name="position" type="vec2" value="80.0,0.0" />
+          <property name="blend" type="float" value="1.0" />
+          <property name="fillColor" type="color" value="#ff0000ff" />
+        </effect></shape></scene>"##;
+    let (scene, unread) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let f = Renderer::new().unwrap().render(&scene, &assets, 0).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    let mixed = |v: f32| [(255.0 * (1.0 - v)).round() as u8, 0, (255.0 * v).round() as u8, 255];
+    for (x, v) in [(10, 0.375), (50, 0.625), (90, 0.875)] {
+        let (got, want) = (f.pixel(x, 10), mixed(v));
+        assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1), "copy at {x}: {got:?}, want {want:?}");
+    }
+    assert_eq!(f.pixel(30, 10), [0, 0, 0, 255], "between copies");
 }
