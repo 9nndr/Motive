@@ -10,12 +10,15 @@ pub mod scripts;
 pub mod shapes;
 
 use am_core::model::eval::{Affine, Env, TransformValue, frame_middle_ms, frame_number, retime_nested};
-use am_core::model::shape::GradientType;
+use am_core::model::shape::{Direction, EdgeDecoration, EdgeKind, GradientType};
 use am_core::model::{Color, ElementKind, FillType, MediaFillMode, Scene, SceneElement};
 use effects::{EffectDef, Iterations, LayerSpace, ParamKind, TexSrc, UValue};
 use lyon_tessellation::math::point;
 use lyon_tessellation::path::Path;
-use lyon_tessellation::{BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers};
+use lyon_tessellation::{
+    BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, LineCap, LineJoin, StrokeOptions, StrokeTessellator, StrokeVertex,
+    VertexBuffers,
+};
 use scripts::{Clock, ElState, Group};
 use shapes::{Assets, Outline};
 use std::cell::RefCell;
@@ -184,6 +187,8 @@ struct Layer<'a> {
     e: &'a SceneElement,
     name: String,
     geo: VertexBuffers<Vertex, u32>,
+    /// The path stroke and its end shapes, in a plain color over the fill.
+    stroke: VertexBuffers<Vertex, u32>,
     env: Env,
     tv: TransformValue,
     prev: TransformValue,
@@ -341,7 +346,7 @@ impl Renderer {
         };
         let b = layer.bounds;
         let ba = (b[2] - b[0]) / (b[3] - b[1]);
-        let content = self.draw_fill(enc, &layer.geo, image.as_ref().map(|(t, m)| (&**t, *m, ba)), &layer.gradient, w, h);
+        let content = self.draw_fill(enc, &layer.geo, &layer.stroke, image.as_ref().map(|(t, m)| (&**t, *m, ba)), &layer.gradient, w, h);
         let out = self.run_effects(enc, &layer, scene, assets, at.ms, content, canvas, skipped);
         let out_view = out.create_view(&Default::default());
         for j in clips {
@@ -354,10 +359,12 @@ impl Renderer {
     }
 
     /// The layer's fill, in scene pixels, into a new transparent texture.
+    #[allow(clippy::too_many_arguments)]
     fn draw_fill(
         &self,
         enc: &mut wgpu::CommandEncoder,
         geo: &VertexBuffers<Vertex, u32>,
+        stroke: &VertexBuffers<Vertex, u32>,
         image: Option<(&wgpu::Texture, MediaFillMode, f32)>,
         gradient: &[f32; 16],
         w: u32,
@@ -372,28 +379,39 @@ impl Renderer {
             color: v.color,
             uv: map.map_or(v.uv, |(ta, ba, mode)| media_uv(v.uv, ta, ba, mode)),
         };
-        let tex = image.map_or(&self.white, |(t, ..)| t).create_view(&Default::default());
-        let ub = self.buffer(bytemuck::cast_slice(gradient), wgpu::BufferUsages::UNIFORM);
-        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.fill.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tex) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: ub.as_entire_binding() },
-            ],
-        });
-        let verts: Vec<Vertex> = geo.vertices.iter().map(to_ndc).collect();
-        let vb = self.buffer(bytemuck::cast_slice(&verts), wgpu::BufferUsages::VERTEX);
-        let ib = self.buffer(bytemuck::cast_slice(&geo.indices), wgpu::BufferUsages::INDEX);
+        let bind = |tex: &wgpu::Texture, gradient: &[f32; 16]| {
+            let tex = tex.create_view(&Default::default());
+            let ub = self.buffer(bytemuck::cast_slice(gradient), wgpu::BufferUsages::UNIFORM);
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.fill.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tex) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: ub.as_entire_binding() },
+                ],
+            })
+        };
+        let plain = |v: &Vertex| Vertex { uv: v.uv, ..to_ndc(v) };
+        let draws = [
+            (geo, bind(image.map_or(&self.white, |(t, ..)| t), gradient), geo.vertices.iter().map(to_ndc).collect::<Vec<_>>()),
+            (stroke, bind(&self.white, &[0.0; 16]), stroke.vertices.iter().map(plain).collect()),
+        ];
+        let bufs: Vec<_> = draws
+            .iter()
+            .map(|(g, _, verts)| {
+                let vb = self.buffer(bytemuck::cast_slice(verts), wgpu::BufferUsages::VERTEX);
+                (vb, self.buffer(bytemuck::cast_slice(&g.indices), wgpu::BufferUsages::INDEX))
+            })
+            .collect();
         let (mv, ov) = (msaa.create_view(&Default::default()), out.create_view(&Default::default()));
         render_pass(enc, &mv, Some(&ov), wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), |p| {
-            if !geo.indices.is_empty() {
+            for ((g, bg, _), (vb, ib)) in draws.iter().zip(&bufs).filter(|((g, ..), _)| !g.indices.is_empty()) {
                 p.set_pipeline(&self.fill);
-                p.set_bind_group(0, &bg, &[]);
+                p.set_bind_group(0, bg, &[]);
                 p.set_vertex_buffer(0, vb.slice(..));
                 p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                p.draw_indexed(0..geo.indices.len() as u32, 0, 0..1);
+                p.draw_indexed(0..g.indices.len() as u32, 0, 0..1);
             }
         });
         out
@@ -485,6 +503,27 @@ impl Renderer {
                 for prog in &progs {
                     entries.push(Entry { def, prog: prog.clone(), params: params.clone(), iter: if by_param { i } else { -1 } });
                 }
+            }
+        }
+        // Borders and the drop shadow follow the layer's own effects (`OT2.endLayer`).
+        for (id, given) in edge_effects(layer.e, &layer.env) {
+            let Some(def) = assets.effects.get(id) else {
+                skipped.push(format!("{}: {id} not in assets", layer.name));
+                continue;
+            };
+            match def.groups.keys().map(|&g| self.program(def, g)).collect::<Result<Vec<_>, _>>() {
+                Ok(progs) => {
+                    let mut params = effects::param_values(def, &[], &layer.env);
+                    for (name, v) in given {
+                        match params.iter_mut().find(|(n, _)| *n == name) {
+                            Some(slot) => slot.1 = v,
+                            None => params.push((name, v)),
+                        }
+                    }
+                    let params = Rc::new(params);
+                    entries.extend(progs.into_iter().map(|prog| Entry { def, prog, params: params.clone(), iter: -1 }));
+                }
+                Err(e) => skipped.push(format!("{}: {id}: shader failed: {e}", layer.name)),
             }
         }
         // AM appends the blend effect to the layer's effect chain (`renderWithEffectsInternal`).
@@ -900,8 +939,11 @@ fn prepare<'a>(e: &'a SceneElement, assets: &Assets, at: At, clipped: bool, skip
         }
         m => (NORMAL, Some(format!("com.alightcreative.blend.{}", m.replace('-', "")))),
     };
-    if e.borders.iter().any(|b| b.enabled) || e.stroke.as_ref().is_some_and(|s| s.enabled) || e.shadow.as_ref().is_some_and(|s| s.enabled) {
-        skip("border / stroke / shadow".into());
+    // Only `ShapeElementTypeImpl` draws the path stroke and, in `renderOutline`, centered borders.
+    let path_stroke = e.stroke.as_ref().filter(|s| s.enabled && group.is_none());
+    let centered: Vec<_> = e.borders.iter().filter(|b| b.enabled && b.direction == Direction::Centered && group.is_none()).collect();
+    if (path_stroke.is_some() || !centered.is_empty()) && e.effects.iter().any(|f| !f.hidden && f.id == "com.alightcreative.effects.drawing.progress") {
+        skip("drawing.progress trim".into());
     }
     let env = Env::for_element(e, t_ms, at.root_fphs);
     let color = e.fill_color.at(&env);
@@ -912,7 +954,8 @@ fn prepare<'a>(e: &'a SceneElement, assets: &Assets, at: At, clipped: bool, skip
             _ => return Ok(None),
         },
         FillType::Color => None,
-        FillType::None => return Ok(None),
+        FillType::None if path_stroke.is_none() && centered.is_empty() => return Ok(None),
+        FillType::None => None,
         // `renderMediaFill`: the image wins over the video.
         FillType::Media => match (&e.fill_image, &e.fill_video) {
             (Some(uri), _) => Some((uri.as_str(), e.media_fill_mode)),
@@ -1025,8 +1068,77 @@ fn prepare<'a>(e: &'a SceneElement, assets: &Assets, at: At, clipped: bool, skip
         }
         false => [0.5, 0.5],
     };
-    fill(&outlines, &m, paint, &uv, &mut geo)?;
-    Ok(Some(Layer { e, name, geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, gradient, group }))
+    if e.fill_type != FillType::None {
+        fill(&outlines, &m, paint, &uv, &mut geo)?;
+    }
+    let mut stroke_geo = VertexBuffers::new();
+    if let Some(s) = path_stroke {
+        stroke(&outlines, &m, s, &env, o, &mut stroke_geo)?;
+    }
+    // `renderOutline`: a round-capped stroke over the content, before the effects run, painted
+    // with the layer's own opacity even where the fill is not.
+    for b in centered {
+        let b = EdgeDecoration { cap: "round".into(), join: "bevel".into(), start: "none".into(), end: "none".into(), ..b.clone() };
+        stroke(&outlines, &m, &b, &env, tv.opacity, &mut stroke_geo)?;
+    }
+    Ok(Some(Layer { e, name, geo, stroke: stroke_geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, gradient, group }))
+}
+
+/// `AbstractC3854p.R2g`: the internal effects that draw the element's enabled borders and its
+/// outside drop shadow, with their parameters. `renderWithEffectsInternal` leaves out a shape's
+/// centered borders, and AM draws no inside or centered shadow and no glow.
+fn edge_effects(e: &SceneElement, env: &Env) -> Vec<(&'static str, Vec<(String, UValue)>)> {
+    let shape = matches!(e.kind, ElementKind::Shape { .. });
+    let borders: Vec<_> = e.borders.iter().filter(|b| b.enabled && !(shape && b.direction == Direction::Centered)).collect();
+    let color = |c: Color| UValue::F(vec![c.r, c.g, c.b, c.a]);
+    let f = |v: f32| UValue::F(vec![v]);
+    let mut out = Vec::new();
+    match borders.as_slice() {
+        [] => {}
+        [b] => {
+            let id = match b.direction {
+                Direction::Inside => "com.alightcreative.internal.border-inside",
+                Direction::Outside => "com.alightcreative.internal.border-outside",
+                Direction::Centered => "com.alightcreative.internal.border-center",
+            };
+            out.push((id, vec![("b0size".into(), f(b.size.at(env))), ("b0color".into(), color(b.color.at(env)))]));
+        }
+        many => {
+            let id = match many.len() {
+                2 => "com.alightcreative.internal.border-two",
+                3 => "com.alightcreative.internal.border-three",
+                _ => "com.alightcreative.internal.border",
+            };
+            let mut params = Vec::new();
+            for (i, b) in many.iter().enumerate() {
+                let dir = match b.direction {
+                    Direction::Inside => -1,
+                    Direction::Outside => 1,
+                    Direction::Centered => 0,
+                };
+                params.push((format!("b{i}size"), f(b.size.at(env))));
+                params.push((format!("b{i}color"), color(b.color.at(env))));
+                params.push((format!("b{i}direction"), UValue::Int(dir)));
+            }
+            let max = many.iter().map(|b| b.size.at(env)).fold(f32::MIN, f32::max);
+            params.push(("maxsize".into(), f(max)));
+            out.push((id, params));
+        }
+    }
+    if let Some(s) = e.shadow.as_ref().filter(|s| s.enabled && s.kind == EdgeKind::Shadow && s.direction == Direction::Outside) {
+        let [dx, dy] = s.offset.at(env);
+        out.push((
+            "com.alightcreative.internal.shadow",
+            vec![
+                ("sigma".into(), f(s.size.at(env))),
+                ("alpha".into(), f(s.opacity.at(env))),
+                ("color".into(), color(s.color.at(env))),
+                ("sdx".into(), f(dx)),
+                ("sdy".into(), f(dy)),
+            ],
+        ));
+    }
+    out
 }
 
 /// Control-point bounds, as Android's `Path.computeBounds` gives them.
@@ -1043,6 +1155,18 @@ fn bounds(outlines: &[Outline]) -> [f32; 4] {
 // work if the file already winds them opposite. Fix when a path with holes renders wrong.
 /// `uv` maps a scene point to its fill texture coordinates.
 fn fill(outlines: &[Outline], m: &Affine, color: [f32; 4], uv: &dyn Fn([f32; 2]) -> [f32; 2], geo: &mut VertexBuffers<Vertex, u32>) -> Result<(), String> {
+    let path = scene_path(outlines, m);
+    let opts = FillOptions::tolerance(0.1).with_fill_rule(FillRule::NonZero);
+    FillTessellator::new()
+        .tessellate_path(&path, &opts, &mut BuffersBuilder::new(geo, |v: FillVertex| {
+            let pos = v.position().to_array();
+            Vertex { pos, color, uv: uv(pos) }
+        }))
+        .map_err(|e| format!("tessellation failed: {e:?}"))
+}
+
+/// The outlines as one path in scene pixels.
+fn scene_path(outlines: &[Outline], m: &Affine) -> Path {
     let mut b = Path::builder();
     let pt = |p: [f32; 2]| {
         let q = m.apply(p);
@@ -1068,14 +1192,111 @@ fn fill(outlines: &[Outline], m: &Affine, color: [f32; 4], uv: &dyn Fn([f32; 2])
         }
         b.end(o.closed);
     }
-    let path = b.build();
-    let opts = FillOptions::tolerance(0.1).with_fill_rule(FillRule::NonZero);
-    FillTessellator::new()
-        .tessellate_path(&path, &opts, &mut BuffersBuilder::new(geo, |v: FillVertex| {
-            let pos = v.position().to_array();
-            Vertex { pos, color, uv: uv(pos) }
-        }))
-        .map_err(|e| format!("tessellation failed: {e:?}"))
+    b.build()
+}
+
+/// `StrokeKt.drawStroke`: AM strokes the outline after the layer transform, with NanoVG (miter
+/// limit 10), so the width does not follow the layer's scale. The paint opacity is the fill's.
+/// Then the end shapes: at the start only if no contour is closed (`DK.lUA`), at the end only if
+/// the last contour is open. Each is `stroke size * end size` big.
+// shortcut: NanoVG draws an antialiased fringe; here MSAA smooths the edge. Compare in exp-014.
+fn stroke(outlines: &[Outline], m: &Affine, s: &EdgeDecoration, env: &Env, o: f32, geo: &mut VertexBuffers<Vertex, u32>) -> Result<(), String> {
+    let c = s.color.at(env);
+    let a = c.a * o;
+    let color = [c.r * a, c.g * a, c.b * a, a];
+    let width = s.size.at(env);
+    let cap = match s.cap.as_str() {
+        "butt" => LineCap::Butt,
+        "square" => LineCap::Square,
+        _ => LineCap::Round,
+    };
+    let join = match s.join.as_str() {
+        "miter" => LineJoin::Miter,
+        "round" => LineJoin::Round,
+        _ => LineJoin::Bevel,
+    };
+    let opts = StrokeOptions::tolerance(0.1).with_line_width(width).with_line_cap(cap).with_line_join(join).with_miter_limit(10.0);
+    let mut put = |path: &Path, filled: bool| {
+        let plain = |pos: [f32; 2]| Vertex { pos, color, uv: [0.5, 0.5] };
+        let r = if filled {
+            FillTessellator::new()
+                .tessellate_path(path, &FillOptions::tolerance(0.1), &mut BuffersBuilder::new(geo, |v: FillVertex| plain(v.position().to_array())))
+        } else {
+            StrokeTessellator::new()
+                .tessellate_path(path, &opts, &mut BuffersBuilder::new(geo, |v: StrokeVertex| plain(v.position().to_array())))
+        };
+        r.map_err(|e| format!("stroke tessellation failed: {e:?}"))
+    };
+    put(&scene_path(outlines, m), false)?;
+    let contours: Vec<_> = outlines.iter().filter(|o| o.knots.len() > 1).collect();
+    let f = width * s.end_size;
+    let p = |k: &shapes::Knot| m.apply(k.p);
+    // Travel direction leaving the first knot, and arriving at the last one.
+    let dir = |from: [f32; 2], to: [f32; 2]| {
+        let (x, y) = (to[0] - from[0], to[1] - from[1]);
+        let l = (x * x + y * y).sqrt();
+        (l > 1e-6).then(|| [x / l, y / l])
+    };
+    if let (Some(first), false) = (contours.first(), contours.iter().any(|o| o.closed)) {
+        let (k0, k1) = (&first.knots[0], &first.knots[1]);
+        let towards = [k0.handle_out.map(|h| m.apply(h)), k1.handle_in.map(|h| m.apply(h)), Some(p(k1))];
+        if let Some(d) = towards.into_iter().flatten().find_map(|q| dir(p(k0), q))
+            && let Some((path, filled)) = end_shape(&s.start, p(k0), [-d[0], -d[1]], f)
+        {
+            put(&path, filled)?;
+        }
+    }
+    if let Some(last) = contours.last().filter(|o| !o.closed) {
+        let n = last.knots.len();
+        let (ka, kb) = (&last.knots[n - 2], &last.knots[n - 1]);
+        let from = [kb.handle_in.map(|h| m.apply(h)), ka.handle_out.map(|h| m.apply(h)), Some(p(ka))];
+        if let Some(d) = from.into_iter().flatten().find_map(|q| dir(q, p(kb)))
+            && let Some((path, filled)) = end_shape(&s.end, p(kb), d, f)
+        {
+            put(&path, filled)?;
+        }
+    }
+    Ok(())
+}
+
+/// `StrokeKt.drawStrokeEnd`: the shape at point `p` whose outward direction is `d`, and whether it
+/// is filled rather than stroked.
+fn end_shape(style: &str, p: [f32; 2], d: [f32; 2], f: f32) -> Option<(Path, bool)> {
+    const C: f32 = 0.551_915_05;
+    let at = |a: f32, b: f32| {
+        // `a` along `d`, `b` along `perpCw(d)` = (-dy, dx).
+        point(p[0] + d[0] * a - d[1] * b, p[1] + d[1] * a + d[0] * b)
+    };
+    let mut b = Path::builder();
+    let poly = |b: &mut lyon_tessellation::path::path::Builder, pts: &[(f32, f32)], close: bool| {
+        b.begin(at(pts[0].0, pts[0].1));
+        for &(x, y) in &pts[1..] {
+            b.line_to(at(x, y));
+        }
+        b.end(close);
+    };
+    let filled = style.ends_with("-filled");
+    match style {
+        "arrow" => poly(&mut b, &[(-f, -f), (0.0, 0.0), (-f, f)], false),
+        "t-line" => poly(&mut b, &[(0.0, -f), (0.0, f)], false),
+        "square" | "square-filled" => poly(&mut b, &[(0.0, 0.0), (0.0, f), (2.0 * f, f), (2.0 * f, -f), (0.0, -f)], true),
+        "diamond" | "diamond-filled" => poly(&mut b, &[(0.0, 0.0), (f, f), (2.0 * f, 0.0), (f, -f)], true),
+        "arrow-hollow" | "arrow-filled" => poly(&mut b, &[(0.0, 0.0), (0.0, f), (2.0 * f, 0.0), (0.0, -f)], true),
+        "circle-hollow" | "circle-filled" => {
+            b.add_circle(at(f, 0.0), f, lyon_tessellation::path::Winding::Positive);
+        }
+        "teardrop-hollow" | "teardrop-filled" => {
+            let k = f * C;
+            b.begin(at(0.0, 0.0));
+            b.cubic_bezier_to(at(0.0, 0.0), at(2.0 * f - k, f), at(2.0 * f, f));
+            b.cubic_bezier_to(at(2.0 * f + k, f), at(3.0 * f, k), at(3.0 * f, 0.0));
+            b.cubic_bezier_to(at(3.0 * f, -k), at(2.0 * f + k, -f), at(2.0 * f, -f));
+            b.cubic_bezier_to(at(2.0 * f - k, -f), at(0.0, 0.0), at(0.0, 0.0));
+            b.end(true);
+        }
+        _ => return None,
+    }
+    Some((b.build(), filled))
 }
 
 /// `mediaFillMode` (`F/TQ`): maps `n`, 0..1 over the layer bounds, to image coordinates for an

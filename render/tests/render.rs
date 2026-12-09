@@ -420,3 +420,57 @@ fn groups_draw_their_scene() {
     assert_eq!(f.pixel(150, 50), [0, 255, 0, 255], "color: the fill over the scene's coverage");
     assert_eq!(f.pixel(125, 50), [0, 0, 0, 255], "color leaves uncovered parts clear");
 }
+
+#[test]
+fn borders_shadows_and_path_strokes() {
+    let Some(assets) = assets() else { return };
+    let src = br##"<scene width="400" height="100" fps="30" bgcolor="#ff404040">
+      <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="50.0,50.0,0.0" /></transform>
+        <fillColor value="#ffff0000" />
+        <border direction="outside" id="1"><color value="#ffffffff" /><size value="100.0" /></border>
+        <property name="size" type="vec2" value="20.0,20.0" />
+      </shape>
+      <shape id="2" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="150.0,50.0,0.0" /></transform>
+        <fillColor value="#ffff0000" />
+        <shadow direction="outside"><color value="#ff000000" /><size value="0.0" /><offset value="10.0,10.0" /></shadow>
+        <property name="size" type="vec2" value="20.0,20.0" />
+      </shape>
+      <shape id="3" startTime="0" endTime="1000" fillType="none">
+        <transform><location value="250.0,50.0,0.0" /><scale value="2.0,2.0" /></transform>
+        <path-stroke direction="centered" cap="butt" end="t-line"><color value="#ffffffff" /><size value="8.0" /></path-stroke>
+        <path d="M -15.0 0.0L 15.0 0.0" />
+      </shape>
+      <shape id="4" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="350.0,50.0,0.0" /></transform>
+        <fillColor value="#ffff0000" />
+        <border direction="centered" id="1"><color value="#ffffffff" /><size value="8.0" /></border>
+        <property name="size" type="vec2" value="20.0,20.0" />
+      </shape>
+    </scene>"##;
+    let (scene, unread) = read_project(&Document::parse(src).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let f = Renderer::new().unwrap().render(&scene, &assets, 500).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    let near = |x, y, want: [u8; 4], what: &str| {
+        let got = f.pixel(x, y);
+        assert!(got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 8), "{what}: {got:?} at ({x}, {y})");
+    };
+    near(50, 50, [255, 0, 0, 255], "fill under an outside border");
+    // AM's border shaders count the size in 1/2048ths of the frame width: 100 is 19.5 px here.
+    near(50, 22, [255, 255, 255, 255], "outside border, 8 px out");
+    near(50, 6, [64, 64, 64, 255], "past the border");
+    near(175, 75, [0, 0, 0, 255], "hard shadow offset by (10, 10)");
+    near(150, 50, [255, 0, 0, 255], "shape over its shadow");
+    // Width 8 in scene pixels: the stroke ignores the layer's 2x scale.
+    near(250, 53, [255, 255, 255, 255], "stroke");
+    near(250, 57, [64, 64, 64, 255], "past the unscaled stroke");
+    near(280, 57, [255, 255, 255, 255], "t-line end, 1.5 x 8 = 12 px each side");
+    near(280, 64, [64, 64, 64, 255], "past the t-line");
+    // A shape's centered border is an 8 px stroke on the outline, not a border shader.
+    near(350, 33, [255, 255, 255, 255], "centered border, inside half");
+    near(350, 27, [255, 255, 255, 255], "centered border, outside half");
+    near(350, 24, [64, 64, 64, 255], "past the centered border");
+    near(350, 50, [255, 0, 0, 255], "fill inside the centered border");
+}
