@@ -603,7 +603,7 @@ impl Renderer {
                 // Script-only effects already ran in `prepare`; a drawing's own in `drawing_marks`.
                 let drawn = match layer.e.kind {
                     ElementKind::Drawing(_) => [PROGRESS, TAPER, STROKE_COLOR].contains(&fx.id.as_str()),
-                    ElementKind::Text(_) => fx.id == TEXT_SPACING,
+                    ElementKind::Text(_) => [TEXT_SPACING, TEXT_TRANSFORM].contains(&fx.id.as_str()),
                     _ => false,
                 } || fx.id.starts_with(repeat::REPEAT);
                 if def.scripts.is_empty() && !drawn {
@@ -1277,6 +1277,18 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     };
     // A group or a text bitmap: a texture painted by `tex2d_solid` or `tex2d_grad_*`.
     let textured = group.is_some() || glyphs.is_some();
+    // `texttransform`: the glyph contours in components, each drawn on its own.
+    let per_part = match (e.effects.iter().find(|f| !f.hidden && f.id == TEXT_TRANSFORM), &layout, assets.effects.get(TEXT_TRANSFORM)) {
+        (Some(_), Some(_), _) if e.fill_type == FillType::Gradient => {
+            skipped.push(format!("{name}: texttransform on a gradient fill, not done yet"));
+            None
+        }
+        (Some(fx), Some(l), Some(def)) => {
+            let component = repeat::Params(effects::param_values(def, &fx.properties, &env)).int("component");
+            Some((fx, def, text::components(outlines.clone(), component, l.space_width())))
+        }
+        _ => None,
+    };
     let mut parts = Vec::new();
     let mut marks = Vec::new();
     for copy in &copies {
@@ -1350,6 +1362,47 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
             }
             false => [0.5, 0.5],
         };
+        if let Some((fx, def, comps)) = &per_part {
+            let p = repeat::Params(effects::param_values(def, &fx.properties, &cenv));
+            let mut eased = Vec::new();
+            repeat::with_easing(comps.len() as i32, &p, p.int("shape") + 1, |i, _, v| eased.push((i as usize, v)));
+            let (angle, scale, stretch, alpha) = (p.f("angle", 0.0), p.f("scale", 0.0), p.f("stretch", 0.0), p.f("alpha", 0.0));
+            let offset = p.v2("offset");
+            let offset = [offset[0] * ctv.scale[0], offset[1] * ctv.scale[1]];
+            for (i, v) in eased {
+                let mut g = ctv;
+                g.location[0] += offset[0] * v;
+                g.location[1] += offset[1] * v;
+                let gm = if p.int("anchor") == 0 {
+                    g.rotation += angle * v;
+                    g.scale = [g.scale[0] + scale * v, g.scale[1] + scale * v + stretch * v];
+                    g.matrix()
+                } else {
+                    // About the component's own center. AM turns it by one degree more than the
+                    // angle (`postRotate(angle * v + 1)`), even at rest.
+                    let b = text::hull_bounds(&comps[i]);
+                    let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+                    let s = scale * v + 1.0;
+                    [Affine::translate(cx, cy), Affine::rotate(angle * v + 1.0), Affine::scale(s, s + stretch * v), Affine::translate(-cx, -cy)]
+                        .iter()
+                        .fold(g.matrix(), |m, x| m.then_inner(x))
+                };
+                let op = if alpha < 0.0 { ctv.opacity + alpha * v } else { ctv.opacity - (1.0 - v) * alpha }.clamp(0.0, 1.0);
+                let og = if ctv.opacity > 0.0 { o * op / ctv.opacity } else { 0.0 };
+                let c = if p.on("useFillColor") { repeat::mix_color(c, p.color("fillColor"), v) } else { c };
+                let a = c.a * og;
+                let mut geo = VertexBuffers::new();
+                if e.fill_type != FillType::None {
+                    fill(&comps[i], &gm, [c.r * a, c.g * a, c.b * a, a], &uv, &mut geo)?;
+                }
+                let mut stroke_geo = VertexBuffers::new();
+                if let Some(s) = path_stroke {
+                    stroke(&comps[i], &gm, s, &cenv, og, &mut stroke_geo)?;
+                }
+                parts.push(Part { geo, stroke: stroke_geo, gradient });
+            }
+            continue;
+        }
         let mut geo = VertexBuffers::new();
         if e.fill_type != FillType::None && drawing.is_none() {
             fill(outlines, &m, paint, &uv, &mut geo)?;

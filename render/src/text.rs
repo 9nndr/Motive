@@ -7,7 +7,9 @@ use rustybuzz::ttf_parser::{GlyphId, OutlineBuilder, Tag};
 use rustybuzz::{Face, Feature, UnicodeBuffer};
 
 /// `fonts.cv.Hf9`: the file in the assets' `fonts` folder for AM's font spec. An empty spec is
-/// AM's default, Google Fonts' Roboto at weight 400.
+/// AM's default, Roboto 400: the Roboto 2.137 AM ships as `res/font/roboto_regular.ttf`. Its
+/// letters are single contours, unlike Google Fonts' Roboto 3, which texttransform's letter
+/// groups depend on.
 pub fn font_file(spec: &str) -> String {
     let Some((kind, query)) = spec.split_once('?') else { return "Roboto-400.ttf".into() };
     let get = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('='));
@@ -176,6 +178,11 @@ impl<'a> TextLayout<'a> {
         out
     }
 
+    /// `TextElementKt.getSpaceWidth`: what a space measures at this size and spacing.
+    pub fn space_width(&self) -> f32 {
+        self.run(" ").1
+    }
+
     /// `getTextPath`: each line as `Paint.getTextPath` places it, anchored at the layout's left
     /// edge, middle or right edge per `align`, centered on the layer's origin.
     pub fn path_outlines(&self, align: Align) -> Vec<Outline> {
@@ -258,9 +265,93 @@ impl OutlineBuilder for Glyph {
     }
 }
 
+/// `Path.computeBounds` of glyph contours: their points and control points. A quadratic curve the
+/// glyph reader raised to a cubic is measured by its one quadratic control point, as Android has it.
+pub fn hull_bounds(outlines: &[Outline]) -> [f32; 4] {
+    let mut pts = Vec::new();
+    for o in outlines {
+        let k = &o.knots;
+        for i in 0..k.len() {
+            pts.push(k[i].p);
+            let Some(next) = k.get(i + 1).or(if o.closed { k.first() } else { None }) else { break };
+            let (p0, p3) = (k[i].p, next.p);
+            match (k[i].handle_out, next.handle_in) {
+                (Some(c1), Some(c2)) => {
+                    let q1 = [p0[0] + 1.5 * (c1[0] - p0[0]), p0[1] + 1.5 * (c1[1] - p0[1])];
+                    let q2 = [p3[0] + 1.5 * (c2[0] - p3[0]), p3[1] + 1.5 * (c2[1] - p3[1])];
+                    if (q1[0] - q2[0]).abs() < 1e-3 && (q1[1] - q2[1]).abs() < 1e-3 {
+                        pts.push(q1);
+                    } else {
+                        pts.extend([c1, c2]);
+                    }
+                }
+                (c1, c2) => pts.extend(c1.into_iter().chain(c2)),
+            }
+        }
+    }
+    pts.iter().fold(None, |b: Option<[f32; 4]>, &[x, y]| Some(b.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]))).unwrap_or([0.0; 4])
+}
+
+/// The texttransform components of glyph contours, in order (`TextElementTypeImpl.render`). Each
+/// contour joins the group before it when the test for `component` holds between that group's
+/// bounds and its own: 0 contours that overlap, 1 letters (overlap in x by more than a third of
+/// the contour's width), 2 words (letters, then letters closer than 2/3 of `space`), 3 lines.
+pub fn components(outlines: Vec<Outline>, component: i32, space: f32) -> Vec<Vec<Outline>> {
+    // `GeometryKt.expand` and `intersects`: rectangles as left, top, right, bottom.
+    let expand = |r: [f32; 4], dx: f32, dy: f32| [r[0] - dx, r[1] - dy, r[2] + dx, r[3] + dy];
+    let meet = |a: [f32; 4], b: [f32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    let group = |items: Vec<Vec<Outline>>, joins: &dyn Fn([f32; 4], [f32; 4]) -> bool| {
+        let mut out: Vec<Vec<Outline>> = Vec::new();
+        for item in items {
+            match out.last_mut() {
+                Some(last) if joins(hull_bounds(last), hull_bounds(&item)) => last.extend(item),
+                _ => out.push(item),
+            }
+        }
+        out
+    };
+    let items: Vec<Vec<Outline>> = outlines.into_iter().map(|o| vec![o]).collect();
+    let letters = |a: [f32; 4], b: [f32; 4]| meet(expand(a, 0.0, 16000.0), expand(b, -(b[2] - b[0]) / 3.0, 0.0));
+    match component {
+        0 => group(items, &|a, b| meet(a, b)),
+        1 => group(items, &letters),
+        2 => group(group(items, &letters), &|a, b| meet(a, expand(b, space * 2.0 / 3.0, 0.0))),
+        3 => group(items, &|a, b| meet(expand(a, 0.0, (a[3] - a[1]) / 4.0), expand(b, 16000.0, 0.0))),
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn components_group_contours() {
+        let rect = |l: f32, t: f32, r: f32, b: f32| Outline {
+            knots: [[l, t], [r, t], [r, b], [l, b]].into_iter().map(|p| Knot { p, handle_in: None, handle_out: None }).collect(),
+            closed: true,
+            exclude: false,
+        };
+        // "i" (dot over stem), "t" 2 px after it, a space, "o" with its hole; a second line below.
+        let line = |y: f32| vec![rect(0.0, y, 4.0, y + 3.0), rect(0.0, y + 5.0, 4.0, y + 20.0), rect(6.0, y + 2.0, 10.0, y + 20.0), rect(20.0, y + 8.0, 30.0, y + 20.0), rect(23.0, y + 11.0, 27.0, y + 17.0)];
+        let text = [line(0.0), line(40.0)].concat();
+        let sizes = |c: i32| components(text.clone(), c, 9.0).iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(sizes(0), [1, 1, 1, 2, 1, 1, 1, 2]);
+        assert_eq!(sizes(1), [2, 1, 2, 2, 1, 2]);
+        assert_eq!(sizes(2), [3, 2, 3, 2]);
+        // A line grows from its first contour by a quarter of its height: the short dot first
+        // stays alone.
+        assert_eq!(sizes(3), [1, 4, 1, 4]);
+    }
+
+    #[test]
+    fn hull_bounds_measure_quadratic_control_points() {
+        // A quadratic from (0,0) over (10,20) to (20,0), raised to a cubic: handles at 2/3.
+        let k = |p: [f32; 2], i: Option<[f32; 2]>, o: Option<[f32; 2]>| Knot { p, handle_in: i, handle_out: o };
+        let o = Outline { knots: vec![k([0.0, 0.0], None, Some([20.0 / 3.0, 40.0 / 3.0])), k([20.0, 0.0], Some([40.0 / 3.0, 40.0 / 3.0]), None)], closed: false, exclude: false };
+        let b = hull_bounds(&[o]);
+        assert!((b[3] - 20.0).abs() < 1e-4, "{b:?}");
+    }
 
     #[test]
     fn font_specs_name_files() {

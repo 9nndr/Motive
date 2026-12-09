@@ -97,35 +97,35 @@ pub fn copies(cx: &mut Ctx, report: &mut dyn FnMut(String)) -> Vec<Copy> {
     out
 }
 
-struct Params(Vec<(String, UValue)>);
+pub(crate) struct Params(pub(crate) Vec<(String, UValue)>);
 
 impl Params {
     fn get(&self, name: &str) -> Option<&UValue> {
         self.0.iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
-    fn f(&self, name: &str, default: f32) -> f32 {
+    pub(crate) fn f(&self, name: &str, default: f32) -> f32 {
         match self.get(name) {
             Some(UValue::F(v)) => v[0],
             Some(UValue::Int(i)) => *i as f32,
             None => default,
         }
     }
-    fn v2(&self, name: &str) -> [f32; 2] {
+    pub(crate) fn v2(&self, name: &str) -> [f32; 2] {
         match self.get(name) {
             Some(UValue::F(v)) if v.len() >= 2 => [v[0], v[1]],
             _ => [0.0; 2],
         }
     }
-    fn on(&self, name: &str) -> bool {
+    pub(crate) fn on(&self, name: &str) -> bool {
         matches!(self.get(name), Some(UValue::Int(i)) if *i != 0)
     }
-    fn int(&self, name: &str) -> i32 {
+    pub(crate) fn int(&self, name: &str) -> i32 {
         match self.get(name) {
             Some(UValue::Int(i)) => *i,
             _ => 0,
         }
     }
-    fn color(&self, name: &str) -> Color {
+    pub(crate) fn color(&self, name: &str) -> Color {
         match self.get(name) {
             Some(UValue::F(v)) if v.len() >= 4 => Color { r: v[0], g: v[1], b: v[2], a: v[3] },
             _ => Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
@@ -142,7 +142,7 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
     a * (1.0 - t) + b * t
 }
 
-fn mix_color(a: Color, b: Color, t: f32) -> Color {
+pub(crate) fn mix_color(a: Color, b: Color, t: f32) -> Color {
     Color { r: mix(a.r, b.r, t), g: mix(a.g, b.g, t), b: mix(a.b, b.b, t), a: mix(a.a, b.a, t) }
 }
 
@@ -235,7 +235,7 @@ fn expand(id: &str, p: &Params, c: &Copy, cx: &mut Ctx) -> Result<Vec<Copy>, Str
     match id {
         "com.alightcreative.effects.repeat.line" => {
             let pos = p.v2("position");
-            with_easing(count, p, |i, frac, v| {
+            with_easing(count, p, p.int("shape"), |i, frac, v| {
                 let d = [pos[0] * frac + offset[0] * v, pos[1] * frac + offset[1] * v];
                 out.push(moved(c, d, mix(1.0, scale, v), angle * v, mix(1.0, alpha, v), fill(i, v)));
             });
@@ -243,7 +243,7 @@ fn expand(id: &str, p: &Params, c: &Copy, cx: &mut Ctx) -> Result<Vec<Copy>, Str
         "com.alightcreative.effects.repeat.grid" => {
             let (pos, stagger) = (p.v2("position"), p.f("stagger", 0.0));
             let n = count;
-            with_easing(n * n, p, |i, _, v| {
+            with_easing(n * n, p, p.int("shape"), |i, _, v| {
                 let row = i / n.max(1);
                 let col = (i - row * n) as f32 / n as f32;
                 let d = [pos[0] * col + (row % 2) as f32 * stagger + offset[0] * v, pos[1] * (row as f32 / n as f32) + offset[1] * v];
@@ -253,7 +253,7 @@ fn expand(id: &str, p: &Params, c: &Copy, cx: &mut Ctx) -> Result<Vec<Copy>, Str
         "com.alightcreative.effects.repeat.radial" => {
             let (radius, base_scale) = (p.f("radius", 0.0), p.f("baseScale", 1.0));
             let (start_angle, sweep, orientation) = (p.f("startAngle", 0.0), p.f("sweep", 0.0), p.f("orientation", 0.0));
-            with_easing(count, p, |i, frac, v| {
+            with_easing(count, p, p.int("shape"), |i, frac, v| {
                 // The pivot moves up by the radius and the layer down by it, so rotating turns the
                 // copy around a circle about the layer's place.
                 let mut around = *c;
@@ -267,7 +267,7 @@ fn expand(id: &str, p: &Params, c: &Copy, cx: &mut Ctx) -> Result<Vec<Copy>, Str
         }
         "com.alightcreative.effects.repeat.scatter" => {
             let (radius, evolution, seed) = (p.f("radius", 0.0), p.f("evolution", 0.0) as f64, p.f("scatterSeed", 0.0) as f64);
-            with_easing(count, p, |i, _, v| {
+            with_easing(count, p, p.int("shape"), |i, _, v| {
                 let k = i as f64;
                 let dx = simplex3(evolution, 0.31 + 24791.93781 * seed, 231571.93341 * k) as f32 * radius;
                 let dy = simplex3(evolution, 0.25 + seed * 30452.37729, k * 733243.74533) as f32 * radius;
@@ -281,7 +281,7 @@ fn expand(id: &str, p: &Params, c: &Copy, cx: &mut Ctx) -> Result<Vec<Copy>, Str
             let length = path_length(&line);
             let (from, to, phase) = (p.f("startPos", 0.0) * length, p.f("endPos", 1.0) * length, p.f("pathPhase", 0.0));
             let tangent = p.on("tangent");
-            with_easing(count, p, |i, frac, v| {
+            with_easing(count, p, p.int("shape"), |i, frac, v| {
                 let (at, tan) = pos_tan(&line, (from + (to - from) * frac + (phase + 1000.0) * length) % length);
                 let d = [at[0] - tv.location[0] + offset[0] * v, at[1] - tv.location[1] + offset[1] * v];
                 let turn = if tangent { -tan[0].atan2(tan[1]) * 57.2958 } else { 0.0 };
@@ -294,8 +294,9 @@ fn expand(id: &str, p: &Params, c: &Copy, cx: &mut Ctx) -> Result<Vec<Copy>, Str
 }
 
 /// `RepeatEasingKt.repeatWithEasing`: for each of `n` copies, its index, its place from 0 to 1 in
-/// order, and how far the range and easing take it, from 0 to 1.
-fn with_easing(n: i32, p: &Params, mut each: impl FnMut(i32, f32, f32)) {
+/// order, and how far the range and easing take it, from 0 to 1. `shape` counts as repeat's does:
+/// 0 ramp, 1 square, 2 smooth, 3 triangle.
+pub(crate) fn with_easing(n: i32, p: &Params, shape: i32, mut each: impl FnMut(i32, f32, f32)) {
     let (start, end, phase) = (p.f("start", 0.0), p.f("end", 1.0), p.f("phase", 0.0));
     let (ease_in, ease_out) = (p.f("easeIn", 0.0), p.f("easeOut", 0.0));
     let overlap = p.f("overlap", 0.0) + 1.0;
@@ -309,7 +310,7 @@ fn with_easing(n: i32, p: &Params, mut each: impl FnMut(i32, f32, f32)) {
         let width = overlap / span;
         let mid = pos + width / 2.0;
         let inside = mid >= start && mid <= end;
-        let mut v = match p.int("shape") {
+        let mut v = match shape {
             // Square
             1 => {
                 let a = ((pos - start) / width).clamp(0.0, 1.0);
@@ -517,7 +518,7 @@ mod tests {
     fn ramp_spreads_copies_over_the_range() {
         let p = Params(Vec::new());
         let mut got = Vec::new();
-        with_easing(3, &p, |i, frac, v| got.push((i, frac, v)));
+        with_easing(3, &p, p.int("shape"), |i, frac, v| got.push((i, frac, v)));
         // overlap 1: span 4, so the copies' middles sit at 3/8, 5/8 and 7/8.
         assert_eq!(got, [(0, 0.0, 0.375), (1, 0.5, 0.625), (2, 1.0, 0.875)]);
     }
