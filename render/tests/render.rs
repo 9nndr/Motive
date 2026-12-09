@@ -366,10 +366,12 @@ fn am_reference_frames_match_when_present() {
     };
     let Some(assets) = assets() else { return };
     let entries: Vec<serde_json::Value> = serde_json::from_slice(&list).unwrap();
-    let renderer = Renderer::new().unwrap();
+    let mut renderer = Renderer::new().unwrap();
     let mut failures = Vec::new();
     for e in &entries {
         let (xml, png) = (e["xml"].as_str().unwrap(), e["png"].as_str().unwrap());
+        // `media`: the folder of the project's `am:` files, relative to fixtures/raw.
+        renderer.media_dir = e["media"].as_str().map(|m| raw.join(m));
         let (ms, min) = (e["ms"].as_i64().unwrap(), e["min_psnr"].as_f64().unwrap());
         let bytes = std::fs::read(raw.join(xml)).unwrap_or_else(|err| panic!("{xml}: {err}"));
         let (scene, _) = read_project(&Document::parse(&bytes).unwrap()).unwrap();
@@ -611,4 +613,43 @@ fn text_layers_draw_their_glyphs() {
         assert!((55..75).contains(&lit), "scale {scale}: {lit} white rows in the stem");
         assert_eq!(f.pixel(30, 50), [0, 0, 0, 255], "scale {scale}: beside the stem");
     }
+}
+
+/// A video fill shows the last frame at or before AM's media time: the scene frame's middle, plus
+/// `inTime`. Needs ffmpeg on PATH to make and decode the clip.
+#[test]
+fn video_fills_show_the_frame_at_media_time() {
+    let Some(assets) = assets() else { return };
+    let dir = std::env::temp_dir().join(format!("am-render-video-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // 10 fps, frame n is gray Y = 16 + 20n, full chroma neutral.
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=16x16:r=10:d=1,format=yuv444p,geq=lum=16+20*N:cb=128:cr=128"])
+        .args(["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv444p"])
+        .arg(dir.join("gray.mp4"))
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("skipped: ffmpeg could not make the clip");
+        return;
+    }
+    let mut r = Renderer::new().unwrap();
+    r.media_dir = Some(dir.clone());
+    let render = |in_time: i32, ms: i64| {
+        let src = format!(
+            r##"<scene width="20" height="20" fps="30" bgcolor="#ff000000">
+              <shape id="1" startTime="0" endTime="1000" fillType="media" fillVideo="am:gray.mp4" inTime="{in_time}" outTime="1000" mediaFillMode="stretch" s=".rect">
+                <transform><location value="10.0,10.0,0.0" /></transform>
+                <property name="size" type="vec2" value="20.0,20.0" /></shape></scene>"##
+        );
+        let (scene, _) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+        let f = r.render(&scene, &assets, ms).unwrap();
+        assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+        f.pixel(10, 10)[0]
+    };
+    let gray = |n: f32| ((20.0 * n) * 255.0 / 219.0).round() as i32;
+    // Frame 15 at 30 fps: its middle is 516 ms, so the 500 ms frame, n = 5.
+    assert!((render(0, 500) as i32 - gray(5.0)).abs() <= 2, "{}", render(0, 500));
+    // Trimmed by 300 ms: 816 ms, n = 8.
+    assert!((render(300, 500) as i32 - gray(8.0)).abs() <= 2, "{}", render(300, 500));
+    std::fs::remove_dir_all(&dir).ok();
 }

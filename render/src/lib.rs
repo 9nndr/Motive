@@ -9,6 +9,7 @@ pub mod ffi;
 pub mod scripts;
 pub mod shapes;
 pub mod text;
+pub mod video;
 
 use am_core::model::eval::{Affine, Env, TransformValue, frame_middle_ms, frame_number, retime_nested};
 use am_core::model::shape::{Direction, DrawingTool, EdgeDecoration, EdgeKind, GradientType, Stroke};
@@ -208,8 +209,8 @@ struct Layer<'a> {
     mode: usize,
     /// The `com.alightcreative.blend.*` effect that blends this layer with the frame below.
     blend_fx: Option<String>,
-    /// A media fill's image URI and fill mode.
-    image: Option<(&'a str, MediaFillMode)>,
+    /// A media fill's URI, the media time in ms when it is a video, and the fill mode.
+    image: Option<(&'a str, Option<i64>, MediaFillMode)>,
     /// The fill shader's `Grad` uniform; all zero for fills without a gradient.
     gradient: [f32; 16],
     /// A group's scene and when to draw it; its frame is the fill texture.
@@ -249,7 +250,9 @@ pub struct Renderer {
     white: wgpu::Texture,
     /// Where `am:` and `amproj:` media names are looked up.
     pub media_dir: Option<std::path::PathBuf>,
-    /// Decoded fill images by URI; `None` when the image could not be loaded.
+    /// Video frame times in µs by URI; `None` when the video could not be read.
+    video_times: RefCell<HashMap<String, Option<Rc<[i64]>>>>,
+    /// Decoded fill images by URI, and video frames by URI and `#` pts; `None` when loading failed.
     images: RefCell<HashMap<String, Option<Rc<wgpu::Texture>>>>,
     /// Compile results by effect id and shader group, failures included.
     programs: RefCell<HashMap<(String, i32), CompileResult>>,
@@ -311,6 +314,7 @@ impl Renderer {
             dummy,
             white,
             media_dir: None,
+            video_times: Default::default(),
             images: Default::default(),
             programs: Default::default(),
         })
@@ -371,11 +375,12 @@ impl Renderer {
         let Some(layer) = prepare(scene, i, assets, at, !clips.is_empty(), skipped)? else { return Ok(()) };
         let (w, h) = (scene.width as u32, scene.height as u32);
         let image = match layer.image {
-            Some((uri, mode)) => match self.image(uri) {
+            Some((uri, video_ms, mode)) => match video_ms.map_or_else(|| self.image(uri), |ms| self.video(uri, ms)) {
                 Some(t) => Some((t, mode)),
-                // AM draws nothing when the image does not load.
+                // AM draws nothing when the media does not load.
                 None => {
-                    skipped.push(format!("{}: image {uri} not found", layer.name));
+                    let what = if video_ms.is_some() { "video" } else { "image" };
+                    skipped.push(format!("{}: {what} {uri} not found", layer.name));
                     return Ok(());
                 }
             },
@@ -772,14 +777,29 @@ impl Renderer {
 
     /// `am:` and `amproj:` name a file in the project's media; other URIs (`content://` on the
     /// phone) cannot be opened here. Images upload premultiplied, as Android bitmaps do.
+    fn media_file(&self, uri: &str) -> Option<std::path::PathBuf> {
+        let name = uri.strip_prefix("am:").or_else(|| uri.strip_prefix("amproj:"));
+        name.zip(self.media_dir.as_ref()).map(|(n, dir)| dir.join(n))
+    }
+
     fn image(&self, uri: &str) -> Option<Rc<wgpu::Texture>> {
-        if let Some(t) = self.images.borrow().get(uri) {
+        self.texture(uri, || image::open(self.media_file(uri)?).ok().map(|i| i.into_rgba8()))
+    }
+
+    /// The frame of video `uri` that AM shows at media time `ms`.
+    fn video(&self, uri: &str, ms: i64) -> Option<Rc<wgpu::Texture>> {
+        let file = self.media_file(uri)?;
+        let times = self.video_times.borrow_mut().entry(uri.to_owned()).or_insert_with(|| video::frame_times(&file).map(Rc::from)).clone()?;
+        let pts = video::pick(&times, ms);
+        self.texture(&format!("{uri}#{pts}"), || video::frame(&file, pts))
+    }
+
+    /// Cached texture `key`, premultiplied from what `load` decodes.
+    fn texture(&self, key: &str, load: impl FnOnce() -> Option<image::RgbaImage>) -> Option<Rc<wgpu::Texture>> {
+        if let Some(t) = self.images.borrow().get(key) {
             return t.clone();
         }
-        let name = uri.strip_prefix("am:").or_else(|| uri.strip_prefix("amproj:"));
-        let file = name.zip(self.media_dir.as_ref()).map(|(n, dir)| dir.join(n));
-        let tex = file.and_then(|f| image::open(f).ok()).map(|img| {
-            let mut px = img.into_rgba8();
+        let tex = load().map(|mut px| {
             for p in px.pixels_mut() {
                 let a = p[3] as u32;
                 for c in 0..3 {
@@ -788,7 +808,7 @@ impl Renderer {
             }
             Rc::new(upload(&self.device, &self.queue, px.width(), px.height(), px.as_raw()))
         });
-        self.images.borrow_mut().insert(uri.to_owned(), tex.clone());
+        self.images.borrow_mut().insert(key.to_owned(), tex.clone());
         tex
     }
 
@@ -1121,11 +1141,8 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         FillType::None => None,
         // `renderMediaFill`: the image wins over the video.
         FillType::Media => match (&e.fill_image, &e.fill_video) {
-            (Some(uri), _) => Some((uri.as_str(), e.media_fill_mode)),
-            (None, Some(_)) => {
-                skip("video fill not decoded yet".into());
-                return Ok(None);
-            }
+            (Some(uri), _) => Some((uri.as_str(), None, e.media_fill_mode)),
+            (None, Some(uri)) => Some((uri.as_str(), Some(video::media_ms(e, frame_number(t_ms as i32, at.fphs), at.fphs)), e.media_fill_mode)),
             (None, None) => return Ok(None),
         },
         FillType::Gradient => None,
