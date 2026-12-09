@@ -125,11 +125,50 @@ fn effect_scripts_move_layers_and_pick_shader_groups() {
 }
 
 #[test]
+fn blend_modes_and_clipping_masks() {
+    let Some(assets) = assets() else { return };
+    let rect = |id: u32, attrs: &str, x: f32, half_w: f32, color: &str, opacity: &str| {
+        format!(
+            r##"<shape id="{id}" startTime="0" endTime="1000" fillType="color" s=".rect" {attrs}>
+              <transform><location value="{x},20.0,0.0" /><opacity value="{opacity}" /></transform>
+              <fillColor value="{color}" /><property name="size" type="vec2" value="{half_w},20.0" /></shape>"##
+        )
+    };
+    let src = [
+        r##"<scene width="100" height="40" fps="30" bgcolor="#ff000000">"##.to_owned(),
+        rect(1, "", 50.0, 50.0, "#ff808080", "1.0"),
+        rect(2, r#"blending="screen""#, 15.0, 5.0, "#ff404040", "1.0"),
+        rect(3, r#"blending="linear-dodge""#, 35.0, 5.0, "#ff404040", "1.0"),
+        // A blended layer without shader effects gets its opacity twice, as AM's code does.
+        rect(4, r#"blending="screen""#, 50.0, 5.0, "#ffffffff", "0.5"),
+        rect(5, "", 70.0, 10.0, "#ffffffff", "1.0"),
+        rect(6, r#"clippingMask="true""#, 80.0, 10.0, "#ffff0000", "1.0"),
+        "</scene>".to_owned(),
+    ]
+    .concat();
+    let (scene, unread) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let f = Renderer::new().unwrap().render(&scene, &assets, 0).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    let near = |x, want: [u8; 3]| {
+        let p = f.pixel(x, 20);
+        assert!((0..3).all(|c| p[c].abs_diff(want[c]) <= 1), "x={x}: {p:?}, want {want:?}");
+    };
+    near(5, [128, 128, 128]);
+    near(15, [160, 160, 160]); // screen: 1 - (1 - 0.502)(1 - 0.251)
+    near(35, [192, 192, 192]); // linear dodge: 0.502 + 0.251
+    near(50, [160, 160, 160]); // screen with white at 0.5 x 0.5
+    near(65, [255, 255, 255]); // clip base, outside the clipped layer
+    near(75, [255, 0, 0]); // clipped layer over its base
+    near(85, [128, 128, 128]); // clipped layer outside its base: not drawn
+}
+
+#[test]
 fn unsupported_parts_are_reported() {
     let Some(assets) = assets() else { return };
     let src = br##"<scene width="10" height="10">
       <shape id="1" startTime="0" endTime="9" fillType="gradient" s=".rect" />
-      <shape id="2" startTime="0" endTime="9" s=".rect" blending="screen">
+      <shape id="2" startTime="0" endTime="9" s=".rect" blending="mask">
         <effect id="com.alightcreative.effects.blur" />
         <effect id="com.alightcreative.effects.repeat" />
         <effect id="com.alightcreative.effect.growparts" />
@@ -143,7 +182,7 @@ fn unsupported_parts_are_reported() {
         f.skipped,
         [
             "shape ``: Gradient fill",
-            "shape ``: blending screen",
+            "shape ``: blending mask",
             "shape ``: effect com.alightcreative.effects.blur: not in assets",
             "shape ``: effect com.alightcreative.effects.repeat: app-code effect, not run yet",
             "shape ``: effect com.alightcreative.effect.growparts: built-in script com.alightcreative.script.growparts, not run yet",

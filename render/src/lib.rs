@@ -87,6 +87,12 @@ const SAMPLES: u32 = 4;
 /// AM blends in gamma space (no sRGB conversion), so targets are plain Unorm.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const PREMUL: Option<wgpu::BlendState> = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+/// The GL blend functions AM composites a layer buffer with, as indexes into
+/// `Renderer::composite`: normal (ONE, ONE_MINUS_SRC_ALPHA), screen (ONE, ONE_MINUS_SRC_COLOR)
+/// and clipping mask (DST_ALPHA, ONE_MINUS_SRC_ALPHA).
+const NORMAL: usize = 0;
+const SCREEN: usize = 1;
+const CLIP: usize = 2;
 
 /// A compiled effect shader group: pipelines without and with premultiplied blending.
 struct Compiled {
@@ -117,13 +123,17 @@ struct Layer<'a> {
     bounds: [f32; 4],
     /// Shader groups the effect scripts turned off, by effect index.
     disabled: HashMap<usize, Vec<i32>>,
+    /// `NORMAL`, `SCREEN` or `CLIP`.
+    mode: usize,
+    /// The `com.alightcreative.blend.*` effect that blends this layer with the frame below.
+    blend_fx: Option<String>,
 }
 
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     fill: wgpu::RenderPipeline,
-    composite: wgpu::RenderPipeline,
+    composite: [wgpu::RenderPipeline; 3],
     fullscreen: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     dummy: wgpu::Texture,
@@ -153,7 +163,13 @@ impl Renderer {
             attributes: &attributes,
         })];
         let fill = pipeline(&device, None, (&fill_module, "vs", &buffers), (&fill_module, "fs"), PREMUL, SAMPLES);
-        let composite = pipeline(&device, None, (&fullscreen, "fullscreen", &[]), (&fullscreen, "composite"), PREMUL, 1);
+        let gl = |src_factor, dst_factor| {
+            let c = wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
+            Some(wgpu::BlendState { color: c, alpha: c })
+        };
+        use wgpu::BlendFactor as F;
+        let composite = [gl(F::One, F::OneMinusSrcAlpha), gl(F::One, F::OneMinusSrc), gl(F::DstAlpha, F::OneMinusSrcAlpha)]
+            .map(|blend| pipeline(&device, None, (&fullscreen, "fullscreen", &[]), (&fullscreen, "composite"), blend, 1));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -177,13 +193,41 @@ impl Renderer {
         let mut enc = self.device.create_command_encoder(&Default::default());
         render_pass(&mut enc, &canvas_view, None, wgpu::LoadOp::Clear(clear), |_| {});
         let mut skipped = Vec::new();
-        for e in &scene.elements {
-            let Some(layer) = prepare(e, scene, assets, time_ms, &mut skipped)? else { continue };
-            let content = self.draw_fill(&mut enc, &layer.geo, w, h);
-            let out = self.run_effects(&mut enc, &layer, scene, assets, time_ms, content, &canvas, &mut skipped);
-            self.composite(&mut enc, &out, &canvas_view, layer.tv.opacity);
+        // Clipping-mask layers are drawn by the layer they clip to.
+        for i in (0..scene.elements.len()).filter(|&i| !scene.elements[i].clipping_mask) {
+            self.draw_element(&mut enc, scene, assets, time_ms, i, &canvas, &canvas, &mut skipped)?;
         }
         self.read(enc, &canvas, skipped)
+    }
+
+    /// `renderWithEffectsInternal`: element `i`, clipped to it the clipping-mask layers right above
+    /// it, composited into `dst`. Blend effects read the frame so far from `canvas`. Each of those layers clips the ones above it as well, so AM
+    /// draws a chain of them more than once, and so does this.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_element(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        assets: &Assets,
+        t_ms: i64,
+        i: usize,
+        dst: &wgpu::Texture,
+        canvas: &wgpu::Texture,
+        skipped: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let clips: Vec<usize> = (i + 1..scene.elements.len()).take_while(|&j| scene.elements[j].clipping_mask).collect();
+        let Some(layer) = prepare(&scene.elements[i], scene, assets, t_ms, !clips.is_empty(), skipped)? else { return Ok(()) };
+        let (w, h) = (scene.width as u32, scene.height as u32);
+        let content = self.draw_fill(enc, &layer.geo, w, h);
+        let out = self.run_effects(enc, &layer, scene, assets, t_ms, content, canvas, skipped);
+        let out_view = out.create_view(&Default::default());
+        for j in clips {
+            let clip = new_texture(&self.device, w, h, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+            self.draw_element(enc, scene, assets, t_ms, j, &clip, canvas, skipped)?;
+            self.composite(enc, &clip, &out_view, 1.0, CLIP);
+        }
+        self.composite(enc, &out, &dst.create_view(&Default::default()), layer.tv.opacity, layer.mode);
+        Ok(())
     }
 
     /// The layer's fill, in scene pixels, into a new transparent texture.
@@ -207,19 +251,19 @@ impl Renderer {
         out
     }
 
-    fn composite(&self, enc: &mut wgpu::CommandEncoder, layer: &wgpu::Texture, canvas: &wgpu::TextureView, opacity: f32) {
+    fn composite(&self, enc: &mut wgpu::CommandEncoder, layer: &wgpu::Texture, canvas: &wgpu::TextureView, opacity: f32, mode: usize) {
         let ub = self.buffer(bytemuck::cast_slice(&[opacity, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
         let lv = layer.create_view(&Default::default());
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &self.composite.get_bind_group_layout(0),
+            layout: &self.composite[mode].get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&lv) },
                 wgpu::BindGroupEntry { binding: 1, resource: ub.as_entire_binding() },
             ],
         });
         render_pass(enc, canvas, None, wgpu::LoadOp::Load, |p| {
-            p.set_pipeline(&self.composite);
+            p.set_pipeline(&self.composite[mode]);
             p.set_bind_group(0, &bg, &[]);
             p.draw(0..3, 0..1);
         });
@@ -293,6 +337,18 @@ impl Renderer {
                 for prog in &progs {
                     entries.push(Entry { def, prog: prog.clone(), params: params.clone(), iter: if by_param { i } else { -1 } });
                 }
+            }
+        }
+        // AM appends the blend effect to the layer's effect chain (`renderWithEffectsInternal`).
+        if let Some(id) = &layer.blend_fx {
+            let progs = assets.effects.get(id).map(|def| (def, def.groups.keys().map(|&g| self.program(def, g)).collect::<Result<Vec<_>, _>>()));
+            match progs {
+                Some((def, Ok(progs))) => {
+                    let params = Rc::new(Vec::new());
+                    entries.extend(progs.into_iter().map(|prog| Entry { def, prog, params: params.clone(), iter: -1 }));
+                }
+                Some((_, Err(e))) => skipped.push(format!("{}: blending {}: shader failed: {e}", layer.name, layer.e.blending)),
+                None => skipped.push(format!("{}: blending {}: {id} not in assets", layer.name, layer.e.blending)),
             }
         }
         if entries.is_empty() {
@@ -630,7 +686,8 @@ fn kind_name(k: &ElementKind) -> &'static str {
 }
 
 /// The element's fill geometry and transform at `t_ms`, or `None` when it draws nothing here.
-fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, skipped: &mut Vec<String>) -> Result<Option<Layer<'a>>, String> {
+/// `clipped`: clipping-mask layers follow it.
+fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, clipped: bool, skipped: &mut Vec<String>) -> Result<Option<Layer<'a>>, String> {
     let visible = !e.hidden && (e.start_time as i64) <= t_ms && t_ms < e.end_time as i64;
     // Audio and null layers draw nothing in AM either.
     if !visible || matches!(e.kind, ElementKind::Audio | ElementKind::NullObject) {
@@ -645,9 +702,16 @@ fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, s
     if e.parent.is_some() {
         skip("layer parenting".into());
     }
-    if e.blending != "normal" || e.clipping_mask {
-        skip(format!("blending {}{}", e.blending, if e.clipping_mask { " + clipping mask" } else { "" }));
-    }
+    let (mode, blend_fx) = match e.blending.as_str() {
+        "normal" => (NORMAL, None),
+        "screen" => (SCREEN, None),
+        "multiply" => (NORMAL, Some("com.alightcreative.blend.colormultiply".to_owned())),
+        m @ ("mask" | "exclude" | "clipping-mask") => {
+            skip(format!("blending {m}"));
+            (NORMAL, None)
+        }
+        m => (NORMAL, Some(format!("com.alightcreative.blend.{}", m.replace('-', "")))),
+    };
     if e.borders.iter().any(|b| b.enabled) || e.stroke.as_ref().is_some_and(|s| s.enabled) || e.shadow.as_ref().is_some_and(|s| s.enabled) {
         skip("border / stroke / shadow".into());
     }
@@ -693,9 +757,18 @@ fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, s
         assets.run_scripts(e, Group::ShaderCoop, &now, &prev, size, &mut state, report);
     }
     let (tv, c) = (state.tv, state.fill);
+    // AM draws a blended or clipped layer into a buffer composited with the layer's opacity, and
+    // the shape paints with its opacity too unless shader effects or edge decorations make it
+    // render at full opacity (`renderWithEffectsInternal`). So the opacity can apply twice.
+    // Hidden effects count, as in AM's `includesShaderEffects`.
+    let shader_fx = e.effects.iter().enumerate().any(|(i, f)| {
+        assets.effects.get(&f.id).is_some_and(|d| d.groups.keys().any(|g| !state.disabled.get(&i).is_some_and(|off| off.contains(g))))
+    });
+    let decorated = e.borders.iter().any(|b| b.enabled) || e.shadow.as_ref().is_some_and(|s| s.enabled);
+    let a = if (e.blending != "normal" || clipped) && !shader_fx && !decorated { c.a * tv.opacity } else { c.a };
     let mut geo = VertexBuffers::new();
-    fill(&outlines, &tv.matrix(), [c.r * c.a, c.g * c.a, c.b * c.a, c.a], &mut geo)?;
-    Ok(Some(Layer { e, name, geo, env, tv, prev, bounds, disabled: state.disabled }))
+    fill(&outlines, &tv.matrix(), [c.r * a, c.g * a, c.b * a, a], &mut geo)?;
+    Ok(Some(Layer { e, name, geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx }))
 }
 
 /// Control-point bounds, as Android's `Path.computeBounds` gives them.
