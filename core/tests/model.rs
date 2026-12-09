@@ -148,3 +148,99 @@ fn imports_that_am_rejects_fail() {
     let err = read(cases[3].0).unwrap_err();
     assert_eq!(err.path, "scene/shape/transform/rotation");
 }
+
+/// What follows AM's header comment, where the writer must match AM byte for byte.
+fn body(xml: &str) -> &str {
+    &xml[xml.find("-->").expect("header comment") + 3..]
+}
+
+/// Files AM 5.0.273 exported come back byte for byte, header comment aside. `raw/` holds
+/// more AM exports, including community projects, and is checked when present.
+#[test]
+fn writer_matches_am_exports() {
+    let mut files = xml_files(&fixtures().join("anonymized/android/5.0.273.1028427"));
+    assert!(!files.is_empty());
+    files.extend(xml_files(&fixtures().join("raw")));
+    let mut bad = Vec::new();
+    for f in &files {
+        let src = std::fs::read_to_string(f).unwrap();
+        let out = write_project(&read(src.as_bytes()).unwrap().0);
+        if body(&out) != body(&src) {
+            let (a, b) = (body(&src), body(&out));
+            let at = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+            let from = at.saturating_sub(120);
+            bad.push(format!(
+                "{}\n  AM:  {:?}\n  out: {:?}",
+                f.display(),
+                &a[from..(at + 80).min(a.len())],
+                &b[from..(at + 80).min(b.len())]
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), files.len(), bad.join("\n"));
+}
+
+/// Writing what was read is stable, and reads back with nothing unknown, on every fixture.
+#[test]
+fn writer_round_trips_every_fixture() {
+    let mut files = xml_files(&fixtures().join("anonymized"));
+    files.extend(xml_files(&fixtures().join("generated")));
+    files.extend(xml_files(&fixtures().join("raw")));
+    for f in files {
+        let once = write_project(&read(&std::fs::read(&f).unwrap()).unwrap().0);
+        let (scene, unread) = read(once.as_bytes()).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        assert!(unread.is_empty(), "{}: unread {unread:?}", f.display());
+        assert_eq!(write_project(&scene), once, "{}", f.display());
+    }
+}
+
+/// Parts no AM export in the fixtures uses. Their format comes from AM's serializer code only,
+/// so this checks that they survive a write and read back unchanged. Inputs avoid what AM
+/// itself loses: 8-bit colors, 2-decimal stroke points, and the extra knot AM's path reader
+/// keeps when a closed contour's first knot has an out handle and the last segment is `L`.
+#[test]
+fn writer_round_trips_parts_missing_from_the_fixtures() {
+    let src = r##"<scene title="t" width="100" height="100" bgcolor="#ff000000" fps="30" ffver="106">
+  <shape id="1" startTime="0" endTime="1000" speed="2.0">
+    <path>
+      <contour exclude="true" d="M 0.0 0.0L 20.0 0.0C 20.0 10.0, 10.0 20.0, 0.0 20.0Z" />
+      <contour closed="true">
+        <knot><in value="-1.0,0.0" /><p><kf t="0.0" v="1.0,1.0" e="bounce 0.3 0.5" /><kf t="1.0" v="2.0,2.0" s="auto" /></p></knot>
+        <knot><p value="5.0,5.0" /><out value="0.5,0.5" /></knot>
+      </contour>
+    </path>
+    <border direction="outside" id="3"><color value="#ff00ff00" /><size value="2.0" /></border>
+    <border direction="inside" enabled="false" />
+  </shape>
+  <drawing id="2" startTime="0" endTime="1000">
+    <transform><rotation value="15.0"><animator type="float.sine.mult" frequency="1.5" low="-2.0" high="3.0" /></rotation></transform>
+    <stroke color="#ff112233" width="4.0" type="brush" points="1.25,2.0,0.5;3.0,4.0,1.0" />
+  </drawing>
+  <camera id="3" startTime="0" endTime="1000" type="orthographic">
+    <fov value="45.0" />
+    <fog><near-z value="10.0" /></fog>
+  </camera>
+  <shape id="4" startTime="0" endTime="1000" s=".rect">
+    <speedMap><kf t="0.0" v="1.0" /><kf t="1.0" v="3.0" e="reverse cubicBezier 0.1 0.2 0.3 0.4" /></speedMap>
+    <effect id="x"><property name="q" type="quat" value="0.0,0.0,0.7,0.7" /><property name="s" type="string">a &amp; b
+c</property></effect>
+  </shape>
+</scene>"##;
+    let (scene, unread) = read(src.as_bytes()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let once = write_project(&scene);
+    let (again, unread) = read(once.as_bytes()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    assert_eq!(again, scene);
+    assert_eq!(write_project(&again), once);
+    for part in [
+        r#"ffver="108""#,
+        r#"<animator type="float.sine.mult" frequency="1.5" high="3.0" low="-2.0" />"#,
+        r#"points="1.25,2.00,0.50;3.00,4.00,1.00""#,
+        r#"<kf t="0.000000" v="1.000000,1.000000" e="bounce 0.3 0.5" />"#,
+        r#"<contour exclude="true" d="M 0.0 0.0L 20.0 0.0C 20.0 10.0, 10.0 20.0, 0.0 20.0L 0.0 0.0Z" />"#,
+        "a &amp; b\nc</property>",
+    ] {
+        assert!(once.contains(part), "missing {part}\n{once}");
+    }
+}

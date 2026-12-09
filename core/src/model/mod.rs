@@ -11,10 +11,12 @@ pub mod eval;
 pub mod keyable;
 pub mod scene;
 pub mod shape;
+pub mod write;
 
 pub use keyable::{Animator, Easing, Keyable, Keyframe};
 pub use scene::*;
 pub use shape::*;
+pub use write::write_project;
 
 use crate::{Document, Element};
 use std::cell::RefCell;
