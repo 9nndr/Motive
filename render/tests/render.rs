@@ -615,6 +615,33 @@ fn text_layers_draw_their_glyphs() {
     }
 }
 
+/// textprogress and textrand return a new `el.text`, and AM lays out that text: "ABCD" cut to its
+/// first half draws as "AB", and "ab c" with every letter randomized to `*` draws as "** *".
+#[test]
+fn text_scripts_replace_the_text() {
+    let Some(assets) = assets() else { return };
+    if !assets.fonts.contains_key("Roboto-400.ttf") {
+        return;
+    }
+    let frame = |content: &str, fx: &str| {
+        let src = format!(
+            r##"<scene width="200" height="60" fps="30" bgcolor="#ff000000">
+              <text id="1" startTime="0" endTime="1000" fillType="color" size="10" font="" wrapWidth="200" align="center">
+                <transform><location value="100.0,30.0,0.0" /></transform>
+                <fillColor value="#ffffffff" />{fx}<content>{content}</content></text></scene>"##
+        );
+        let (scene, unread) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+        assert!(unread.is_empty(), "{unread:?}");
+        let f = Renderer::new().unwrap().render(&scene, &assets, 500).unwrap();
+        assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+        f.rgba
+    };
+    let progress = r#"<effect id="com.alightcreative.effects.textprogress"><property name="end" type="float" value="0.5" /></effect>"#;
+    assert!(frame("ABCD", progress) == frame("AB", ""), "textprogress");
+    let rand = r#"<effect id="com.alightcreative.effects.textrand"><property name="amount" type="float" value="1.0" /><property name="charset" type="int" value="6" /></effect>"#;
+    assert!(frame("ab c", rand) == frame("** *", ""), "textrand");
+}
+
 /// A video fill shows the last frame at or before AM's media time: the scene frame's middle, plus
 /// `inTime`. Needs ffmpeg on PATH to make and decode the clip.
 #[test]

@@ -603,7 +603,8 @@ impl Renderer {
                 // Script-only effects already ran in `prepare`; a drawing's own in `drawing_marks`.
                 let drawn = match layer.e.kind {
                     ElementKind::Drawing(_) => [PROGRESS, TAPER, STROKE_COLOR].contains(&fx.id.as_str()),
-                    ElementKind::Text(_) => [TEXT_SPACING, TEXT_TRANSFORM].contains(&fx.id.as_str()),
+                    ElementKind::Text(_) => [TEXT_SPACING, TEXT_TRANSFORM, PROGRESS].contains(&fx.id.as_str()),
+                    ElementKind::Shape { .. } => fx.id == PROGRESS,
                     _ => false,
                 } || fx.id.starts_with(repeat::REPEAT);
                 if def.scripts.is_empty() && !drawn {
@@ -1108,14 +1109,12 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     // `TextElementTypeImpl` strokes its glyph outlines through `StrokeKt.drawStroke` too.
     let path_stroke = e.stroke.as_ref().filter(|s| s.enabled && (shape || text.is_some()));
     let centered: Vec<_> = e.borders.iter().filter(|b| b.enabled && b.direction == Direction::Centered && shape).collect();
-    if (path_stroke.is_some() || !centered.is_empty()) && e.effects.iter().any(|f| !f.hidden && f.id == "com.alightcreative.effects.drawing.progress") {
-        skip("drawing.progress trim".into());
-    }
     let env = Env::for_element(e, t_ms, at.root_fphs);
     let color = e.fill_color.at(&env);
-    let layout = match text {
-        // AM draws blank text, or text with neither fill nor stroke, as nothing.
-        Some(t) if t.content.trim().is_empty() || (e.fill_type == FillType::None && path_stroke.is_none()) => return Ok(None),
+    // AM draws blank text, or text with neither fill nor stroke, as nothing.
+    let blank = |s: &str| s.trim().is_empty() || (e.fill_type == FillType::None && path_stroke.is_none());
+    let font = match text {
+        Some(t) if blank(&t.content) => return Ok(None),
         Some(t) if t.align == Align::Justify => {
             skip("justified text, which AM's renderer throws on".into());
             return Ok(None);
@@ -1126,17 +1125,22 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
                 skip(format!("font {file} not in the assets' fonts folder"));
                 return Ok(None);
             };
-            // `StyleParams.forElement`: letter spacing in em and the line spacing multiplier.
-            let spacing = |name, default| fx_param(e, assets, &env, TEXT_SPACING, name).map_or(default, |v| v[0]);
-            let size = t.size * 3.0;
-            match text::TextLayout::new(font, &t.content, size, spacing("letterspacing", 0.0), t.wrap_width, spacing("linespacing", 1.0)) {
-                Some(l) => Some(l),
-                None => {
-                    skip(format!("font {file} does not parse"));
-                    return Ok(None);
-                }
-            }
+            Some((t, file, font))
         }
+        None => None,
+    };
+    // `StyleParams.forElement`: letter spacing in em and the line spacing multiplier.
+    let spacing = |name, default| fx_param(e, assets, &env, TEXT_SPACING, name).map_or(default, |v| v[0]);
+    let (letters, lines) = (spacing("letterspacing", 0.0), spacing("linespacing", 1.0));
+    let lay = |content: &str| font.as_ref().and_then(|(t, _, f)| text::TextLayout::new(f, content, t.size * 3.0, letters, t.wrap_width, lines));
+    let mut layout = match &font {
+        Some((t, file, _)) => match lay(&t.content) {
+            Some(l) => Some(l),
+            None => {
+                skip(format!("font {file} does not parse"));
+                return Ok(None);
+            }
+        },
         None => None,
     };
     let image = match e.fill_type {
@@ -1195,16 +1199,17 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         ElementKind::Drawing(_) | ElementKind::Text(_) => Vec::new(),
         _ => unreachable!(),
     };
-    let bounds = match (drawing, &layout) {
+    // `getTextDimensions`: the wrap width by the layout's height, centered.
+    let text_bounds = |l: &text::TextLayout| [-l.width as f32 / 2.0, -l.height as f32 / 2.0, l.width as f32 / 2.0, l.height as f32 / 2.0];
+    let mut bounds = match (drawing, &layout) {
         (Some(strokes), _) => strokes.iter().map(stroke_bounds).fold([0.0; 4], union),
-        // `getTextDimensions`: the wrap width by the layout's height, centered.
-        (_, Some(l)) => [-l.width as f32 / 2.0, -l.height as f32 / 2.0, l.width as f32 / 2.0, l.height as f32 / 2.0],
+        (_, Some(l)) => text_bounds(l),
         _ => bounds(&outlines),
     };
     let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
     let prev_env = Env { time: env.previous_time, ..env };
     let mut prev = e.transform.at(&prev_env);
-    let mut state = ElState { tv: e.transform.at(&env), fill: color, disabled: HashMap::new() };
+    let mut state = ElState { tv: e.transform.at(&env), fill: color, disabled: HashMap::new(), text: content(e) };
     let scripted = has_scripts(e, assets);
     let at_prev = At { ms: t_ms - 100_000 / at.root_fphs.max(1) as i64, ..at };
     if scripted {
@@ -1213,7 +1218,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         // then the scripts of shader effects.
         let fphs = at.fphs;
         let frame = t_ms * fphs as i64 / 100_000;
-        let mut before = ElState { tv: prev, fill: e.fill_color.at(&prev_env), disabled: HashMap::new() };
+        let mut before = ElState { tv: prev, fill: e.fill_color.at(&prev_env), disabled: HashMap::new(), text: content(e) };
         let clock_prev = Clock { time: env.previous_time, prev_time: env.previous_time, frame: frame - 1, fphs };
         assets.run_scripts(e, Group::BeforeRepeat, &clock_prev, &prev, size, &mut before, &mut |_| {});
         // AM views the scripted previous frame through the parent and the camera; without scripts
@@ -1227,6 +1232,18 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         assets.run_scripts(e, Group::ShaderCoop, &now, &prev, size, &mut state, report);
     } else {
         prev = parented(scene, e, prev, assets, at_prev, &mut Vec::new(), &mut |_| {}).unwrap_or(prev);
+    }
+    // Scripts such as textprogress and textrand replace the text; AM lays out what they return.
+    if let Some((t, _, _)) = &font
+        && state.text != t.content
+    {
+        if blank(&state.text) {
+            return Ok(None);
+        }
+        layout = lay(&state.text);
+        if let Some(l) = &layout {
+            bounds = text_bounds(l);
+        }
     }
     // `renderWithRepeat`: after the scripts, the parent and then the camera; a layer not in front of
     // the camera is hidden.
@@ -1264,8 +1281,15 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     // shortcut: decided once from the layer's own scale; AM decides per repeat copy, so a copy
     // scaled past 2 would switch to outlines there.
     let shows = |id: &str| e.effects.iter().any(|f| !f.hidden && f.id == id);
+    // drawing.progress cuts a shape's or text's outline to the part from start to end (in %), when
+    // that is less than all of it.
+    let progress = |env: &Env| {
+        let at = |name, default| fx_param(e, assets, env, PROGRESS, name).map_or(default, |v| v[0]) / 100.0;
+        let (from, to) = (at("start", 0.0), at("end", 100.0));
+        ((from as f64) > 1e-5 || (to as f64) < 0.99999).then_some((from, to))
+    };
     let (outlines, glyphs) = match &layout {
-        Some(l) if tv.scale[0] > 2.0 || tv.scale[1] > 2.0 || path_stroke.is_some() || shows(TEXT_TRANSFORM) || shows(PROGRESS) => {
+        Some(l) if tv.scale[0] > 2.0 || tv.scale[1] > 2.0 || path_stroke.is_some() || shows(TEXT_TRANSFORM) || progress(&env).is_some() => {
             (l.path_outlines(text.expect("a text layer").align), None)
         }
         Some(l) => {
@@ -1277,6 +1301,11 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     };
     // A group or a text bitmap: a texture painted by `tex2d_solid` or `tex2d_grad_*`.
     let textured = group.is_some() || glyphs.is_some();
+    let cut = |o: &[Outline], env: &Env| match progress(env) {
+        Some((from, to)) if shape || (text.is_some() && !textured) => trim(o, from, to),
+        _ => o.to_vec(),
+    };
+    let drawn = cut(&outlines, &env);
     // `texttransform`: the glyph contours in components, each drawn on its own.
     let per_part = match (e.effects.iter().find(|f| !f.hidden && f.id == TEXT_TRANSFORM), &layout, assets.effects.get(TEXT_TRANSFORM)) {
         (Some(_), Some(_), _) if e.fill_type == FillType::Gradient => {
@@ -1285,7 +1314,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         }
         (Some(fx), Some(l), Some(def)) => {
             let component = repeat::Params(effects::param_values(def, &fx.properties, &env)).int("component");
-            Some((fx, def, text::components(outlines.clone(), component, l.space_width())))
+            Some((fx, def, text::components(drawn.clone(), component, l.space_width())))
         }
         _ => None,
     };
@@ -1308,10 +1337,11 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         let at_time;
         let (outlines, bounds) = match copy.time {
             Some(_) if shape => {
-                at_time = shape_outlines(&cenv)?;
-                (&at_time, crate::bounds(&at_time))
+                let full = shape_outlines(&cenv)?;
+                at_time = cut(&full, &cenv);
+                (&at_time, crate::bounds(&full))
             }
-            _ => (&outlines, bounds),
+            _ => (&drawn, bounds),
         };
         let span = [(bounds[2] - bounds[0]).max(f32::EPSILON), (bounds[3] - bounds[1]).max(f32::EPSILON)];
         let a = c.a * o;
@@ -1420,9 +1450,13 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     // with the layer's own opacity even where the fill is not. AM draws it once, for the layer
     // itself, after its repeat copies.
     let mut outline = VertexBuffers::new();
+    let edge = match progress(&env) {
+        Some((from, to)) if !centered.is_empty() => border_trim(&outlines, from, to),
+        _ => outlines.clone(),
+    };
     for b in centered {
         let b = EdgeDecoration { cap: "round".into(), join: "bevel".into(), start: "none".into(), end: "none".into(), ..b.clone() };
-        stroke(&outlines, &tv.matrix(), &b, &env, tv.opacity, &mut outline)?;
+        stroke(&edge, &tv.matrix(), &b, &env, tv.opacity, &mut outline)?;
     }
     if !outline.vertices.is_empty() {
         parts.push(Part { geo: VertexBuffers::new(), stroke: outline, gradient: [0.0; 16] });
@@ -1567,7 +1601,7 @@ fn parented(scene: &Scene, e: &SceneElement, own: TransformValue, assets: &Asset
         report("parenthelper, not done yet".into());
     }
     let env = Env::for_element(p, at.ms, at.fphs);
-    let mut st = ElState { tv: p.transform.at(&env), fill: p.fill_color.at(&env), disabled: HashMap::new() };
+    let mut st = ElState { tv: p.transform.at(&env), fill: p.fill_color.at(&env), disabled: HashMap::new(), text: content(p) };
     if has_scripts(p, assets) {
         let prev = p.transform.at(&Env { time: env.previous_time, ..env });
         let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
@@ -1597,6 +1631,14 @@ fn rot2d(v: [f32; 2], deg: f32) -> [f32; 2] {
     [v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos]
 }
 
+/// What scripts see as `el.text`: a text layer's text, empty for other layers.
+fn content(e: &SceneElement) -> String {
+    match &e.kind {
+        ElementKind::Text(t) => t.content.clone(),
+        _ => String::new(),
+    }
+}
+
 fn has_scripts(e: &SceneElement, assets: &Assets) -> bool {
     e.effects.iter().any(|f| !f.hidden && assets.effects.get(&f.id).is_some_and(|d| !d.scripts.is_empty()))
 }
@@ -1605,7 +1647,7 @@ fn has_scripts(e: &SceneElement, assets: &Assets) -> bool {
 fn depth(scene: &Scene, e: &SceneElement, assets: &Assets, at: At) -> f32 {
     let env = Env::for_element(e, at.ms, at.root_fphs);
     let parent = parented(scene, e, e.transform.at(&env), assets, at, &mut Vec::new(), &mut |_| {});
-    let mut st = ElState { tv: parent.unwrap_or_else(|| e.transform.at(&env)), fill: e.fill_color.at(&env), disabled: HashMap::new() };
+    let mut st = ElState { tv: parent.unwrap_or_else(|| e.transform.at(&env)), fill: e.fill_color.at(&env), disabled: HashMap::new(), text: content(e) };
     if has_scripts(e, assets) {
         // A parented layer is baked to one value, so its previous frame is the same.
         let prev = parent.unwrap_or_else(|| e.transform.at(&Env { time: env.previous_time, ..env }));
@@ -1637,7 +1679,7 @@ fn through_camera(scene: &Scene, assets: &Assets, at: At, tv: TransformValue, re
     let (location, rotation, zoom) = match active {
         Some(c @ SceneElement { kind: ElementKind::Camera(props), .. }) => {
             let env = Env::for_element(c, at.ms, at.root_fphs);
-            let mut st = ElState { tv: c.transform.at(&env), fill: c.fill_color.at(&env), disabled: HashMap::new() };
+            let mut st = ElState { tv: c.transform.at(&env), fill: c.fill_color.at(&env), disabled: HashMap::new(), text: content(c) };
             if has_scripts(c, assets) {
                 let prev = c.transform.at(&Env { time: env.previous_time, ..env });
                 let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
@@ -1826,6 +1868,79 @@ fn below_contour(scene: &Scene, i: usize, assets: &Assets, env: &Env) -> Option<
     Some(line)
 }
 
+/// The outlines' contours flattened finely, each with whether it is closed, as `PathMeasure` walks
+/// them. Contours of no length are left out, as `nextContour` skips them.
+fn contours(outlines: &[Outline]) -> Vec<(Vec<[f32; 2]>, bool)> {
+    use lyon_tessellation::path::PathEvent;
+    use lyon_tessellation::path::iterator::PathIterator;
+    let mut out: Vec<(Vec<[f32; 2]>, bool)> = Vec::new();
+    for ev in scene_path(outlines, &Affine::IDENTITY).iter().flattened(0.01) {
+        match ev {
+            PathEvent::Begin { at } => out.push((vec![at.to_array()], false)),
+            PathEvent::Line { to, .. } => out.last_mut().expect("begin first").0.push(to.to_array()),
+            PathEvent::End { first, close: true, .. } => {
+                let c = out.last_mut().expect("begin first");
+                c.0.push(first.to_array());
+                c.1 = true;
+            }
+            _ => {}
+        }
+    }
+    out.retain(|(line, _)| repeat::path_length(line) > 0.0);
+    out
+}
+
+fn polyline(points: Vec<[f32; 2]>, closed: bool) -> Outline {
+    Outline { knots: points.into_iter().map(|p| shapes::Knot { p, handle_in: None, handle_out: None }).collect(), closed, exclude: false }
+}
+
+/// `X4r.cC`: the part of the outlines from `from` to `to`, as fractions of their length over all
+/// contours in order. A closed contour stays closed only when all of it is kept.
+// shortcut: measures a polyline flattened to 0.01 px; Skia's PathMeasure measures curves more
+// coarsely, which can move the cut by a fraction of a pixel.
+fn trim(outlines: &[Outline], from: f32, to: f32) -> Vec<Outline> {
+    let cs = contours(outlines);
+    let total: f32 = cs.iter().map(|(l, _)| repeat::path_length(l)).sum();
+    let (from, to) = (from * total, to * total);
+    let mut out = Vec::new();
+    let mut start = 0.0;
+    for (line, closed) in cs {
+        let len = repeat::path_length(&line);
+        let end = start + len;
+        if to > from && end >= from && start <= to {
+            let (a, b) = ((from - start).max(0.0), (to - start).min(len));
+            let mut pts = vec![repeat::pos_tan(&line, a).0];
+            let mut walked = 0.0;
+            for w in line.windows(2) {
+                walked += (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+                if walked > a && walked < b {
+                    pts.push(w[1]);
+                }
+            }
+            pts.push(repeat::pos_tan(&line, b).0);
+            out.push(polyline(pts, closed && from <= start && to >= end));
+        }
+        start = end;
+    }
+    out
+}
+
+/// `ShapeElementTypeImpl.renderOutline` under drawing.progress: the first contour only, sampled at
+/// `from` and then every 5 px of length on a 5 px grid while short of `to`. The end itself is not
+/// sampled.
+fn border_trim(outlines: &[Outline], from: f32, to: f32) -> Vec<Outline> {
+    let Some((line, _)) = contours(outlines).into_iter().next() else { return Vec::new() };
+    let len = repeat::path_length(&line);
+    let (from, to) = (from * len, to * len);
+    let mut pts = vec![repeat::pos_tan(&line, from).0];
+    let mut d = from + (5.0 - from % 5.0);
+    while d < to {
+        pts.push(repeat::pos_tan(&line, d).0);
+        d += 5.0;
+    }
+    vec![polyline(pts, false)]
+}
+
 /// The outlines as one path in scene pixels.
 fn scene_path(outlines: &[Outline], m: &Affine) -> Path {
     let mut b = Path::builder();
@@ -1995,4 +2110,28 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, rgba: &[u8
         wgpu::util::TextureDataOrder::LayerMajor,
         rgba,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn points(o: &Outline) -> Vec<[f32; 2]> {
+        o.knots.iter().map(|k| k.p.map(|v| (v * 1000.0).round() / 1000.0)).collect()
+    }
+
+    #[test]
+    fn progress_trims_outlines() {
+        // A 10 px square, 40 px around, starting at its top left corner.
+        let sq = [polyline(vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], true)];
+        let mid = trim(&sq, 0.25, 0.75);
+        assert_eq!(mid.len(), 1);
+        assert!(!mid[0].closed);
+        assert_eq!(points(&mid[0]), [[10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+        let all = trim(&sq, 0.0, 1.0);
+        assert!(all[0].closed);
+        assert!(trim(&sq, 0.6, 0.4).is_empty());
+        // The border samples every 5 px from the start and stops short of the end (20 px).
+        assert_eq!(points(&border_trim(&sq, 0.0, 0.5)[0]), [[0.0, 0.0], [5.0, 0.0], [10.0, 0.0], [10.0, 5.0]]);
+    }
 }

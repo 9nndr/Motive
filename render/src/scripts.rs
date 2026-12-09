@@ -4,7 +4,7 @@
 use crate::effects::{self, EffectDef, ParamKind, UValue};
 use crate::shapes::Assets;
 use am_core::model::eval::{Env, TransformValue, simplex2, simplex3, simplex4};
-use am_core::model::{Color, Effect, ElementKind, SceneElement};
+use am_core::model::{Color, Effect, SceneElement};
 use rquickjs::function::Rest;
 use rquickjs::{Array, Context, Ctx, Function, Object, Value};
 use std::collections::HashMap;
@@ -27,6 +27,8 @@ pub struct ElState {
     pub fill: Color,
     /// Shader groups a script turned off, by index in the element's effect list.
     pub disabled: HashMap<usize, Vec<i32>>,
+    /// A text layer's text, which scripts may replace (empty for other layers).
+    pub text: String,
 }
 
 /// One run's clock. `time` and `prev_time` are element fractions (0 at start, 1 at end).
@@ -117,10 +119,6 @@ impl Assets {
         let p_prev = effects::param_values(def, &fx.properties, &before);
         let all: Vec<i32> = def.groups.keys().copied().collect();
         let enabled: Vec<i32> = all.iter().copied().filter(|g| !st.disabled.get(&idx).is_some_and(|d| d.contains(g))).collect();
-        let text = match &e.kind {
-            ElementKind::Text(t) => t.content.clone(),
-            _ => String::new(),
-        };
         let ctx = self.context(def)?;
         ctx.with(|ctx| -> rquickjs::Result<()> {
             let tv = &st.tv;
@@ -139,7 +137,7 @@ impl Assets {
             el.set("transform", transform)?;
             el.set("alpha", tv.opacity as f64)?;
             el.set("fillColor", vec(&["r", "g", "b", "a"], &[st.fill.r, st.fill.g, st.fill.b, st.fill.a])?)?;
-            el.set("text", text)?;
+            el.set("text", st.text.clone())?;
             let groups = Array::new(ctx.clone())?;
             for (i, g) in enabled.iter().enumerate() {
                 groups.set(i, *g)?;
@@ -211,6 +209,9 @@ fn read_back(o: &Object, all: &[i32], idx: usize, st: &mut ElState) -> rquickjs:
     if let Some(c) = obj(o, "fillColor") {
         let ch = |k| num(&c, k);
         st.fill = Color { r: ch("r").unwrap_or(0.0), g: ch("g").unwrap_or(0.0), b: ch("b").unwrap_or(0.0), a: ch("a").unwrap_or(1.0) };
+    }
+    if let Some(text) = o.get::<_, Value>("text")?.as_string() {
+        st.text = text.to_string()?;
     }
     if let Some(groups) = o.get::<_, Value>("shaderGroups")?.as_array() {
         let on: Vec<i32> = groups.iter::<i32>().collect::<rquickjs::Result<_>>()?;

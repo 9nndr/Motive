@@ -730,6 +730,24 @@ mod tests {
     }
 
     #[test]
+    fn simplex2_matches_am() {
+        // AM's decompiled `SimplexNoiseKt.simplexNoise(x, y)` run on OpenJDK 21.
+        let cases = [
+            ([0.0, 0.0], 0.0),
+            ([0.4, 1.3], -0.27632896912247235),
+            ([7.3921, 1.5], 0.30274370913872073),
+            ([14.7842, 1.5], -0.36642151552056496),
+            ([-3.3, 2.9], -0.23230543508357737),
+            ([73.921, 0.25], 0.6122674135104179),
+            ([2.0, 7.77], -0.5546594520939104),
+        ];
+        for (q, want) in cases {
+            let got = simplex2(q[0], q[1]);
+            assert!((got - want).abs() < 1e-12, "{q:?}: {got}, want {want}");
+        }
+    }
+
+    #[test]
     fn easing_values() {
         let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
         let ease = Easing::CubicBezier { p1: [0.42, 0.0], p2: [0.58, 1.0] };

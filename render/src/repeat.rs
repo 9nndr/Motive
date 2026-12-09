@@ -3,7 +3,7 @@
 
 use crate::effects::{self, UValue};
 use crate::shapes::Assets;
-use am_core::model::eval::{Env, TransformValue, frame_middle_ms, frame_number};
+use am_core::model::eval::{Env, TransformValue, frame_middle_ms, frame_number, simplex3};
 use am_core::model::{Color, Easing, SceneElement};
 
 /// AM takes every effect whose id starts with this as a repeat (`needsSpecialCaseRender`).
@@ -345,7 +345,7 @@ pub(crate) fn with_easing(n: i32, p: &Params, shape: i32, mut each: impl FnMut(i
     }
 }
 
-fn path_length(line: &[[f32; 2]]) -> f32 {
+pub(crate) fn path_length(line: &[[f32; 2]]) -> f32 {
     line.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum()
 }
 
@@ -354,7 +354,7 @@ fn path_length(line: &[[f32; 2]]) -> f32 {
 /// them when it has nothing to measure.
 // shortcut: walks a polyline flattened finely; Skia's measure flattens coarser and evaluates the
 // curve, which can differ by a fraction of a pixel on curves.
-fn pos_tan(line: &[[f32; 2]], distance: f32) -> ([f32; 2], [f32; 2]) {
+pub(crate) fn pos_tan(line: &[[f32; 2]], distance: f32) -> ([f32; 2], [f32; 2]) {
     let mut left = distance.max(0.0);
     let mut last = ([0.0; 2], [0.0; 2]);
     for w in line.windows(2) {
@@ -371,74 +371,6 @@ fn pos_tan(line: &[[f32; 2]], distance: f32) -> ([f32; 2], [f32; 2]) {
         last = (w[1], tan);
     }
     last
-}
-
-/// `SimplexNoiseKt.simplexNoise(x, y, z)`: Gustavson's 3D simplex noise, except that AM repeats
-/// its permutation table every 255 entries instead of 256.
-fn simplex3(x: f64, y: f64, z: f64) -> f64 {
-    const P: [u8; 256] = [
-        151, 160, 137, 91, 90, 15, 131, 13, 201, 95, 96, 53, 194, 233, 7, 225, 140, 36, 103, 30, 69, 142, 8, 99, 37, 240, 21, 10, 23, 190, 6, 148, 247, 120, 234, 75, 0,
-        26, 197, 62, 94, 252, 219, 203, 117, 35, 11, 32, 57, 177, 33, 88, 237, 149, 56, 87, 174, 20, 125, 136, 171, 168, 68, 175, 74, 165, 71, 134, 139, 48, 27, 166,
-        77, 146, 158, 231, 83, 111, 229, 122, 60, 211, 133, 230, 220, 105, 92, 41, 55, 46, 245, 40, 244, 102, 143, 54, 65, 25, 63, 161, 1, 216, 80, 73, 209, 76, 132,
-        187, 208, 89, 18, 169, 200, 196, 135, 130, 116, 188, 159, 86, 164, 100, 109, 198, 173, 186, 3, 64, 52, 217, 226, 250, 124, 123, 5, 202, 38, 147, 118, 126,
-        255, 82, 85, 212, 207, 206, 59, 227, 47, 16, 58, 17, 182, 189, 28, 42, 223, 183, 170, 213, 119, 248, 152, 2, 44, 154, 163, 70, 221, 153, 101, 155, 167, 43,
-        172, 9, 129, 22, 39, 253, 19, 98, 108, 110, 79, 113, 224, 232, 178, 185, 112, 104, 218, 246, 97, 228, 251, 34, 242, 193, 238, 210, 144, 12, 191, 179, 162,
-        241, 81, 51, 145, 235, 249, 14, 239, 107, 49, 192, 214, 31, 181, 199, 106, 157, 184, 84, 204, 176, 115, 121, 50, 45, 127, 4, 150, 254, 138, 236, 205, 93,
-        222, 114, 67, 29, 24, 72, 243, 141, 128, 195, 78, 66, 215, 61, 156, 180,
-    ];
-    const GRAD3: [[f64; 3]; 12] = [
-        [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0], [1.0, -1.0, 0.0], [-1.0, -1.0, 0.0],
-        [1.0, 0.0, 1.0], [-1.0, 0.0, 1.0], [1.0, 0.0, -1.0], [-1.0, 0.0, -1.0],
-        [0.0, 1.0, 1.0], [0.0, -1.0, 1.0], [0.0, 1.0, -1.0], [0.0, -1.0, -1.0],
-    ];
-    let perm = |i: usize| P[i % 255] as usize;
-    let floor = |v: f64| {
-        let i = v as i32;
-        if v < i as f64 { i - 1 } else { i }
-    };
-    const F3: f64 = 1.0 / 3.0;
-    const G3: f64 = 1.0 / 6.0;
-    let s = (x + y + z) * F3;
-    let (i, j, k) = (floor(x + s), floor(y + s), floor(z + s));
-    let t = (i + j + k) as f64 * G3;
-    let (x0, y0, z0) = (x - (i as f64 - t), y - (j as f64 - t), z - (k as f64 - t));
-    // Which simplex: the order of x0, y0 and z0 picks the second and third corners.
-    let (c1, c2) = if x0 >= y0 {
-        if y0 >= z0 {
-            ([1, 0, 0], [1, 1, 0])
-        } else if x0 >= z0 {
-            ([1, 0, 0], [1, 0, 1])
-        } else {
-            ([0, 0, 1], [1, 0, 1])
-        }
-    } else if y0 < z0 {
-        ([0, 0, 1], [0, 1, 1])
-    } else if x0 < z0 {
-        ([0, 1, 0], [0, 1, 1])
-    } else {
-        ([0, 1, 0], [1, 1, 0])
-    };
-    let corners = [
-        ([0, 0, 0], [x0, y0, z0]),
-        (c1, [x0 - c1[0] as f64 + G3, y0 - c1[1] as f64 + G3, z0 - c1[2] as f64 + G3]),
-        (c2, [x0 - c2[0] as f64 + 2.0 * G3, y0 - c2[1] as f64 + 2.0 * G3, z0 - c2[2] as f64 + 2.0 * G3]),
-        ([1, 1, 1], [x0 - 1.0 + 3.0 * G3, y0 - 1.0 + 3.0 * G3, z0 - 1.0 + 3.0 * G3]),
-    ];
-    let (ii, jj, kk) = ((i & 255) as usize, (j & 255) as usize, (k & 255) as usize);
-    let n: f64 = corners
-        .iter()
-        .map(|(c, d)| {
-            let gi = perm(ii + c[0] + perm(jj + c[1] + perm(kk + c[2]))) % 12;
-            let t = 0.6 - d[0] * d[0] - d[1] * d[1] - d[2] * d[2];
-            if t < 0.0 {
-                0.0
-            } else {
-                let g = GRAD3[gi];
-                t * t * t * t * (g[0] * d[0] + g[1] * d[1] + g[2] * d[2])
-            }
-        })
-        .sum();
-    n * 32.0
 }
 
 /// Kotlin `(0 until n).shuffled(java.util.Random(seed))`, which is `Collections.shuffle`.
@@ -487,7 +419,7 @@ mod tests {
 
     #[test]
     fn simplex_noise_matches_am() {
-        // From AM's decompiled `SimplexNoiseKt.simplexNoise(x, y, z)` run on OpenJDK 21, with the
+        // Core's port, against AM's decompiled `SimplexNoiseKt.simplexNoise(x, y, z)` run on OpenJDK 21, with the
         // y > x >= z branch taken from smali: jadx's Java sets its third corner's z to 1 there.
         let cases = [
             ([0.0, 0.0, 0.0], 0.0),

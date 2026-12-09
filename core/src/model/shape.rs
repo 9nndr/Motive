@@ -209,7 +209,9 @@ pub fn svg_path(d: &str) -> std::result::Result<Vec<Contour>, String> {
             "M" | "ZM" => {
                 if let Some(k) = cur.take() {
                     if t == "ZM" || !k.is_empty() {
-                        finish(k, t == "ZM", &mut done);
+                        // AM's parser takes `ZM` as one token and ends the contour open, though its
+                        // own writer puts `ZM` after every closed contour but the last.
+                        finish(k, false, &mut done);
                     }
                 } else if t == "ZM" {
                     return Err("`ZM` without a contour".into());
@@ -438,6 +440,7 @@ mod tests {
         assert_eq!(k.len(), 3);
         assert_eq!(k[0], ([0.0, 0.0], Some([-5.0, 5.0]), Some([10.0, 0.0])));
         assert_eq!(k[1], ([20.0, 20.0], Some([20.0, 10.0]), None));
+        assert!(!c[0].closed);
         assert!(!c[1].closed);
         assert!(svg_path("M 0 0 Q 1 1").is_err());
         assert!(svg_path("L 0 0").is_err());
