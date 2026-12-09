@@ -7,6 +7,7 @@
 use super::eval::Lerp;
 use super::*;
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 /// The animatable layer values an [`Op`] can change.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -149,6 +150,7 @@ fn max_id(scene: &Scene) -> i64 {
 
 trait Floats: Lerp {
     fn from_floats(v: &[f32]) -> Option<Self>;
+    fn to_floats(&self) -> Vec<f32>;
 }
 
 impl Floats for f32 {
@@ -158,17 +160,29 @@ impl Floats for f32 {
             _ => None,
         }
     }
+
+    fn to_floats(&self) -> Vec<f32> {
+        vec![*self]
+    }
 }
 
 impl Floats for Vec2 {
     fn from_floats(v: &[f32]) -> Option<Self> {
         v.try_into().ok()
     }
+
+    fn to_floats(&self) -> Vec<f32> {
+        self.to_vec()
+    }
 }
 
 impl Floats for Vec3 {
     fn from_floats(v: &[f32]) -> Option<Self> {
         v.try_into().ok()
+    }
+
+    fn to_floats(&self) -> Vec<f32> {
+        self.to_vec()
     }
 }
 
@@ -178,6 +192,10 @@ impl Floats for Color {
             [r, g, b, a] if v.iter().all(|c| (0.0..=1.0).contains(c)) => Some(Color { r: *r, g: *g, b: *b, a: *a }),
             _ => None,
         }
+    }
+
+    fn to_floats(&self) -> Vec<f32> {
+        vec![self.r, self.g, self.b, self.a]
     }
 }
 
@@ -334,6 +352,70 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
     Ok(())
 }
 
+/// The layer tree for the app's editor, top layer first in each list, with the editable values
+/// as they are at `t_ms` on the main timeline. Each layer has `path`, `id`, `label`, `kind`,
+/// `hidden`, `start_ms`, `end_ms`, `blending`, `children` (groups only) and `props`: for each
+/// [`Prop`] it has, `value`, `keyed` and `keys` (`t` and `easing` of every keyframe).
+pub fn outline(scene: &Scene, t_ms: f64) -> Value {
+    fn prop<T: Floats>(k: &Keyable<T>, t: f32) -> Value {
+        let keys: Vec<Value> =
+            k.keyframes.iter().map(|f| json!({ "t": f.t, "easing": write::easing(&f.easing) })).collect();
+        json!({ "value": k.value_at(t).to_floats(), "keyed": k.keyed, "keys": if k.keyed { keys } else { Vec::new() } })
+    }
+    fn layers(scene: &Scene, parent: &[i64], t_ms: f64) -> Vec<Value> {
+        scene
+            .elements
+            .iter()
+            .rev()
+            .map(|e| {
+                let path: Vec<i64> = parent.iter().copied().chain([e.id]).collect();
+                let span = (e.end_time - e.start_time).max(1) as f64;
+                let t = ((t_ms - e.start_time as f64) / span) as f32;
+                let (kind, visual) = match &e.kind {
+                    ElementKind::Shape { .. } => ("shape", true),
+                    ElementKind::Drawing(_) => ("drawing", true),
+                    ElementKind::Text(_) => ("text", true),
+                    ElementKind::Nested { .. } => ("group", true),
+                    ElementKind::Audio => ("audio", false),
+                    ElementKind::Camera(_) => ("camera", false),
+                    ElementKind::NullObject => ("null", false),
+                };
+                let mut props = serde_json::Map::new();
+                if kind != "audio" {
+                    let tr = &e.transform;
+                    props.insert("location".into(), prop(&tr.location, t));
+                    props.insert("pivot".into(), prop(&tr.pivot, t));
+                    props.insert("scale".into(), prop(&tr.scale, t));
+                    props.insert("skew".into(), prop(&tr.skew, t));
+                    props.insert("rotation".into(), prop(&tr.rotation, t));
+                    props.insert("opacity".into(), prop(&tr.opacity, t));
+                }
+                if visual {
+                    props.insert("fill_color".into(), prop(&e.fill_color, t));
+                }
+                let mut v = json!({
+                    "path": path,
+                    "id": e.id,
+                    "label": e.label,
+                    "kind": kind,
+                    "hidden": e.hidden,
+                    "start_ms": e.start_time,
+                    "end_ms": e.end_time,
+                    "blending": e.blending,
+                    "props": props,
+                });
+                if let ElementKind::Nested { scene, .. } = &e.kind {
+                    // shortcut: group children are timed as if the group starts its scene at its start
+                    // time; retiming (stretch, loop) is ignored for these displayed values.
+                    v["children"] = layers(scene, &path, t_ms - e.start_time as f64).into();
+                }
+                v
+            })
+            .collect()
+    }
+    json!(layers(scene, &[], t_ms))
+}
+
 /// A layer with AM's defaults for every common part.
 fn new_layer(id: i64, label: &str, end_time: i32) -> SceneElement {
     SceneElement {
@@ -440,6 +522,25 @@ mod tests {
         }
         let k = &p.scene.elements[0].transform.opacity;
         assert_eq!((k.keyed, k.keyframes[0].value), (false, 0.5));
+    }
+
+    #[test]
+    fn outline_lists_layers_top_first_with_values_at_a_time() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"box"}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_keyed","path":[8],"prop":"rotation","keyed":true,"at":0}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_value","path":[8],"prop":"rotation","value":[90],"at":1}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_easing","path":[8],"prop":"rotation","index":1,"easing":"step 1.0 0.0"}"#)).unwrap();
+        let o = outline(&p.scene, 1000.0);
+        assert_eq!(o[0]["label"], "box");
+        assert_eq!(o[0]["props"]["fill_color"]["value"], json!([1.0, 1.0, 1.0, 1.0]));
+        let rot = &o[0]["props"]["rotation"];
+        assert_eq!((rot["keyed"].clone(), rot["keys"][1]["easing"].clone()), (json!(true), json!("step 1.0 0.0")));
+        assert_eq!(o[1]["kind"], "group");
+        assert_eq!(o[1]["children"][0]["path"], json!([7, 3]));
+        assert_eq!(o[1]["props"]["opacity"], json!({ "value": [1.0], "keyed": false, "keys": [] }));
+        let at_end = outline(&p.scene, 2000.0);
+        assert_eq!(at_end[0]["props"]["rotation"]["value"], json!([90.0]));
     }
 
     #[test]

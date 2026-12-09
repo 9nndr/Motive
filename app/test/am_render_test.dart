@@ -32,4 +32,36 @@ void main() {
       throwsA(isA<RenderFailure>()),
     );
   }, skip: skip);
+
+  test('edits, undoes and saves through FFI', () async {
+    final xml = Uint8List.fromList(
+      '<scene width="4" height="2" fps="30"><shape id="1" startTime="0" endTime="500" s=".rect" /></scene>'
+          .codeUnits,
+    );
+    final v = await Viewer.open(xml, assets);
+    final s = await v.apply({
+      'op': 'set_timing',
+      'path': [1],
+      'start_ms': 0,
+      'end_ms': 900,
+    });
+    expect([s.canUndo, s.canRedo, v.durationMs], [true, false, 900]);
+    await expectLater(
+      v.apply({
+        'op': 'remove',
+        'path': [9],
+      }),
+      throwsA(isA<RenderFailure>()),
+    );
+    final layers = await v.layers(0);
+    expect([layers.single.kind, layers.single.endMs], ['shape', 900]);
+    expect(layers.single.props['opacity']!.value, [1.0]);
+    expect(await v.save(), contains('endTime="900"'));
+    final u = await v.undo();
+    expect(
+      [u.changed, u.canUndo, u.canRedo, v.durationMs],
+      [true, false, true, 500],
+    );
+    v.close();
+  }, skip: skip);
 }

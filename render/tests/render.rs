@@ -313,6 +313,9 @@ fn viewer_c_abi_opens_renders_and_edits() {
     assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
     assert_eq!(json(unsafe { am_viewer_undo(viewer, false) })["changed"], false);
     assert_eq!(json(unsafe { am_viewer_undo(viewer, true) })["changed"], true);
+    let l = json(unsafe { am_viewer_layers(viewer, 100) });
+    assert_eq!((l["layers"][0]["kind"].as_str(), l["layers"][1]["id"].as_i64()), (Some("text"), Some(1)));
+    assert_eq!(l["layers"][1]["props"]["fill_color"]["value"], serde_json::json!([0.0, 1.0, 0.0, 1.0]));
     unsafe { am_viewer_close(viewer) };
     let bad = json(unsafe { am_viewer_open(b"<a>".as_ptr(), 3, assets.as_ptr(), std::ptr::null(), &mut viewer) });
     assert!(bad["ok"] == false && viewer.is_null(), "{bad}");

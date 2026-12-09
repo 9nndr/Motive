@@ -40,3 +40,13 @@ class FilePickerSource implements ProjectSource {
     return PickedProject(file.name, await file.readAsBytes());
   }
 }
+
+/// Asks where to store [bytes] with the system save dialog; false if the user cancels.
+/// A new file is always created, so the opened project is never overwritten.
+Future<bool> saveProject(String name, Uint8List bytes) async =>
+    await FilePicker.saveFile(
+      fileName: name,
+      bytes: bytes,
+      mimeType: 'text/xml',
+    ) !=
+    null;

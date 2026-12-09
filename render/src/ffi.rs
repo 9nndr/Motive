@@ -2,23 +2,34 @@
 //!
 //! Results cross as NUL-terminated UTF-8 JSON strings owned by Rust; release each one with
 //! `am_render_string_free`. Every result has `"ok": true|false`, and failures carry `"error"`.
-//! A viewer is used by one caller at a time; the app may call it from different threads in turn.
+//! A viewer may be called from any thread; calls on one viewer run one at a time.
 
 use crate::Renderer;
 use crate::shapes::Assets;
 use am_core::Document;
-use am_core::model::ops::{Op, Project};
+use am_core::model::ops::{Op, Project, outline};
 use am_core::model::{Scene, read_project, write_project};
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 
 /// An opened project, ready to render frames and take edits.
-pub struct Viewer {
+pub struct Viewer(Mutex<Inner>);
+
+struct Inner {
     project: Project,
     assets: Assets,
     renderer: Renderer,
+}
+
+/// # Safety
+/// `viewer` comes from `am_viewer_open`, is not closed and is not null.
+unsafe fn lock<'a>(viewer: *mut Viewer) -> MutexGuard<'a, Inner> {
+    // A panic inside a call is caught and leaves the project as it was, so a poisoned lock is safe to reuse.
+    // SAFETY: guaranteed by the caller.
+    unsafe { &*viewer }.0.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn open(bytes: &[u8], assets: PathBuf, media: Option<PathBuf>) -> Result<(Viewer, Value), String> {
@@ -35,7 +46,7 @@ fn open(bytes: &[u8], assets: PathBuf, media: Option<PathBuf>) -> Result<(Viewer
         "fphs": scene.fphs,
         "unread": unread,
     });
-    Ok((Viewer { project: Project::new(scene), assets, renderer }, info))
+    Ok((Viewer(Mutex::new(Inner { project: Project::new(scene), assets, renderer })), info))
 }
 
 fn duration_ms(scene: &Scene) -> i32 {
@@ -113,7 +124,7 @@ pub unsafe extern "C" fn am_viewer_render(viewer: *mut Viewer, t_ms: i64, rgba: 
         return to_c(error("null argument"));
     }
     // SAFETY: guaranteed by the caller.
-    let v = unsafe { &*viewer };
+    let v = unsafe { lock(viewer) };
     let value = match catch_unwind(AssertUnwindSafe(|| v.renderer.render(&v.project.scene, &v.assets, t_ms))) {
         Ok(Ok(frame)) if frame.rgba.len() == len => {
             // SAFETY: `rgba` has `len` writable bytes, and `len` is the frame's size.
@@ -138,7 +149,7 @@ pub unsafe extern "C" fn am_viewer_apply(viewer: *mut Viewer, op: *const c_char)
         return to_c(error("null argument"));
     }
     // SAFETY: guaranteed by the caller.
-    let (v, op) = (unsafe { &mut *viewer }, unsafe { CStr::from_ptr(op) }.to_string_lossy());
+    let (mut v, op) = (unsafe { lock(viewer) }, unsafe { CStr::from_ptr(op) }.to_string_lossy());
     let value = catch_unwind(AssertUnwindSafe(|| {
         let op: Op = serde_json::from_str(&op).map_err(|e| e.to_string())?;
         v.project.apply(&op)?;
@@ -162,7 +173,8 @@ pub unsafe extern "C" fn am_viewer_undo(viewer: *mut Viewer, redo: bool) -> *mut
         return to_c(error("null argument"));
     }
     // SAFETY: guaranteed by the caller.
-    let p = &mut unsafe { &mut *viewer }.project;
+    let mut v = unsafe { lock(viewer) };
+    let p = &mut v.project;
     let changed = if redo { p.redo() } else { p.undo() };
     let mut value = state(p);
     value["changed"] = changed.into();
@@ -179,9 +191,27 @@ pub unsafe extern "C" fn am_viewer_save(viewer: *mut Viewer) -> *mut c_char {
         return to_c(error("null argument"));
     }
     // SAFETY: guaranteed by the caller.
-    let v = unsafe { &*viewer };
+    let v = unsafe { lock(viewer) };
     to_c(match catch_unwind(AssertUnwindSafe(|| write_project(&v.project.scene))) {
         Ok(xml) => json!({ "ok": true, "xml": xml }),
+        Err(_) => error("internal error"),
+    })
+}
+
+/// The layer tree with the editable values at `t_ms`, in `layers`; see
+/// `am_core::model::ops::outline` for the fields.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_layers(viewer: *mut Viewer, t_ms: i64) -> *mut c_char {
+    if viewer.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let v = unsafe { lock(viewer) };
+    to_c(match catch_unwind(AssertUnwindSafe(|| outline(&v.project.scene, t_ms as f64))) {
+        Ok(layers) => json!({ "ok": true, "layers": layers }),
         Err(_) => error("internal error"),
     })
 }

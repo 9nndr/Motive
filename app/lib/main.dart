@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'core/am_core.dart';
 import 'core/project_source.dart';
-import 'preview_page.dart';
+import 'editor_page.dart';
 
 void main() {
   runApp(MotiveApp(source: FilePickerSource(), inspector: inspectInBackground));
@@ -17,12 +17,12 @@ class MotiveApp extends StatelessWidget {
     super.key,
     required this.source,
     required this.inspector,
-    this.opener = openPreview,
+    this.opener = openEditor,
   });
 
   final ProjectSource source;
   final Inspector inspector;
-  final PreviewOpener opener;
+  final EditorOpener opener;
 
   @override
   Widget build(BuildContext context) {
@@ -63,12 +63,12 @@ class InspectorPage extends StatefulWidget {
     super.key,
     required this.source,
     required this.inspector,
-    this.opener = openPreview,
+    this.opener = openEditor,
   });
 
   final ProjectSource source;
   final Inspector inspector;
-  final PreviewOpener opener;
+  final EditorOpener opener;
 
   @override
   State<InspectorPage> createState() => _InspectorPageState();
@@ -143,9 +143,9 @@ class _InspectorPageState extends State<InspectorPage> {
             _InspectionView(
               name,
               inspection,
-              onPreview: () => Navigator.of(context).push(
+              onEdit: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
-                  builder: (_) => PreviewPage(
+                  builder: (_) => EditorPage(
                     name: name,
                     bytes: bytes,
                     opener: widget.opener,
@@ -191,11 +191,11 @@ class _Message extends StatelessWidget {
 }
 
 class _InspectionView extends StatelessWidget {
-  const _InspectionView(this.name, this.inspection, {required this.onPreview});
+  const _InspectionView(this.name, this.inspection, {required this.onEdit});
 
   final String name;
   final Inspection inspection;
-  final VoidCallback onPreview;
+  final VoidCallback onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -211,9 +211,9 @@ class _InspectionView extends StatelessWidget {
         Align(
           alignment: Alignment.centerLeft,
           child: FilledButton.icon(
-            onPressed: onPreview,
-            icon: const Icon(Icons.play_arrow),
-            label: const Text('Preview'),
+            onPressed: onEdit,
+            icon: const Icon(Icons.edit),
+            label: const Text('Edit'),
           ),
         ),
         const SizedBox(height: 8),

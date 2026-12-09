@@ -110,7 +110,7 @@ void main() {
     expect(find.text('demo'), findsOneWidget);
   });
 
-  testWidgets('preview shows loading, then the failure', (t) async {
+  testWidgets('editor shows loading, then the failure', (t) async {
     final opened = Completer<Viewer>();
     await t.pumpWidget(
       MotiveApp(
@@ -121,10 +121,10 @@ void main() {
     );
     await t.tap(find.text('Open project XML'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Preview'));
+    await t.tap(find.text('Edit'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.text('Preview · a.xml'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'a.xml'), findsOneWidget);
     expect(find.text('Preparing the renderer…'), findsOneWidget);
     opened.completeError(RenderFailure('no GPU adapter'));
     await t.pump();

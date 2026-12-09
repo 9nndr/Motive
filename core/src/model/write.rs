@@ -192,7 +192,7 @@ impl Fmt for Color {
     }
 }
 
-fn easing(e: &Easing) -> String {
+pub(crate) fn easing(e: &Easing) -> String {
     let j = |vs: &[f32]| vs.iter().map(|v| jfloat(*v)).collect::<Vec<_>>().join(" ");
     match e {
         Easing::Linear => "linear".into(),

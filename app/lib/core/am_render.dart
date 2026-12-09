@@ -45,6 +45,26 @@ final _render = _lib
       Pointer<Utf8> Function(Pointer<Void>, Int64, Pointer<Uint8>, Size),
       Pointer<Utf8> Function(Pointer<Void>, int, Pointer<Uint8>, int)
     >('am_viewer_render');
+final _apply = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>)
+    >('am_viewer_apply');
+final _undo = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Bool),
+      Pointer<Utf8> Function(Pointer<Void>, bool)
+    >('am_viewer_undo');
+final _save = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>),
+      Pointer<Utf8> Function(Pointer<Void>)
+    >('am_viewer_save');
+final _layers = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Int64),
+      Pointer<Utf8> Function(Pointer<Void>, int)
+    >('am_viewer_layers');
 final _close = _lib
     .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
       'am_viewer_close',
@@ -85,13 +105,79 @@ class Frame {
   final List<String> skipped;
 }
 
-/// An opened project. Calls must not overlap: wait for each [render] before the next call.
+/// Undo state after an edit.
+class EditState {
+  EditState(Map<String, dynamic> j)
+    : durationMs = j['duration_ms'] as int,
+      canUndo = j['can_undo'] as bool,
+      canRedo = j['can_redo'] as bool,
+      changed = j['changed'] as bool? ?? true;
+  final int durationMs;
+  final bool canUndo, canRedo;
+
+  /// False when undo or redo had nothing to do.
+  final bool changed;
+}
+
+/// One keyframe: [t] is a fraction of the layer's duration; [easing] is AM's text form.
+class Key {
+  Key(this.t, this.easing);
+  final double t;
+  final String easing;
+}
+
+/// An animatable value as it is at the asked time.
+class PropState {
+  PropState(Map<String, dynamic> j)
+    : value = [for (final v in j['value'] as List) (v as num).toDouble()],
+      keyed = j['keyed'] as bool,
+      keys = [
+        for (final k in j['keys'] as List)
+          Key((k['t'] as num).toDouble(), k['easing'] as String),
+      ];
+  final List<double> value;
+  final bool keyed;
+  final List<Key> keys;
+}
+
+/// A layer as `am_viewer_layers` describes it; [children] is set for groups.
+class Layer {
+  Layer(Map<String, dynamic> j)
+    : path = List<int>.from(j['path'] as List),
+      label = j['label'] as String,
+      kind = j['kind'] as String,
+      hidden = j['hidden'] as bool,
+      startMs = j['start_ms'] as int,
+      endMs = j['end_ms'] as int,
+      blending = j['blending'] as String,
+      props = {
+        for (final e in (j['props'] as Map<String, dynamic>).entries)
+          e.key: PropState(e.value as Map<String, dynamic>),
+      },
+      children = [
+        for (final c in j['children'] as List? ?? const [])
+          Layer(c as Map<String, dynamic>),
+      ];
+  final List<int> path;
+  final String label, kind, blending;
+  final bool hidden;
+  final int startMs, endMs;
+  final Map<String, PropState> props;
+  final List<Layer> children;
+
+  int get id => path.last;
+}
+
+/// An opened project. Calls may overlap; the native side runs them one at a time.
 class Viewer {
   Viewer._(this._address, this.width, this.height, this.durationMs, this.fphs);
 
   // The native pointer as an int, so it can cross into background isolates.
   final int _address;
-  final int width, height, durationMs, fphs;
+  final int width, height, fphs;
+
+  /// Updated by the edit calls.
+  int durationMs;
 
   /// Opens an XML export on a background isolate. [assetsDir] holds AM's `effects/` and `shapes/`.
   static Future<Viewer> open(Uint8List bytes, String assetsDir) =>
@@ -134,6 +220,52 @@ class Viewer {
         malloc.free(buf);
       }
     });
+  }
+
+  /// Applies one edit (the JSON form of `am_core::model::ops::Op`) as one undo step.
+  Future<EditState> apply(Map<String, Object?> op) async {
+    final address = _address, text = jsonEncode(op);
+    final s = await Isolate.run(() {
+      final p = text.toNativeUtf8();
+      try {
+        return EditState(_take(_apply(Pointer.fromAddress(address), p)));
+      } finally {
+        malloc.free(p);
+      }
+    });
+    durationMs = s.durationMs;
+    return s;
+  }
+
+  /// Undoes one edit, or redoes one with [redo].
+  Future<EditState> undo({bool redo = false}) async {
+    final address = _address;
+    final s = await Isolate.run(
+      () => EditState(_take(_undo(Pointer.fromAddress(address), redo))),
+    );
+    durationMs = s.durationMs;
+    return s;
+  }
+
+  /// The project as AM XML.
+  Future<String> save() {
+    final address = _address;
+    return Isolate.run(
+      () => _take(_save(Pointer.fromAddress(address)))['xml'] as String,
+    );
+  }
+
+  /// The layer tree, top layer first, with values at [ms].
+  Future<List<Layer>> layers(int ms) {
+    final address = _address;
+    return Isolate.run(
+      () => [
+        for (final l
+            in _take(_layers(Pointer.fromAddress(address), ms))['layers']
+                as List)
+          Layer(l as Map<String, dynamic>),
+      ],
+    );
   }
 
   void close() => _close(Pointer.fromAddress(_address));
