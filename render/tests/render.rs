@@ -681,3 +681,33 @@ fn line_repeat_draws_its_copies() {
     }
     assert_eq!(f.pixel(30, 10), [0, 0, 0, 255], "between copies");
 }
+
+/// `echokf` and `repeat` with a time offset draw the layer where it was earlier. At 600 ms a rect
+/// moving from x 10 to 110 over 1 s is at 70. The echo 0.2 s back is at 50 with half opacity and
+/// the one 0.4 s back fades out; the repeat copy 6 frames back is at frame 12's middle, 416 ms.
+#[test]
+fn time_repeats_draw_the_layer_earlier() {
+    let Some(assets) = assets() else { return };
+    let layer = |id, y, fx: &str| {
+        format!(
+            r##"<shape id="{id}" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location><kf t="0" v="10.0,{y}.0,0.0" /><kf t="1" v="110.0,{y}.0,0.0" /></location></transform>
+        <fillColor value="#ffff0000" />
+        <property name="size" type="vec2" value="4.0,4.0" />{fx}</shape>"##
+        )
+    };
+    let echo = r#"<effect id="com.alightcreative.effects.repeat.echokf"><property name="count" type="float" value="2.0" />
+        <property name="seconds" type="float" value="0.4" /><property name="alpha" type="float" value="0.0" /></effect>"#;
+    let repeat = r#"<effect id="com.alightcreative.effects.repeat"><property name="count" type="float" value="2.0" />
+        <property name="time" type="float" value="6.0" /></effect>"#;
+    let src = format!(r##"<scene width="120" height="40" fps="30" bgcolor="#ff000000">{}{}</scene>"##, layer(1, 10, echo), layer(2, 30, repeat));
+    let (scene, unread) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let f = Renderer::new().unwrap().render(&scene, &assets, 600).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    let near = |got: [u8; 4], want: [u8; 4]| got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1);
+    for (x, y, want) in [(70, 10, [255, 0, 0, 255]), (50, 10, [128, 0, 0, 255]), (30, 10, [0, 0, 0, 255]), (70, 30, [255, 0, 0, 255]), (52, 30, [255, 0, 0, 255]), (40, 30, [0, 0, 0, 255])] {
+        let got = f.pixel(x, y);
+        assert!(near(got, want), "({x}, {y}): {got:?}, want {want:?}");
+    }
+}

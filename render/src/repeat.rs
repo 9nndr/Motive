@@ -3,44 +3,87 @@
 
 use crate::effects::{self, UValue};
 use crate::shapes::Assets;
-use am_core::model::eval::{Env, TransformValue};
+use am_core::model::eval::{Env, TransformValue, frame_middle_ms, frame_number};
 use am_core::model::{Color, Easing, SceneElement};
 
 /// AM takes every effect whose id starts with this as a repeat (`needsSpecialCaseRender`).
 pub const REPEAT: &str = "com.alightcreative.effects.repeat";
 
-/// One copy: its transform before parenting, its fill color, and the factor the repeat effects
-/// multiplied its opacity by.
+/// When a copy is drawn, as `RenderEnvironmentAdj` gives it: the layer's normalized time and
+/// previous frame time, the scene time in ms and the frame number.
 #[derive(Debug, Clone, Copy)]
-pub struct Copy {
-    pub tv: TransformValue,
-    pub fill: Color,
-    pub alpha: f32,
+pub struct Time {
+    pub env: Env,
+    pub ms: i64,
+    pub frame: i32,
 }
 
-/// The copies of `e` in drawing order. Each repeat effect, in order, replaces every copy so far by
-/// its own copies of it. An effect Motive cannot repeat yet is reported and left out. `below`
-/// gives the first contour of the layer under `e` in scene pixels, for `repeat.path`: `None` when
-/// `e` is the bottom layer, empty when that layer has no outline.
-pub fn copies(
-    e: &SceneElement,
-    assets: &Assets,
-    env: &Env,
-    tv: TransformValue,
-    fill: Color,
-    below: &mut dyn FnMut() -> Option<Vec<[f32; 2]>>,
-    report: &mut dyn FnMut(String),
-) -> Vec<Copy> {
-    let mut out = vec![Copy { tv, fill, alpha: 1.0 }];
-    for fx in e.effects.iter().filter(|f| f.id.starts_with(REPEAT) && !f.hidden) {
-        let Some(def) = assets.effects.get(&fx.id) else {
+/// What the repeat effects changed on a copy, as `translatedBy`, `scaledBy`, `rotatedBy`,
+/// `multOpacityBy` and the radial repeat's pivot, orientation and size change every keyframe. So a
+/// copy drawn at another time takes the layer's values there, changed the same way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mods {
+    pub moved: [f32; 2],
+    pub scale: f32,
+    pub turn: f32,
+    pub opacity: f32,
+    pub pivot_dy: f32,
+    pub orientation: f32,
+    pub size: f32,
+}
+
+impl Mods {
+    const NONE: Mods = Mods { moved: [0.0; 2], scale: 1.0, turn: 0.0, opacity: 1.0, pivot_dy: 0.0, orientation: 0.0, size: 1.0 };
+
+    pub fn apply(&self, mut tv: TransformValue) -> TransformValue {
+        tv.location[0] += self.moved[0];
+        tv.location[1] += self.moved[1];
+        tv.scale = [tv.scale[0] * self.scale, tv.scale[1] * self.scale];
+        tv.rotation += self.turn;
+        tv.opacity *= self.opacity;
+        tv.pivot[1] += self.pivot_dy;
+        tv.orientation += self.orientation;
+        tv.size *= self.size;
+        tv
+    }
+}
+
+/// One copy: what the repeats changed, the fill color they gave it (`None`: the layer's own), and
+/// when it is drawn (`None`: now).
+#[derive(Debug, Clone, Copy)]
+pub struct Copy {
+    pub mods: Mods,
+    pub fill: Option<Color>,
+    pub time: Option<Time>,
+}
+
+/// What the repeats need around the layer: the layer, its scene's frame rate, now, the layer's
+/// transform and fill at a time (`None`: now, after its scripts), and for `repeat.path` the first
+/// contour of the layer under it at a time, in scene pixels (`None` for the bottom layer, empty
+/// when that layer has no outline).
+pub struct Ctx<'a> {
+    pub e: &'a SceneElement,
+    pub assets: &'a Assets,
+    pub fphs: i32,
+    pub now: Time,
+    pub base: &'a dyn Fn(Option<&Time>) -> (TransformValue, Color),
+    pub below: &'a mut dyn FnMut(&Env) -> Option<Vec<[f32; 2]>>,
+}
+
+/// The copies of the layer in drawing order. Each repeat effect, in order, replaces every copy so
+/// far by its own copies of it, with its parameters taken at that copy's time. An effect Motive
+/// cannot repeat yet is reported and left out.
+pub fn copies(cx: &mut Ctx, report: &mut dyn FnMut(String)) -> Vec<Copy> {
+    let mut out = vec![Copy { mods: Mods::NONE, fill: None, time: None }];
+    for fx in cx.e.effects.iter().filter(|f| f.id.starts_with(REPEAT) && !f.hidden) {
+        let Some(def) = cx.assets.effects.get(&fx.id) else {
             report(format!("effect {} not in assets", fx.id));
             continue;
         };
-        let p = Params(effects::param_values(def, &fx.properties, env));
         let mut next = Vec::new();
         for c in &out {
-            match expand(&fx.id, &p, c, below) {
+            let p = Params(effects::param_values(def, &fx.properties, &c.time.unwrap_or(cx.now).env));
+            match expand(&fx.id, &p, c, cx) {
                 Ok(cs) => next.extend(cs),
                 Err(why) => {
                     report(why);
@@ -114,43 +157,81 @@ fn blend(amount: f32, base: Color, with: Color) -> (Color, Color) {
     }
 }
 
-/// `c` moved by `d`, scaled by `s` about its origin, turned by `deg` and faded by `a`, as
-/// `translatedBy`, `scaledBy`, `rotatedBy` and `multOpacityBy` change every keyframe.
-fn moved(c: &Copy, d: [f32; 2], s: f32, deg: f32, a: f32, fill: Color) -> Copy {
-    let mut tv = c.tv;
-    tv.location[0] += d[0];
-    tv.location[1] += d[1];
-    tv.scale = [tv.scale[0] * s, tv.scale[1] * s];
-    tv.rotation += deg;
-    tv.opacity *= a;
-    Copy { tv, fill, alpha: c.alpha * a }
+/// `c` moved by `d`, scaled by `s` about its origin, turned by `deg` and faded by `a`.
+fn moved(c: &Copy, d: [f32; 2], s: f32, deg: f32, a: f32, fill: Option<Color>) -> Copy {
+    let m = c.mods;
+    let mods = Mods { moved: [m.moved[0] + d[0], m.moved[1] + d[1]], scale: m.scale * s, turn: m.turn + deg, opacity: m.opacity * a, ..m };
+    Copy { mods, fill, ..*c }
 }
 
-fn expand(id: &str, p: &Params, c: &Copy, below: &mut dyn FnMut() -> Option<Vec<[f32; 2]>>) -> Result<Vec<Copy>, String> {
+/// The normalized time of scene time `ms` on `e`, as `SceneElementKt.fractionalTime`.
+fn fractional(e: &SceneElement, ms: i64) -> f32 {
+    (ms - e.start_time as i64) as f32 / (e.end_time - e.start_time) as f32
+}
+
+fn expand(id: &str, p: &Params, c: &Copy, cx: &mut Ctx) -> Result<Vec<Copy>, String> {
     let count = round(p.f("count", 1.0));
+    let e = cx.e;
+    let when = c.time.unwrap_or(cx.now);
     let mut out = Vec::new();
     if id == REPEAT {
-        if p.f("time", 0.0) != 0.0 {
-            return Err("repeat with a time offset".into());
-        }
-        let (step, angle, scale, alpha) = (p.v2("offset"), p.f("angle", 0.0), p.f("scale", 1.0), p.f("alpha", 1.0));
-        let (mut at, mut s, mut rot, mut a) = ([0.0f32; 2], 1.0, 0.0, 1.0);
+        let (step, angle, scale, alpha, delay) = (p.v2("offset"), p.f("angle", 0.0), p.f("scale", 1.0), p.f("alpha", 1.0), p.f("time", 0.0));
+        let (mut at, mut s, mut rot, mut a, mut late) = ([0.0f32; 2], 1.0, 0.0, 1.0, 0.0f32);
         for _ in 0..count {
+            // `time` steps back whole frames, and its fraction of a frame times fps more ms.
+            let time = if (late as f64) < 1.0e-5 {
+                c.time
+            } else {
+                let frame = when.frame - round(late);
+                let extra = round((late - late.trunc()) * cx.fphs as f32 / 100.0) as i64;
+                let ms = frame_middle_ms(frame, cx.fphs) as i64 - extra;
+                let prev = frame_middle_ms(frame - 1, cx.fphs) as i64 - extra;
+                let env = Env { time: fractional(e, ms), previous_time: fractional(e, prev), ..when.env };
+                Some(Time { env, ms, frame })
+            };
             if a > 0.0 {
-                out.push(moved(c, at, s, rot, a, c.fill));
+                out.push(Copy { time, ..moved(c, at, s, rot, a, c.fill) });
             }
             at = [at[0] + step[0], at[1] + step[1]];
             s *= scale;
             rot += angle;
             a -= 1.0 - alpha;
+            late += delay;
         }
         return Ok(out);
     }
-    let (start, end) = blend(p.f("blend", 0.0), c.fill, p.color("fillColor"));
+    if id == "com.alightcreative.effects.repeat.echokf" {
+        let (seconds, alpha, mode) = (p.f("seconds", 0.5), p.f("alpha", 1.0), p.int("mode"));
+        let len = e.end_time - e.start_time;
+        let one_frame = 1.0 / ((len as f32 / 1000.0) * cx.fphs as f32 / 100.0);
+        let now_s = (len as f32 * when.env.time + e.start_time as f32) as f64 / 1000.0;
+        if mode == 0 {
+            out.push(*c);
+        }
+        for k in 0..count {
+            let f = (if mode == 0 { count - 1 - k } else { k }) as f32 / count as f32;
+            let fade = mix(alpha, 1.0, f);
+            let ms = ((now_s - ((1.0 - f) * seconds) as f64) * 1000.0) as i32 as i64;
+            let t = fractional(e, ms);
+            let time = Some(Time { env: Env { time: t, previous_time: t - one_frame, ..when.env }, ms, frame: frame_number(ms as i32, cx.fphs) });
+            if fade <= 0.0 {
+                continue;
+            }
+            let faded = if fade < 1.0 { moved(c, [0.0; 2], 1.0, 0.0, fade, c.fill) } else { *c };
+            out.push(Copy { time, ..faded });
+        }
+        if mode == 1 {
+            out.push(*c);
+        }
+        return Ok(out);
+    }
+    let (tv, own) = (cx.base)(c.time.as_ref());
+    let (tv, color) = (c.mods.apply(tv), c.fill.unwrap_or(own));
+    let (start, end) = blend(p.f("blend", 0.0), color, p.color("fillColor"));
     let alt = p.on("colorAltCopies");
     let offset = p.v2("offset");
     let (angle, scale, alpha) = (p.f("angle", 0.0), p.f("scale", 1.0), p.f("alpha", 1.0));
-    let fill = |i: i32, v: f32| if alt && i % 2 == 1 { c.fill } else { mix_color(start, end, v) };
+    let fill = |i: i32, v: f32| if alt && i % 2 == 1 { c.fill } else { Some(mix_color(start, end, v)) };
     match id {
         "com.alightcreative.effects.repeat.line" => {
             let pos = p.v2("position");
@@ -176,9 +257,9 @@ fn expand(id: &str, p: &Params, c: &Copy, below: &mut dyn FnMut() -> Option<Vec<
                 // The pivot moves up by the radius and the layer down by it, so rotating turns the
                 // copy around a circle about the layer's place.
                 let mut around = *c;
-                around.tv.pivot[1] -= radius;
-                around.tv.orientation += orientation + angle * v;
-                around.tv.size *= base_scale;
+                around.mods.pivot_dy -= radius;
+                around.mods.orientation += orientation + angle * v;
+                around.mods.size *= base_scale;
                 let d = [offset[0] * v, offset[1] * v + radius];
                 let turn = (start_angle - sweep / 2.0) + (sweep - sweep / count as f32) * frac;
                 out.push(moved(&around, d, mix(1.0, scale, v), turn, mix(1.0, alpha, v), fill(i, v)));
@@ -196,13 +277,13 @@ fn expand(id: &str, p: &Params, c: &Copy, below: &mut dyn FnMut() -> Option<Vec<
         }
         "com.alightcreative.effects.repeat.path" => {
             // AM repeats along the layer right below; the bottom layer is drawn once.
-            let Some(line) = below() else { return Ok(vec![*c]) };
+            let Some(line) = (cx.below)(&when.env) else { return Ok(vec![*c]) };
             let length = path_length(&line);
             let (from, to, phase) = (p.f("startPos", 0.0) * length, p.f("endPos", 1.0) * length, p.f("pathPhase", 0.0));
             let tangent = p.on("tangent");
             with_easing(count, p, |i, frac, v| {
                 let (at, tan) = pos_tan(&line, (from + (to - from) * frac + (phase + 1000.0) * length) % length);
-                let d = [at[0] - c.tv.location[0] + offset[0] * v, at[1] - c.tv.location[1] + offset[1] * v];
+                let d = [at[0] - tv.location[0] + offset[0] * v, at[1] - tv.location[1] + offset[1] * v];
                 let turn = if tangent { -tan[0].atan2(tan[1]) * 57.2958 } else { 0.0 };
                 out.push(moved(c, d, mix(1.0, scale, v), turn + angle * v, mix(1.0, alpha, v), fill(i, v)));
             });

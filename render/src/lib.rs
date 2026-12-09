@@ -1173,6 +1173,13 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     };
     // shortcut: AM takes a path shape's bounds at time 0; here they are taken at `t_ms`. Only
     // differs for animated path knots.
+    let shape_outlines = |env: &Env| -> Result<Vec<Outline>, String> {
+        match &e.kind {
+            ElementKind::Shape { live: Some(id), properties, .. } => Ok(vec![assets.live_outline(id, properties, env)?]),
+            ElementKind::Shape { path, .. } => Ok(shapes::path_outline(path, env)),
+            _ => Ok(Vec::new()),
+        }
+    };
     let outlines = match &e.kind {
         // The group's quad: its scene's size, centered on the layer origin.
         ElementKind::Nested { scene: inner, .. } => {
@@ -1180,12 +1187,11 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
             let k = |x, y| shapes::Knot { p: [x, y], handle_in: None, handle_out: None };
             vec![Outline { knots: vec![k(-w, -h), k(w, -h), k(w, h), k(-w, h)], closed: true, exclude: false }]
         }
-        ElementKind::Shape { live: Some(id), properties, .. } if assets.has_shape(id) => vec![assets.live_outline(id, properties, &env)?],
-        ElementKind::Shape { live: Some(id), .. } => {
+        ElementKind::Shape { live: Some(id), .. } if !assets.has_shape(id) => {
             skip(format!("unknown live shape {id}"));
             return Ok(None);
         }
-        ElementKind::Shape { path, .. } => shapes::path_outline(path, &env),
+        ElementKind::Shape { .. } => shape_outlines(&env)?,
         ElementKind::Drawing(_) | ElementKind::Text(_) => Vec::new(),
         _ => unreachable!(),
     };
@@ -1227,8 +1233,23 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     let report = &mut |why: String| skipped.push(format!("{name}: {why}"));
     let tv = parented(scene, e, state.tv, assets, at, &mut Vec::new(), report).unwrap_or(state.tv);
     let Some(tv) = through_camera(scene, assets, at, tv, report) else { return Ok(None) };
-    let mut below = || below_contour(scene, i, assets, &env);
-    let copies = repeat::copies(e, assets, &env, state.tv, state.fill, &mut below, report);
+    // A copy the repeats drew at another time takes the layer's transform and fill there.
+    let base = |t: Option<&repeat::Time>| match t {
+        None => (state.tv, state.fill),
+        Some(t) => (e.transform.at(&t.env), e.fill_color.at(&t.env)),
+    };
+    let mut below = |env: &Env| below_contour(scene, i, assets, env);
+    let now = repeat::Time { env, ms: t_ms, frame: frame_number(t_ms as i32, at.fphs) };
+    let copies = repeat::copies(&mut repeat::Ctx { e, assets, fphs: at.fphs, now, base: &base, below: &mut below }, report);
+    if copies.iter().any(|c| c.time.is_some()) {
+        // shortcut: these copies are drawn with the layer's group frame, video frame and script
+        // results of now; AM takes them at the copy's time. Upgrade when a project needs it.
+        for (yes, what) in [(scripted, "scripts"), (group.is_some(), "a group"), (image.is_some_and(|i| i.1.is_some()), "a video fill")] {
+            if yes {
+                report(format!("repeat copies at another time of a layer with {what}, drawn as now"));
+            }
+        }
+    }
     // AM draws a blended or clipped layer into a buffer composited with the layer's opacity, and
     // the shape paints with its opacity too unless shader effects or edge decorations make it
     // render at full opacity (`renderWithEffectsInternal`). So the opacity can apply twice.
@@ -1256,7 +1277,6 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     };
     // A group or a text bitmap: a texture painted by `tex2d_solid` or `tex2d_grad_*`.
     let textured = group.is_some() || glyphs.is_some();
-    let span = [size[0].max(f32::EPSILON), size[1].max(f32::EPSILON)];
     let mut parts = Vec::new();
     let mut marks = Vec::new();
     for copy in &copies {
@@ -1265,9 +1285,23 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         // shortcut: when the layer is drawn straight onto the frame, AM paints each copy with its
         // full opacity; here they are painted into the layer and it is composited with its opacity,
         // which differs where copies overlap on a layer below opacity 1.
-        let ctv = parented(scene, e, copy.tv, assets, at, &mut Vec::new(), &mut |_| {}).unwrap_or(copy.tv);
-        let Some(ctv) = through_camera(scene, assets, at, ctv, &mut |_| {}) else { continue };
-        let (c, o) = (copy.fill, o * copy.alpha);
+        // shortcut: with the layer at opacity 0 now, a copy from a time it showed stays hidden.
+        let (cenv, cat) = copy.time.map_or((env, at), |t| (t.env, At { ms: t.ms, ..at }));
+        let (btv, own_fill) = base(copy.time.as_ref());
+        let own = copy.mods.apply(btv);
+        let ctv = parented(scene, e, own, assets, cat, &mut Vec::new(), &mut |_| {}).unwrap_or(own);
+        let Some(ctv) = through_camera(scene, assets, cat, ctv, &mut |_| {}) else { continue };
+        let ratio = if tv.opacity > 0.0 { ctv.opacity / tv.opacity } else { copy.mods.opacity };
+        let (c, o) = (copy.fill.unwrap_or(own_fill), o * ratio);
+        let at_time;
+        let (outlines, bounds) = match copy.time {
+            Some(_) if shape => {
+                at_time = shape_outlines(&cenv)?;
+                (&at_time, crate::bounds(&at_time))
+            }
+            _ => (&outlines, bounds),
+        };
+        let span = [(bounds[2] - bounds[0]).max(f32::EPSILON), (bounds[3] - bounds[1]).max(f32::EPSILON)];
         let a = c.a * o;
         let m = ctv.matrix();
         let paint = match (image.is_some(), textured) {
@@ -1318,14 +1352,14 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         };
         let mut geo = VertexBuffers::new();
         if e.fill_type != FillType::None && drawing.is_none() {
-            fill(&outlines, &m, paint, &uv, &mut geo)?;
+            fill(outlines, &m, paint, &uv, &mut geo)?;
         }
         if let Some(strokes) = drawing {
-            marks.push((drawing_marks(e, strokes, assets, &env, &m)?, o));
+            marks.push((drawing_marks(e, strokes, assets, &cenv, &m)?, o));
         }
         let mut stroke_geo = VertexBuffers::new();
         if let Some(s) = path_stroke {
-            stroke(&outlines, &m, s, &env, o, &mut stroke_geo)?;
+            stroke(outlines, &m, s, &cenv, o, &mut stroke_geo)?;
         }
         parts.push(Part { geo, stroke: stroke_geo, gradient });
     }
