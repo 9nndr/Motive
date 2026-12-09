@@ -1227,7 +1227,8 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     let report = &mut |why: String| skipped.push(format!("{name}: {why}"));
     let tv = parented(scene, e, state.tv, assets, at, &mut Vec::new(), report).unwrap_or(state.tv);
     let Some(tv) = through_camera(scene, assets, at, tv, report) else { return Ok(None) };
-    let copies = repeat::copies(e, assets, &env, state.tv, state.fill, report);
+    let mut below = || below_contour(scene, i, assets, &env);
+    let copies = repeat::copies(e, assets, &env, state.tv, state.fill, &mut below, report);
     // AM draws a blended or clipped layer into a buffer composited with the layer's opacity, and
     // the shape paints with its opacity too unless shader effects or edge decorations make it
     // render at full opacity (`renderWithEffectsInternal`). So the opacity can apply twice.
@@ -1710,6 +1711,32 @@ fn convex_fan(path: &Path) -> Option<Vec<[f32; 2]>> {
         d1[0] * d0[1] - d0[0] * d1[1] > 0.0
     });
     left.then_some(pts)
+}
+
+/// For `repeat.path`: the first contour of the layer right below layer `i`, after that layer's own
+/// transform and flattened, as `PathMeasure` measures it. `None` for the bottom layer; empty when
+/// that layer has no outline. As in AM, that layer is evaluated at `env`, the repeated layer's
+/// time, which differs from its own when the two layers start or end at different times.
+fn below_contour(scene: &Scene, i: usize, assets: &Assets, env: &Env) -> Option<Vec<[f32; 2]>> {
+    use lyon_tessellation::path::PathEvent;
+    use lyon_tessellation::path::iterator::PathIterator;
+    let b = &scene.elements[i.checked_sub(1)?];
+    let outlines = match &b.kind {
+        ElementKind::Shape { live: Some(id), properties, .. } => assets.live_outline(id, properties, env).map(|o| vec![o]).unwrap_or_default(),
+        ElementKind::Shape { path, .. } => shapes::path_outline(path, env),
+        _ => Vec::new(),
+    };
+    let first: Vec<Outline> = outlines.into_iter().filter(|o| !o.knots.is_empty()).take(1).collect();
+    let mut line = Vec::new();
+    for ev in scene_path(&first, &b.transform.at(env).matrix()).iter().flattened(0.01) {
+        match ev {
+            PathEvent::Begin { at } => line.push([at.x, at.y]),
+            PathEvent::Line { to, .. } => line.push([to.x, to.y]),
+            PathEvent::End { first, close: true, .. } => line.push([first.x, first.y]),
+            _ => {}
+        }
+    }
+    Some(line)
 }
 
 /// The outlines as one path in scene pixels.
