@@ -884,3 +884,27 @@ fn blur_spreads_in_from_past_the_frame() {
             <property name="size" type="vec2" value="30.0,30.0" />"#;
     assert_eq!(edge(live), edge(path));
 }
+
+/// softglow and edgeglow run gaussianblur (and findedges-edgeglow) in a pass of their own, with
+/// the outer effect's parameter values (`OT2.Ub`). softglow's blur of the layer brightens it.
+#[test]
+fn passes_run_their_inner_effects() {
+    let Some(assets) = assets() else { return };
+    let draw = |fx: &str| {
+        let src = format!(
+            r##"<scene width="100" height="100" fps="30" bgcolor="#ff000000">
+          <shape id="1" startTime="0" endTime="1000" fillType="color">
+            <transform><location value="50.0,50.0,0.0" /></transform>
+            <fillColor value="#ff808080" />
+            <path d="M -20.0 -20.0L 20.0 -20.0L 20.0 20.0L -20.0 20.0Z" />{fx}</shape></scene>"##
+        );
+        let (scene, _) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+        let f = Renderer::new().unwrap().render(&scene, &assets, 0).unwrap();
+        assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+        f.pixel(50, 50)
+    };
+    let plain = draw("");
+    let soft = draw(r#"<effect id="com.alightcreative.effects.softglow"><property name="strength" type="float" value="0.3" /></effect>"#);
+    assert!(soft[0] > plain[0], "{soft:?} vs {plain:?}");
+    draw(r#"<effect id="com.alightcreative.effects.edgeglow" />"#);
+}

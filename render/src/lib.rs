@@ -205,6 +205,8 @@ struct Entry<'a> {
     params: Rc<Vec<(String, UValue)>>,
     /// `acIter`: the iteration index, or -1 when the effect does not iterate by parameter.
     iter: i32,
+    /// For each pass that runs another effect (`<pass effect>`), by pass index, that effect.
+    inner: Rc<Vec<(usize, Entry<'a>)>>,
 }
 
 /// A visible shape layer, ready to draw.
@@ -659,16 +661,13 @@ impl Renderer {
                     skip("app-code effect, not run yet");
                 }
                 continue;
-            } else if def.passes.iter().any(|p| p.effect.is_some()) {
-                skip("pass that runs another effect, not run yet");
-                continue;
             } else if textures().any(|s| matches!(s, TexSrc::Image | TexSrc::User)) {
                 skip("image texture, not loaded yet");
                 continue;
             }
             let off = layer.disabled.get(&idx);
             let enabled = def.groups.keys().filter(|g| !off.is_some_and(|d| d.contains(g)));
-            let progs: Result<Vec<_>, String> = enabled.map(|&g| self.program(def, g)).collect();
+            let progs: Result<Vec<_>, String> = enabled.map(|&g| Ok((g, self.program(def, g)?))).collect();
             let progs = match progs {
                 Ok(p) => p,
                 Err(e) => {
@@ -686,9 +685,32 @@ impl Renderer {
                 },
                 None => (1, false),
             };
+            // `OT2.Ub` runs a pass's own effect with the outer effect's render group and parameter
+            // values, so the inner effect takes the outer values by name and its own defaults.
+            let inner = |g: i32| -> Result<Rc<Vec<(usize, Entry)>>, String> {
+                let runs = def.passes.iter().enumerate().filter_map(|(pi, p)| p.effect.as_ref().map(|id| (pi, id)));
+                let runs = runs.map(|(pi, id)| {
+                    let idef = assets.effects.get(id).ok_or(format!("pass effect {id} not in assets"))?;
+                    if idef.passes.iter().any(|p| p.effect.is_some()) || idef.params.iter().any(|p| matches!(p.kind, ParamKind::Texture { src: TexSrc::Image | TexSrc::User, .. })) {
+                        return Err(format!("pass effect {id} runs another effect or loads an image, not run yet"));
+                    }
+                    let ig = if idef.groups.contains_key(&g) { g } else { *idef.groups.keys().next().ok_or(format!("pass effect {id} has no shader"))? };
+                    let params = Rc::new(effects::param_values(idef, &fx.properties, &layer.env));
+                    Ok((pi, Entry { def: idef, prog: self.program(idef, ig)?, params, iter: -1, inner: Rc::default() }))
+                });
+                runs.collect::<Result<Vec<_>, String>>().map(Rc::new)
+            };
+            let inners: Result<Vec<_>, String> = progs.iter().map(|(g, _)| inner(*g)).collect();
+            let inners = match inners {
+                Ok(i) => i,
+                Err(e) => {
+                    skip(&e);
+                    continue;
+                }
+            };
             for i in 0..count {
-                for prog in &progs {
-                    entries.push(Entry { def, prog: prog.clone(), params: params.clone(), iter: if by_param { i } else { -1 } });
+                for ((_, prog), inner) in progs.iter().zip(&inners) {
+                    entries.push(Entry { def, prog: prog.clone(), params: params.clone(), iter: if by_param { i } else { -1 }, inner: inner.clone() });
                 }
             }
         }
@@ -708,7 +730,7 @@ impl Renderer {
                         }
                     }
                     let params = Rc::new(params);
-                    entries.extend(progs.into_iter().map(|prog| Entry { def, prog, params: params.clone(), iter: -1 }));
+                    entries.extend(progs.into_iter().map(|prog| Entry { def, prog, params: params.clone(), iter: -1, inner: Rc::default() }));
                 }
                 Err(e) => skipped.push(format!("{}: {id}: shader failed: {e}", layer.name)),
             }
@@ -719,7 +741,7 @@ impl Renderer {
             match progs {
                 Some((def, Ok(progs))) => {
                     let params = Rc::new(Vec::new());
-                    entries.extend(progs.into_iter().map(|prog| Entry { def, prog, params: params.clone(), iter: -1 }));
+                    entries.extend(progs.into_iter().map(|prog| Entry { def, prog, params: params.clone(), iter: -1, inner: Rc::default() }));
                 }
                 Some((_, Err(e))) => skipped.push(format!("{}: blending {}: shader failed: {e}", layer.name, layer.e.blending)),
                 None => skipped.push(format!("{}: blending {}: {id} not in assets", layer.name, layer.e.blending)),
@@ -784,6 +806,15 @@ impl Renderer {
                 Some(name) => buffers.get(name),
                 None => Some(input),
             };
+            if let Some((_, inner)) = entry.inner.iter().find(|(i, _)| *i == pi) {
+                // `Ub` draws the inner effect's passes blended into this pass's target.
+                // shortcut: composite matches pixels one to one, so a downsampled target would
+                // take only a corner; no shipped pass effect writes to one.
+                let ran = self.run_entry(enc, layer, space, inner, src.unwrap_or(input), false, comp, t_ms);
+                let dest = pass.target.as_deref().map_or(&out, |name| &buffers[name]);
+                self.composite(enc, &ran, &dest.create_view(&Default::default()), 1.0, NORMAL);
+                continue;
+            }
             let mut ub = vec![0u8; c.prog.block_size as usize];
             let mut set = |name: &str, v: UValue| effects::write_uniform(&c.prog, &mut ub, name, &v);
             builtins(&mut set, layer, space, entry, pi, t_ms, [w as f32, h as f32]);
