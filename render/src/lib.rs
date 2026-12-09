@@ -5,6 +5,7 @@
 //! in [`Frame::skipped`] instead of being drawn wrong without notice.
 
 pub mod effects;
+pub mod ffi;
 pub mod scripts;
 pub mod shapes;
 

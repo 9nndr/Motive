@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'core/am_core.dart';
 import 'core/project_source.dart';
+import 'preview_page.dart';
 
 void main() {
   runApp(MotiveApp(source: FilePickerSource(), inspector: inspectInBackground));
@@ -12,10 +13,16 @@ void main() {
 typedef Inspector = Future<Inspection> Function(Uint8List bytes);
 
 class MotiveApp extends StatelessWidget {
-  const MotiveApp({super.key, required this.source, required this.inspector});
+  const MotiveApp({
+    super.key,
+    required this.source,
+    required this.inspector,
+    this.opener = openPreview,
+  });
 
   final ProjectSource source;
   final Inspector inspector;
+  final PreviewOpener opener;
 
   @override
   Widget build(BuildContext context) {
@@ -25,7 +32,7 @@ class MotiveApp extends StatelessWidget {
       title: 'Motive',
       theme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.light),
       darkTheme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.dark),
-      home: InspectorPage(source: source, inspector: inspector),
+      home: InspectorPage(source: source, inspector: inspector, opener: opener),
     );
   }
 }
@@ -45,8 +52,9 @@ class _Failed extends _State {
 }
 
 class _Loaded extends _State {
-  _Loaded(this.name, this.inspection);
+  _Loaded(this.name, this.bytes, this.inspection);
   final String name;
+  final Uint8List bytes;
   final Inspection inspection;
 }
 
@@ -55,10 +63,12 @@ class InspectorPage extends StatefulWidget {
     super.key,
     required this.source,
     required this.inspector,
+    this.opener = openPreview,
   });
 
   final ProjectSource source;
   final Inspector inspector;
+  final PreviewOpener opener;
 
   @override
   State<InspectorPage> createState() => _InspectorPageState();
@@ -73,7 +83,9 @@ class _InspectorPageState extends State<InspectorPage> {
       if (picked == null) return; // Cancelled: keep what was shown.
       setState(() => _state = _Loading(picked.name));
       final inspection = await widget.inspector(picked.bytes);
-      if (mounted) setState(() => _state = _Loaded(picked.name, inspection));
+      if (mounted) {
+        setState(() => _state = _Loaded(picked.name, picked.bytes, inspection));
+      }
     } on InspectFailure catch (e) {
       if (mounted) {
         setState(
@@ -127,10 +139,20 @@ class _InspectorPageState extends State<InspectorPage> {
               label: const Text('Try another file'),
             ),
           ),
-          _Loaded(:final name, :final inspection) => _InspectionView(
-            name,
-            inspection,
-          ),
+          _Loaded(:final name, :final bytes, :final inspection) =>
+            _InspectionView(
+              name,
+              inspection,
+              onPreview: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => PreviewPage(
+                    name: name,
+                    bytes: bytes,
+                    opener: widget.opener,
+                  ),
+                ),
+              ),
+            ),
         },
       ),
     );
@@ -169,10 +191,11 @@ class _Message extends StatelessWidget {
 }
 
 class _InspectionView extends StatelessWidget {
-  const _InspectionView(this.name, this.inspection);
+  const _InspectionView(this.name, this.inspection, {required this.onPreview});
 
   final String name;
   final Inspection inspection;
+  final VoidCallback onPreview;
 
   @override
   Widget build(BuildContext context) {
@@ -184,6 +207,15 @@ class _InspectionView extends StatelessWidget {
       children: [
         Text(s.title ?? '(untitled)', style: text.headlineSmall),
         Text(name, style: text.bodySmall),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton.icon(
+            onPressed: onPreview,
+            icon: const Icon(Icons.play_arrow),
+            label: const Text('Preview'),
+          ),
+        ),
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,

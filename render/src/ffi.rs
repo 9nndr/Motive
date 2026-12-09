@@ -1,0 +1,138 @@
+//! C ABI for the mobile app's preview.
+//!
+//! Results cross as NUL-terminated UTF-8 JSON strings owned by Rust; release each one with
+//! `am_render_string_free`. Every result has `"ok": true|false`, and failures carry `"error"`.
+//! A viewer is used by one caller at a time; the app may call it from different threads in turn.
+
+use crate::Renderer;
+use crate::shapes::Assets;
+use am_core::Document;
+use am_core::model::{Scene, read_project};
+use serde_json::{Value, json};
+use std::ffi::{CStr, CString, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+
+/// An opened project, ready to render frames.
+pub struct Viewer {
+    scene: Scene,
+    assets: Assets,
+    renderer: Renderer,
+}
+
+fn open(bytes: &[u8], assets: PathBuf, media: Option<PathBuf>) -> Result<(Viewer, Value), String> {
+    let doc = Document::parse(bytes).map_err(|e| e.to_string())?;
+    let (scene, unread) = read_project(&doc).map_err(|e| e.to_string())?;
+    let assets = Assets::load(&assets)?;
+    let mut renderer = Renderer::new()?;
+    renderer.media_dir = media;
+    let duration = scene.elements.iter().map(|e| e.end_time).max().unwrap_or(0).max(0);
+    let info = json!({
+        "ok": true,
+        "width": scene.width,
+        "height": scene.height,
+        "duration_ms": duration,
+        "fphs": scene.fphs,
+        "unread": unread,
+    });
+    Ok((Viewer { scene, assets, renderer }, info))
+}
+
+fn error(e: impl std::fmt::Display) -> Value {
+    json!({ "ok": false, "error": e.to_string() })
+}
+
+fn to_c(value: Value) -> *mut c_char {
+    // serde_json escapes control characters, so the text never contains an interior NUL.
+    CString::new(value.to_string()).map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
+/// # Safety
+/// `p` is null or a NUL-terminated string.
+unsafe fn path(p: *const c_char) -> Option<PathBuf> {
+    // SAFETY: guaranteed by the caller.
+    (!p.is_null()).then(|| PathBuf::from(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()))
+}
+
+/// Opens an XML export. `assets` is the folder with AM's `effects/` and `shapes/`; `media`, which
+/// may be null, holds the project's `am:` media files. On success `*out` is the viewer and the
+/// JSON has `width`, `height`, `duration_ms`, `fphs` and `unread`; on failure `*out` is null.
+///
+/// # Safety
+/// `data` points to `len` readable bytes or is null; `assets` and `media` are null or
+/// NUL-terminated; `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_open(
+    data: *const u8,
+    len: usize,
+    assets: *const c_char,
+    media: *const c_char,
+    out: *mut *mut Viewer,
+) -> *mut c_char {
+    // SAFETY: guaranteed by the caller.
+    unsafe { *out = std::ptr::null_mut() };
+    let bytes: &[u8] = if data.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(data, len) } };
+    // SAFETY: guaranteed by the caller.
+    let (Some(assets), media) = (unsafe { path(assets) }, unsafe { path(media) }) else {
+        return to_c(error("no assets folder"));
+    };
+    let value = match catch_unwind(|| open(bytes, assets, media)) {
+        Ok(Ok((viewer, info))) => {
+            // SAFETY: guaranteed by the caller.
+            unsafe { *out = Box::into_raw(Box::new(viewer)) };
+            info
+        }
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    };
+    to_c(value)
+}
+
+/// Renders the frame at `t_ms` into `rgba`: width × height × 4 bytes, straight alpha, rows from
+/// the top. The JSON lists in `skipped` what was not drawn.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `rgba` points to `len` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_render(viewer: *mut Viewer, t_ms: i64, rgba: *mut u8, len: usize) -> *mut c_char {
+    if viewer.is_null() || rgba.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let v = unsafe { &*viewer };
+    let value = match catch_unwind(AssertUnwindSafe(|| v.renderer.render(&v.scene, &v.assets, t_ms))) {
+        Ok(Ok(frame)) if frame.rgba.len() == len => {
+            // SAFETY: `rgba` has `len` writable bytes, and `len` is the frame's size.
+            unsafe { std::ptr::copy_nonoverlapping(frame.rgba.as_ptr(), rgba, len) };
+            json!({ "ok": true, "skipped": frame.skipped })
+        }
+        Ok(Ok(frame)) => error(format!("buffer has {len} bytes, frame needs {}", frame.rgba.len())),
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    };
+    to_c(value)
+}
+
+/// Releases a viewer. Null is ignored.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not used afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_close(viewer: *mut Viewer) {
+    if !viewer.is_null() {
+        // SAFETY: created by Box::into_raw in `am_viewer_open`.
+        drop(unsafe { Box::from_raw(viewer) });
+    }
+}
+
+/// Releases a string returned by this library. Null is ignored.
+///
+/// # Safety
+/// `s` comes from this library and is not used or freed again afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_render_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        // SAFETY: produced by CString::into_raw in `to_c`.
+        drop(unsafe { CString::from_raw(s) });
+    }
+}

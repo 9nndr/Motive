@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motive/core/am_core.dart';
 import 'package:motive/core/project_source.dart';
+import 'package:motive/core/am_render.dart';
 import 'package:motive/main.dart';
 
 class FakeSource implements ProjectSource {
@@ -106,5 +108,26 @@ void main() {
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     await t.pumpAndSettle();
     expect(find.text('demo'), findsOneWidget);
+  });
+
+  testWidgets('preview shows loading, then the failure', (t) async {
+    final opened = Completer<Viewer>();
+    await t.pumpWidget(
+      MotiveApp(
+        source: FakeSource(() async => PickedProject('a.xml', bytes)),
+        inspector: (_) async => sample(),
+        opener: (_) => opened.future,
+      ),
+    );
+    await t.tap(find.text('Open project XML'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Preview'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Preview · a.xml'), findsOneWidget);
+    expect(find.text('Preparing the renderer…'), findsOneWidget);
+    opened.completeError(RenderFailure('no GPU adapter'));
+    await t.pump();
+    expect(find.text('Could not open: no GPU adapter'), findsOneWidget);
   });
 }

@@ -265,3 +265,38 @@ fn every_asset_script_runs() {
     assert_eq!(ids.len(), 38);
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+#[test]
+fn viewer_c_abi_opens_and_renders() {
+    use am_render::ffi::*;
+    use std::ffi::{CStr, CString};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../re/extracted/assets");
+    if !dir.exists() {
+        return;
+    }
+    let json = |p: *mut std::ffi::c_char| unsafe {
+        let v: serde_json::Value = serde_json::from_str(CStr::from_ptr(p).to_str().unwrap()).unwrap();
+        am_render_string_free(p);
+        v
+    };
+    let src = br##"<scene width="4" height="2" fps="30" bgcolor="#ff0000ff">
+      <shape id="1" startTime="0" endTime="500" fillType="color" s=".rect">
+        <transform><location value="1.0,1.0,0.0" /></transform>
+        <fillColor value="#ffff0000" /><property name="size" type="vec2" value="1.0,1.0" /></shape>
+      <text id="2" startTime="0" endTime="800" /></scene>"##;
+    let assets = CString::new(dir.to_str().unwrap()).unwrap();
+    let mut viewer = std::ptr::null_mut();
+    let info = json(unsafe { am_viewer_open(src.as_ptr(), src.len(), assets.as_ptr(), std::ptr::null(), &mut viewer) });
+    assert_eq!(info["ok"], true, "{info}");
+    assert_eq!((info["width"].as_i64(), info["height"].as_i64(), info["duration_ms"].as_i64()), (Some(4), Some(2), Some(800)));
+    let mut rgba = vec![0u8; 4 * 2 * 4];
+    let r = json(unsafe { am_viewer_render(viewer, 100, rgba.as_mut_ptr(), rgba.len()) });
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["skipped"][0], "text ``: layer type not rendered yet");
+    assert_eq!((&rgba[0..4], &rgba[12..16]), (&[255, 0, 0, 255][..], &[0, 0, 255, 255][..]));
+    let r = json(unsafe { am_viewer_render(viewer, 100, rgba.as_mut_ptr(), 3) });
+    assert_eq!(r["ok"], false);
+    unsafe { am_viewer_close(viewer) };
+    let bad = json(unsafe { am_viewer_open(b"<a>".as_ptr(), 3, assets.as_ptr(), std::ptr::null(), &mut viewer) });
+    assert!(bad["ok"] == false && viewer.is_null(), "{bad}");
+}

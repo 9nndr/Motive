@@ -11,6 +11,7 @@ dependencies:
   file_picker: ^13.5.0
   flutter:
     sdk: flutter
+  path_provider: ^2.1.6
 
 dev_dependencies:
   flutter_test:
@@ -19,3 +20,7 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # Alight Motion's effect and shape XML, copied by tools/build_android_core.sh (git-ignored).
+  assets:
+    - assets/am/effects/
+    - assets/am/shapes/
