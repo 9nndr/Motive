@@ -5,6 +5,7 @@
 //! in [`Frame::skipped`] instead of being drawn wrong without notice.
 
 pub mod effects;
+mod nanovg;
 pub mod ffi;
 pub mod repeat;
 pub mod scripts;
@@ -19,7 +20,7 @@ use effects::{EffectDef, Iterations, LayerSpace, ParamKind, TexSrc, UValue};
 use lyon_tessellation::math::point;
 use lyon_tessellation::path::Path;
 use lyon_tessellation::{
-    BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, LineCap, LineJoin, StrokeOptions, StrokeTessellator, StrokeVertex,
+    BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex,
     VertexBuffers,
 };
 use scripts::{Clock, ElState, Group};
@@ -74,15 +75,21 @@ struct Vertex {
     /// Fill texture coordinates. A media fill stores 0..1 over the layer bounds here until
     /// `draw_fill` maps them by `mediaFillMode`.
     uv: [f32; 2],
+    /// NanoVG's `ftcoord` and `strokeMult`: the fragment keeps min(1, (1 - |2u - 1|) * mult) of
+    /// its color, which fades an antialiased fringe out. `FULL` keeps all of it.
+    aa: [f32; 3],
 }
 
+const FULL: [f32; 3] = [0.5, 1.0, 1.0];
+
 const FILL_SHADER: &str = r#"
-struct VOut { @builtin(position) pos: vec4<f32>, @location(0) color: vec4<f32>, @location(1) uv: vec2<f32> };
-@vertex fn vs(@location(0) p: vec2<f32>, @location(1) c: vec4<f32>, @location(2) uv: vec2<f32>) -> VOut {
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) color: vec4<f32>, @location(1) uv: vec2<f32>, @location(2) aa: vec3<f32> };
+@vertex fn vs(@location(0) p: vec2<f32>, @location(1) c: vec4<f32>, @location(2) uv: vec2<f32>, @location(3) aa: vec3<f32>) -> VOut {
     var o: VOut;
     o.pos = vec4<f32>(p, 0.0, 1.0);
     o.color = c;
     o.uv = uv;
+    o.aa = aa;
     return o;
 }
 @group(0) @binding(0) var image: texture_2d<f32>;
@@ -119,6 +126,9 @@ fn ramp(st: vec2<f32>, kind: f32) -> vec4<f32> {
     return mix(grad.color_start, grad.color_end, f);
 }
 @fragment fn fs(v: VOut) -> @location(0) vec4<f32> {
+    return paint(v) * min(1.0, (1.0 - abs(v.aa.x * 2.0 - 1.0)) * v.aa.z) * min(1.0, v.aa.y);
+}
+fn paint(v: VOut) -> vec4<f32> {
     let kind = grad.kind.x;
     if kind >= 1.0 && kind <= 3.0 {
         // AM paints the gradient as a quad over the bounds, clipped by the outline's stencil.
@@ -164,8 +174,8 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) screen_norm: vec2<
 }
 "#;
 
-/// 4x MSAA as a stand-in for AM's anti-aliasing; edges will not match AM bit for bit.
-const SAMPLES: u32 = 4;
+/// No MSAA: fills and strokes fade their edges out as NanoVG does (`fill_aa`, `stroke`).
+const SAMPLES: u32 = 1;
 /// AM blends in gamma space (no sRGB conversion), so targets are plain Unorm.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const PREMUL: Option<wgpu::BlendState> = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
@@ -284,7 +294,7 @@ impl Renderer {
         };
         let fill_module = wgsl("fill", FILL_SHADER);
         let fullscreen = wgsl("fullscreen", FULLSCREEN_SHADER);
-        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4, 2 => Float32x2];
+        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4, 2 => Float32x2, 3 => Float32x3];
         let buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -409,7 +419,7 @@ impl Renderer {
                 None => match &layer.glyphs {
                     Some((glyphs, size)) => {
                         let mut geo = VertexBuffers::new();
-                        fill(glyphs, &Affine::IDENTITY, [0.0, 0.0, 0.0, 1.0], &|_| [0.5, 0.5], &mut geo)?;
+                        fill(glyphs, &Affine::IDENTITY, [0.0, 0.0, 0.0, 1.0], &|_| [0.5, 0.5], Edge::Text, &mut geo)?;
                         let draws = [(geo.vertices, &geo.indices[..], &self.white, [0.0; 16], &self.fill)];
                         Some((Rc::new(self.draw_geos(enc, &draws, size[0], size[1], SAMPLES)), MediaFillMode::Stretch))
                     }
@@ -477,7 +487,7 @@ impl Renderer {
     fn draw_marks(&self, enc: &mut wgpu::CommandEncoder, marks: &[Mark], opacity: f32, w: u32, h: u32) -> wgpu::Texture {
         const QUAD: [u32; 6] = [0, 1, 2, 0, 2, 3];
         let corners = |c: [f32; 2], r: f32, color: [f32; 4]| {
-            [[-r, -r], [r, -r], [r, r], [-r, r]].map(|d| Vertex { pos: [c[0] + d[0], c[1] + d[1]], color, uv: [(d[0] / r + 1.0) / 2.0, (d[1] / r + 1.0) / 2.0] })
+            [[-r, -r], [r, -r], [r, r], [-r, r]].map(|d| Vertex { pos: [c[0] + d[0], c[1] + d[1]], color, uv: [(d[0] / r + 1.0) / 2.0, (d[1] / r + 1.0) / 2.0], aa: FULL })
         };
         let textures: Vec<_> = marks
             .iter()
@@ -498,7 +508,7 @@ impl Renderer {
             .map(|(mark, tex)| match mark {
                 Mark::Dots { quad, alpha, erase, .. } => {
                     let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-                    let verts = (0..4).map(|i| Vertex { pos: quad[i], color: [*alpha; 4], uv: uv[i] }).collect();
+                    let verts = (0..4).map(|i| Vertex { pos: quad[i], color: [*alpha; 4], uv: uv[i], aa: FULL }).collect();
                     (verts, &QUAD[..], tex.as_ref().unwrap_or(&self.white), [0.0; 16], if *erase { &self.erase } else { &self.fill })
                 }
                 Mark::Fill(geo) => (geo.vertices.clone(), &geo.indices[..], &self.white, [0.0; 16], &self.fill),
@@ -1377,6 +1387,13 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         let span = [(bounds[2] - bounds[0]).max(f32::EPSILON), (bounds[3] - bounds[1]).max(f32::EPSILON)];
         let a = c.a * o;
         let m = ctv.matrix();
+        // Only a plain color goes through NanoVG's antialiased fill; AM paints gradients, media and
+        // bitmaps through a stencil clip, with hard edges.
+        let edge = match (image.is_none() && !textured && e.fill_type != FillType::Gradient, text.is_some()) {
+            (false, _) => Edge::Hard,
+            (true, false) => Edge::Shape,
+            (true, true) => Edge::Text,
+        };
         let paint = match (image.is_some(), textured) {
             (true, _) => [a; 4],
             (_, true) => [o; 4],
@@ -1454,7 +1471,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
                 let a = c.a * og;
                 let mut geo = VertexBuffers::new();
                 if e.fill_type != FillType::None {
-                    fill(&comps[i], &gm, [c.r * a, c.g * a, c.b * a, a], &uv, &mut geo)?;
+                    fill(&comps[i], &gm, [c.r * a, c.g * a, c.b * a, a], &uv, if gradient[0] == 0.0 { Edge::Text } else { Edge::Hard }, &mut geo)?;
                 }
                 let mut stroke_geo = VertexBuffers::new();
                 if let Some(s) = path_stroke {
@@ -1466,7 +1483,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         }
         let mut geo = VertexBuffers::new();
         if e.fill_type != FillType::None && drawing.is_none() {
-            fill(outlines, &m, paint, &uv, &mut geo)?;
+            fill(outlines, &m, paint, &uv, edge, &mut geo)?;
         }
         if let Some(strokes) = drawing {
             marks.push((drawing_marks(e, strokes, assets, &cenv, &m)?, o));
@@ -1558,7 +1575,7 @@ fn drawing_marks(e: &SceneElement, strokes: &[Stroke], assets: &Assets, env: &En
             let k = |p: &[f32; 3]| shapes::Knot { p: [p[0], p[1]], handle_in: None, handle_out: None };
             let outline = Outline { knots: pts.iter().map(k).collect(), closed: true, exclude: false };
             let mut geo = VertexBuffers::new();
-            fill(&[outline], m, opaque, &|_| [0.5, 0.5], &mut geo)?;
+            fill(&[outline], m, opaque, &|_| [0.5, 0.5], Edge::Shape, &mut geo)?;
             marks.push(Mark::Fill(geo));
             continue;
         }
@@ -1811,14 +1828,19 @@ fn bounds(outlines: &[Outline]) -> [f32; 4] {
 }
 
 /// Bezier rules of spec 03 §2.4, transformed to scene pixels, tessellated with non-zero fill.
-// shortcut: AM forces solids and holes (`exclude`) to opposite windings (NanoVG); here holes only
-// work if the file already winds them opposite. Fix when a path with holes renders wrong.
-/// `uv` maps a scene point to its fill texture coordinates.
-fn fill(outlines: &[Outline], m: &Affine, color: [f32; 4], uv: &dyn Fn([f32; 2]) -> [f32; 2], geo: &mut VertexBuffers<Vertex, u32>) -> Result<(), String> {
+// shortcut: AM forces solids and holes (`exclude`) to opposite windings (NanoVG), as `fill_aa`
+// does; with `Edge::Hard`, holes only work if the file already winds them opposite.
+/// `uv` maps a scene point to its fill texture coordinates. With `Edge::Hard` the edges are hard,
+/// as where AM paints through a stencil clip; otherwise they fade out as NanoVG's do (`fill_aa`).
+fn fill(outlines: &[Outline], m: &Affine, color: [f32; 4], uv: &dyn Fn([f32; 2]) -> [f32; 2], edge: Edge, geo: &mut VertexBuffers<Vertex, u32>) -> Result<(), String> {
     let path = scene_path(outlines, m);
+    if edge != Edge::Hard {
+        let rings = outlines.iter().flat_map(|o| nanovg::flatten(&scene_path(std::slice::from_ref(o), m)).into_iter().map(|c| (c, (edge == Edge::Shape).then_some(o.exclude)))).collect();
+        return fill_aa(rings, color, uv, geo);
+    }
     if let Some(fan) = convex_fan(&path) {
         let base = geo.vertices.len() as u32;
-        geo.vertices.extend(fan.iter().map(|&pos| Vertex { pos, color, uv: uv(pos) }));
+        geo.vertices.extend(fan.iter().map(|&pos| Vertex { pos, color, uv: uv(pos), aa: FULL }));
         geo.indices.extend((1..fan.len() as u32 - 1).flat_map(|i| [base, base + i, base + i + 1]));
         return Ok(());
     }
@@ -1826,9 +1848,67 @@ fn fill(outlines: &[Outline], m: &Affine, color: [f32; 4], uv: &dyn Fn([f32; 2])
     FillTessellator::new()
         .tessellate_path(&path, &opts, &mut BuffersBuilder::new(geo, |v: FillVertex| {
             let pos = v.position().to_array();
-            Vertex { pos, color, uv: uv(pos) }
+            Vertex { pos, color, uv: uv(pos), aa: FULL }
         }))
         .map_err(|e| format!("tessellation failed: {e:?}"))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Edge {
+    /// Painted through a stencil clip: no fringe.
+    Hard,
+    /// `DK` closes each contour of a shape as solid, or as a hole when `exclude`.
+    Shape,
+    /// Text keeps its contours' own turning (`DK.Jz`), so the font's holes stay holes.
+    Text,
+}
+
+/// NanoVG's antialiased `nvgFill` (`nvg__expandFill`). Each contour (`Some(exclude)`) is turned
+/// counterclockwise when solid and clockwise when `exclude`; contours given `None` keep their
+/// turning, all turned around if they sum to clockwise. The fill, pulled in half a pixel, is a fan
+/// when NanoVG would draw it without the stencil and nonzero otherwise; the fringe strip around
+/// each contour fades the color out half a pixel outside.
+fn fill_aa(contours: Vec<(nanovg::Contour, Option<bool>)>, color: [f32; 4], uv: &dyn Fn([f32; 2]) -> [f32; 2], geo: &mut VertexBuffers<Vertex, u32>) -> Result<(), String> {
+    let (mut paths, solid): (Vec<_>, Vec<_>) = contours.into_iter().unzip();
+    let flip = paths.iter().zip(&solid).filter(|(_, s)| s.is_none()).map(|(c, _)| nanovg::signed_area(c)).sum::<f32>() < 0.0;
+    for (c, s) in paths.iter_mut().zip(&solid) {
+        if s.is_none() && flip {
+            nanovg::reverse(c);
+        }
+        nanovg::wind(c, s.map(|exclude| !exclude));
+    }
+    let (rings, convex) = nanovg::expand_fill(&mut paths);
+    let vertex = |p: nanovg::V| Vertex { pos: p.p, color, uv: uv(p.p), aa: [p.u, p.v, 1.0] };
+    if convex {
+        let fill = &rings[0].0;
+        let base = geo.vertices.len() as u32;
+        geo.vertices.extend(fill.iter().map(|&p| vertex(nanovg::V { p, u: 0.5, v: 1.0 })));
+        geo.indices.extend((1..fill.len().max(2) as u32 - 1).flat_map(|i| [base, base + i, base + i + 1]));
+    } else {
+        let mut b = Path::builder();
+        for (fill, _) in rings.iter().filter(|r| r.0.len() > 2) {
+            b.begin(point(fill[0][0], fill[0][1]));
+            for p in &fill[1..] {
+                b.line_to(point(p[0], p[1]));
+            }
+            b.end(true);
+        }
+        let opts = FillOptions::tolerance(0.1).with_fill_rule(FillRule::NonZero);
+        FillTessellator::new()
+            .tessellate_path(&b.build(), &opts, &mut BuffersBuilder::new(geo, |v: FillVertex| vertex(nanovg::V { p: v.position().to_array(), u: 0.5, v: 1.0 })))
+            .map_err(|e| format!("tessellation failed: {e:?}"))?;
+    }
+    for (_, strip) in &rings {
+        strip_triangles(strip, &vertex, geo);
+    }
+    Ok(())
+}
+
+/// A NanoVG triangle strip as triangles.
+fn strip_triangles(strip: &[nanovg::V], vertex: &dyn Fn(nanovg::V) -> Vertex, geo: &mut VertexBuffers<Vertex, u32>) {
+    let base = geo.vertices.len() as u32;
+    geo.vertices.extend(strip.iter().map(|&p| vertex(p)));
+    geo.indices.extend((0..strip.len().saturating_sub(2) as u32).flat_map(|i| [base + i, base + i + 1, base + i + 2]));
 }
 
 /// NanoVG's `nvgFill` (`nvg__flattenPaths`, `nvg__calculateJoins`): a lone path that turns the
@@ -2007,33 +2087,39 @@ fn scene_path(outlines: &[Outline], m: &Affine) -> Path {
 /// limit 10), so the width does not follow the layer's scale. The paint opacity is the fill's.
 /// Then the end shapes: at the start only if no contour is closed (`DK.lUA`), at the end only if
 /// the last contour is open. Each is `stroke size * end size` big.
-// shortcut: NanoVG draws an antialiased fringe; here MSAA smooths the edge. Compare in exp-014.
+/// NanoVG antialiases it (`nvg__expandStroke`): half a pixel wider on each side, fading out over
+/// the outer pixel, at most 200 px wide, and a stroke thinner than a pixel is drawn one pixel
+/// wide with its alpha times the width squared.
+// shortcut: NanoVG's stencil keeps overlapping parts of one stroke from painting twice; here they
+// do, which only shows on a stroke with alpha.
 fn stroke(outlines: &[Outline], m: &Affine, s: &EdgeDecoration, env: &Env, o: f32, geo: &mut VertexBuffers<Vertex, u32>) -> Result<(), String> {
     let c = s.color.at(env);
-    let a = c.a * o;
-    let color = [c.r * a, c.g * a, c.b * a, a];
     let width = s.size.at(env);
+    let a = c.a * o * width.clamp(0.0, 1.0).powi(2).max((width >= 1.0) as u8 as f32);
+    let color = [c.r * a, c.g * a, c.b * a, a];
+    let width = width.clamp(1.0, 200.0);
     let cap = match s.cap.as_str() {
-        "butt" => LineCap::Butt,
-        "square" => LineCap::Square,
-        _ => LineCap::Round,
+        "butt" => nanovg::Cap::Butt,
+        "square" => nanovg::Cap::Square,
+        _ => nanovg::Cap::Round,
     };
     let join = match s.join.as_str() {
-        "miter" => LineJoin::Miter,
-        "round" => LineJoin::Round,
-        _ => LineJoin::Bevel,
+        "miter" => nanovg::Join::Miter,
+        "round" => nanovg::Join::Round,
+        _ => nanovg::Join::Bevel,
     };
-    let opts = StrokeOptions::tolerance(0.1).with_line_width(width).with_line_cap(cap).with_line_join(join).with_miter_limit(10.0);
+    let mult = width * 0.5 + 0.5;
+    let vertex = |p: nanovg::V| Vertex { pos: p.p, color, uv: [0.5, 0.5], aa: [p.u, p.v, mult] };
     let mut put = |path: &Path, filled: bool| {
-        let plain = |pos: [f32; 2]| Vertex { pos, color, uv: [0.5, 0.5] };
-        let r = if filled {
-            FillTessellator::new()
-                .tessellate_path(path, &FillOptions::tolerance(0.1), &mut BuffersBuilder::new(geo, |v: FillVertex| plain(v.position().to_array())))
-        } else {
-            StrokeTessellator::new()
-                .tessellate_path(path, &opts, &mut BuffersBuilder::new(geo, |v: StrokeVertex| plain(v.position().to_array())))
-        };
-        r.map_err(|e| format!("stroke tessellation failed: {e:?}"))
+        let mut paths = nanovg::flatten(path);
+        if filled {
+            return fill_aa(paths.into_iter().map(|c| (c, Some(false))).collect(), color, &|_| [0.5, 0.5], geo);
+        }
+        paths.iter_mut().for_each(|c| nanovg::wind(c, None));
+        for strip in nanovg::expand_stroke(&mut paths, width, cap, join, 10.0) {
+            strip_triangles(&strip, &vertex, geo);
+        }
+        Ok::<(), String>(())
     };
     put(&scene_path(outlines, m), false)?;
     let contours: Vec<_> = outlines.iter().filter(|o| o.knots.len() > 1).collect();
