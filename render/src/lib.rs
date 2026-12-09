@@ -9,7 +9,7 @@ pub mod ffi;
 pub mod scripts;
 pub mod shapes;
 
-use am_core::model::eval::{Affine, Env, TransformValue};
+use am_core::model::eval::{Affine, Env, TransformValue, frame_middle_ms, frame_number, retime_nested};
 use am_core::model::shape::GradientType;
 use am_core::model::{Color, ElementKind, FillType, MediaFillMode, Scene, SceneElement};
 use effects::{EffectDef, Iterations, LayerSpace, ParamKind, TexSrc, UValue};
@@ -47,6 +47,15 @@ impl Frame {
     }
 }
 
+/// When a scene is drawn: `ms` on its timeline, its frame rate, and the root scene's, which sets
+/// the previous-frame step (`RenderEnvironment.rootFPHS`).
+#[derive(Clone, Copy)]
+struct At {
+    ms: i64,
+    fphs: i32,
+    root_fphs: i32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Vertex {
@@ -70,38 +79,56 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) color: vec4<f32>, 
 }
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
-// AM's assets/shaders/grad_{linear,radial,sweep}.frag. `kind.x` is 0 for no gradient, else 1 to 3;
-// `ends` holds start.xy and end.xy, 0..1 over the layer bounds as `uv` is.
+// `kind.x`: 0 the texture times the vertex color; 1 to 3 AM's assets/shaders/grad_{linear,radial,
+// sweep}.frag; 4 tex2d_solid.frag and 5 to 7 tex2d_grad_{linear,radial,sweep}.frag, which paint
+// over a group's texture with opacity `kind.y`. `ends` holds start.xy and end.xy, 0..1 over the
+// layer bounds as `uv` is.
 struct Grad { kind: vec4<f32>, ends: vec4<f32>, color_start: vec4<f32>, color_end: vec4<f32> };
 @group(0) @binding(2) var<uniform> grad: Grad;
-fn gradient(st: vec2<f32>) -> vec4<f32> {
+fn ramp(st: vec2<f32>, kind: f32) -> vec4<f32> {
     let start = grad.ends.xy;
     let end = grad.ends.zw;
     var f: f32;
-    if grad.kind.x == 1.0 {
+    if kind == 1.0 || kind == 5.0 {
         let b = end - start;
         let p = clamp(dot(st - start, b) / dot(b, b), 0.0, 1.0) * b + start;
         f = smoothstep(0.0, 1.0, distance(p, start) / distance(end, start));
-    } else if grad.kind.x == 2.0 {
+    } else if kind == 2.0 || kind == 6.0 {
         f = smoothstep(0.0, 1.0, distance(st, start) / distance(end, start));
     } else {
         let xy = st - start;
         let zw = end - start;
-        // GLSL atan(y, x) with y = x component, as AM writes it; GLSL mod floors.
-        let a = (atan2(xy.x, xy.y) - atan2(zw.x, zw.y)) + 6.28;
-        f = (a - 6.28 * floor(a / 6.28)) / 6.28;
+        // GLSL atan(y, x) with y = x component, as AM writes it.
+        let a = atan2(xy.x, xy.y) - atan2(zw.x, zw.y);
+        if kind == 3.0 {
+            // GLSL mod floors.
+            let m = a + 6.28;
+            f = (m - 6.28 * floor(m / 6.28)) / 6.28;
+        } else {
+            f = (a + 3.14) / 6.28;
+        }
     }
     return mix(grad.color_start, grad.color_end, f);
 }
 @fragment fn fs(v: VOut) -> @location(0) vec4<f32> {
-    if grad.kind.x != 0.0 {
-        return gradient(v.uv);
+    let kind = grad.kind.x;
+    if kind >= 1.0 && kind <= 3.0 {
+        return ramp(v.uv, kind);
     }
     // `fit` leaves part of the bounds outside the image.
     if any(v.uv < vec2<f32>(0.0)) || any(v.uv > vec2<f32>(1.0)) {
         return vec4<f32>(0.0);
     }
-    return textureSampleLevel(image, smp, v.uv, 0.0) * v.color;
+    let dst = textureSampleLevel(image, smp, v.uv, 0.0);
+    if kind == 0.0 {
+        return dst * v.color;
+    }
+    // AM's group quad runs `st` up from the bottom edge.
+    var src = grad.color_start;
+    if kind > 4.0 {
+        src = ramp(vec2<f32>(v.uv.x, 1.0 - v.uv.y), kind);
+    }
+    return (src * dst.a + dst * (1.0 - src.a) * vec4<f32>(1.0, 1.0, 1.0, dst.a)) * grad.kind.y;
 }
 "#;
 
@@ -171,6 +198,8 @@ struct Layer<'a> {
     image: Option<(&'a str, MediaFillMode)>,
     /// The fill shader's `Grad` uniform; all zero for fills without a gradient.
     gradient: [f32; 16],
+    /// A group's scene and when to draw it; its frame is the fill texture.
+    group: Option<(&'a Scene, At)>,
 }
 
 pub struct Renderer {
@@ -248,19 +277,26 @@ impl Renderer {
         if w == 0 || h == 0 {
             return Err(format!("scene size {w}x{h}"));
         }
-        use wgpu::TextureUsages as U;
-        let canvas = new_texture(&self.device, w, h, 1, U::RENDER_ATTACHMENT | U::COPY_SRC);
-        let canvas_view = canvas.create_view(&Default::default());
         let bg = scene.background;
         let clear = wgpu::Color { r: (bg.r * bg.a) as f64, g: (bg.g * bg.a) as f64, b: (bg.b * bg.a) as f64, a: bg.a as f64 };
         let mut enc = self.device.create_command_encoder(&Default::default());
-        render_pass(&mut enc, &canvas_view, None, wgpu::LoadOp::Clear(clear), |_| {});
         let mut skipped = Vec::new();
+        let at = At { ms: time_ms, fphs: scene.fphs, root_fphs: scene.fphs };
+        let canvas = self.draw_scene(&mut enc, scene, assets, at, clear, &mut skipped)?;
+        self.read(enc, &canvas, skipped)
+    }
+
+    /// `scene`'s frame at `at` into a new texture of the scene's size, cleared to `clear` first.
+    fn draw_scene(&self, enc: &mut wgpu::CommandEncoder, scene: &Scene, assets: &Assets, at: At, clear: wgpu::Color, skipped: &mut Vec<String>) -> Result<wgpu::Texture, String> {
+        use wgpu::TextureUsages as U;
+        let (w, h) = (scene.width.max(1) as u32, scene.height.max(1) as u32);
+        let canvas = new_texture(&self.device, w, h, 1, U::RENDER_ATTACHMENT | U::COPY_SRC | U::TEXTURE_BINDING);
+        render_pass(enc, &canvas.create_view(&Default::default()), None, wgpu::LoadOp::Clear(clear), |_| {});
         // Clipping-mask layers are drawn by the layer they clip to.
         for i in (0..scene.elements.len()).filter(|&i| !scene.elements[i].clipping_mask) {
-            self.draw_element(&mut enc, scene, assets, time_ms, i, &canvas, &canvas, &mut skipped)?;
+            self.draw_element(enc, scene, assets, at, i, &canvas, &canvas, skipped)?;
         }
-        self.read(enc, &canvas, skipped)
+        Ok(canvas)
     }
 
     /// `renderWithEffectsInternal`: element `i`, clipped to it the clipping-mask layers right above
@@ -272,14 +308,14 @@ impl Renderer {
         enc: &mut wgpu::CommandEncoder,
         scene: &Scene,
         assets: &Assets,
-        t_ms: i64,
+        at: At,
         i: usize,
         dst: &wgpu::Texture,
         canvas: &wgpu::Texture,
         skipped: &mut Vec<String>,
     ) -> Result<(), String> {
         let clips: Vec<usize> = (i + 1..scene.elements.len()).take_while(|&j| scene.elements[j].clipping_mask).collect();
-        let Some(layer) = prepare(&scene.elements[i], scene, assets, t_ms, !clips.is_empty(), skipped)? else { return Ok(()) };
+        let Some(layer) = prepare(&scene.elements[i], assets, at, !clips.is_empty(), skipped)? else { return Ok(()) };
         let (w, h) = (scene.width as u32, scene.height as u32);
         let image = match layer.image {
             Some((uri, mode)) => match self.image(uri) {
@@ -290,16 +326,27 @@ impl Renderer {
                     return Ok(());
                 }
             },
-            None => None,
+            None => match layer.group {
+                // `NestedSceneElementTypeImpl.render`: at depth > 1 AM clears to the background as
+                // stored, not premultiplied.
+                // shortcut: drawn at the group scene's own size, as `fixedResolution` does;
+                // `dynamicResolution` draws at the size on screen, which is sharper when scaled up.
+                Some((inner, at)) => {
+                    let bg = inner.background;
+                    let clear = wgpu::Color { r: bg.r as f64, g: bg.g as f64, b: bg.b as f64, a: bg.a as f64 };
+                    Some((Rc::new(self.draw_scene(enc, inner, assets, at, clear, skipped)?), MediaFillMode::Stretch))
+                }
+                None => None,
+            },
         };
         let b = layer.bounds;
         let ba = (b[2] - b[0]) / (b[3] - b[1]);
         let content = self.draw_fill(enc, &layer.geo, image.as_ref().map(|(t, m)| (&**t, *m, ba)), &layer.gradient, w, h);
-        let out = self.run_effects(enc, &layer, scene, assets, t_ms, content, canvas, skipped);
+        let out = self.run_effects(enc, &layer, scene, assets, at.ms, content, canvas, skipped);
         let out_view = out.create_view(&Default::default());
         for j in clips {
             let clip = new_texture(&self.device, w, h, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
-            self.draw_element(enc, scene, assets, t_ms, j, &clip, canvas, skipped)?;
+            self.draw_element(enc, scene, assets, at, j, &clip, canvas, skipped)?;
             self.composite(enc, &clip, &out_view, 1.0, CLIP);
         }
         self.composite(enc, &out, &dst.create_view(&Default::default()), layer.tv.opacity, layer.mode);
@@ -808,18 +855,36 @@ fn kind_name(k: &ElementKind) -> &'static str {
     }
 }
 
-/// The element's fill geometry and transform at `t_ms`, or `None` when it draws nothing here.
+/// The element's fill geometry and transform at `at`, or `None` when it draws nothing here.
 /// `clipped`: clipping-mask layers follow it.
-fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, clipped: bool, skipped: &mut Vec<String>) -> Result<Option<Layer<'a>>, String> {
+fn prepare<'a>(e: &'a SceneElement, assets: &Assets, at: At, clipped: bool, skipped: &mut Vec<String>) -> Result<Option<Layer<'a>>, String> {
+    let t_ms = at.ms;
     let visible = !e.hidden && (e.start_time as i64) <= t_ms && t_ms < e.end_time as i64;
     // Audio and null layers draw nothing in AM either.
     if !visible || matches!(e.kind, ElementKind::Audio | ElementKind::NullObject) {
         return Ok(None);
     }
     let name = format!("{} `{}`", kind_name(&e.kind), e.label);
-    let ElementKind::Shape { live, properties, path } = &e.kind else {
-        skipped.push(format!("{name}: layer type not rendered yet"));
-        return Ok(None);
+    let group = match &e.kind {
+        ElementKind::Shape { .. } => None,
+        ElementKind::Nested { scene: inner, .. } => {
+            // `NestedSceneElementTypeImpl.render` draws nothing for a scene shorter than half a frame.
+            let total = inner.elements.iter().map(|c| c.end_time).max().unwrap_or(0);
+            if total < 50_000 / at.fphs.max(1) {
+                return Ok(None);
+            }
+            let middle = frame_middle_ms(frame_number(t_ms as i32, at.fphs), at.fphs);
+            let r = retime_nested(e, inner, middle, at.fphs);
+            if !r.render {
+                return Ok(None);
+            }
+            let ms = r.frame as i64 * 100_000 / r.fphs.max(1) as i64;
+            Some((&**inner, At { ms, fphs: r.fphs, root_fphs: at.root_fphs }))
+        }
+        _ => {
+            skipped.push(format!("{name}: layer type not rendered yet"));
+            return Ok(None);
+        }
     };
     let mut skip = |what: String| skipped.push(format!("{name}: {what}"));
     if e.parent.is_some() {
@@ -838,9 +903,14 @@ fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, c
     if e.borders.iter().any(|b| b.enabled) || e.stroke.as_ref().is_some_and(|s| s.enabled) || e.shadow.as_ref().is_some_and(|s| s.enabled) {
         skip("border / stroke / shadow".into());
     }
-    let env = Env::for_element(e, t_ms, scene.fphs);
+    let env = Env::for_element(e, t_ms, at.root_fphs);
     let color = e.fill_color.at(&env);
     let image = match e.fill_type {
+        _ if group.is_some() => match e.fill_type {
+            // AM draws a group's frame only with these fills.
+            FillType::Intrinsic | FillType::Color | FillType::Gradient => None,
+            _ => return Ok(None),
+        },
         FillType::Color => None,
         FillType::None => return Ok(None),
         // `renderMediaFill`: the image wins over the video.
@@ -860,13 +930,20 @@ fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, c
     };
     // shortcut: AM takes a path shape's bounds at time 0; here they are taken at `t_ms`. Only
     // differs for animated path knots.
-    let outlines = match live {
-        Some(id) if assets.has_shape(id) => vec![assets.live_outline(id, properties, &env)?],
-        Some(id) => {
+    let outlines = match &e.kind {
+        // The group's quad: its scene's size, centered on the layer origin.
+        ElementKind::Nested { scene: inner, .. } => {
+            let (w, h) = (inner.width as f32 * 0.5, inner.height as f32 * 0.5);
+            let k = |x, y| shapes::Knot { p: [x, y], handle_in: None, handle_out: None };
+            vec![Outline { knots: vec![k(-w, -h), k(w, -h), k(w, h), k(-w, h)], closed: true, exclude: false }]
+        }
+        ElementKind::Shape { live: Some(id), properties, .. } if assets.has_shape(id) => vec![assets.live_outline(id, properties, &env)?],
+        ElementKind::Shape { live: Some(id), .. } => {
             skip(format!("unknown live shape {id}"));
             return Ok(None);
         }
-        None => shapes::path_outline(path, &env),
+        ElementKind::Shape { path, .. } => shapes::path_outline(path, &env),
+        _ => unreachable!(),
     };
     let bounds = bounds(&outlines);
     let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
@@ -878,7 +955,7 @@ fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, c
         // `renderWithEffectsNoReverseInterpolation`: the previous frame's scripted transform first,
         // then this frame's script-only effects (whose `prevFrameTime` is this frame, as in AM),
         // then the scripts of shader effects.
-        let fphs = scene.fphs;
+        let fphs = at.fphs;
         let frame = t_ms * fphs as i64 / 100_000;
         let mut before = ElState { tv: prev, fill: e.fill_color.at(&prev_env), disabled: HashMap::new() };
         let at_prev = Clock { time: env.previous_time, prev_time: env.previous_time, frame: frame - 1, fphs };
@@ -903,9 +980,28 @@ fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, c
     let a = c.a * o;
     let mut geo = VertexBuffers::new();
     let m = tv.matrix();
-    let paint = if image.is_some() { [a; 4] } else { [c.r * a, c.g * a, c.b * a, a] };
+    let paint = match (image.is_some(), group.is_some()) {
+        (true, _) => [a; 4],
+        (_, true) => [o; 4],
+        _ => [c.r * a, c.g * a, c.b * a, a],
+    };
     let mut gradient = [0.0; 16];
-    if e.fill_type == FillType::Gradient {
+    let pm = |c: Color| [c.r * c.a, c.g * c.a, c.b * c.a, c.a];
+    if group.is_some() && e.fill_type != FillType::Intrinsic {
+        // `tex2d_solid` / `tex2d_grad_*`: premultiplied colors, opacity applied after.
+        let g = &e.gradient;
+        gradient[0] = match (e.fill_type, g.kind) {
+            (FillType::Color, _) => 4.0,
+            (_, GradientType::Linear) => 5.0,
+            (_, GradientType::Radial) => 6.0,
+            (_, GradientType::Sweep) => 7.0,
+        };
+        gradient[1] = o;
+        gradient[4..8].copy_from_slice(&[g.start[0], g.start[1], g.end[0], g.end[1]]);
+        let (c0, c1) = if e.fill_type == FillType::Color { (c, c) } else { (g.start_color, g.end_color) };
+        gradient[8..12].copy_from_slice(&pm(c0));
+        gradient[12..16].copy_from_slice(&pm(c1));
+    } else if e.fill_type == FillType::Gradient {
         // `ShapeElementTypeImpl.render` -> `dO`: premultiplied colors times the paint opacity,
         // which leaves out the fill color's alpha.
         let g = &e.gradient;
@@ -922,7 +1018,7 @@ fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, c
     }
     let to_local = effects::invert(&m);
     let span = [size[0].max(f32::EPSILON), size[1].max(f32::EPSILON)];
-    let uv = |p: [f32; 2]| match image.is_some() || gradient[0] != 0.0 {
+    let uv = |p: [f32; 2]| match image.is_some() || group.is_some() || gradient[0] != 0.0 {
         true => {
             let q = to_local.apply(p);
             [(q[0] - bounds[0]) / span[0], (q[1] - bounds[1]) / span[1]]
@@ -930,7 +1026,7 @@ fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, c
         false => [0.5, 0.5],
     };
     fill(&outlines, &m, paint, &uv, &mut geo)?;
-    Ok(Some(Layer { e, name, geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, gradient }))
+    Ok(Some(Layer { e, name, geo, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, gradient, group }))
 }
 
 /// Control-point bounds, as Android's `Path.computeBounds` gives them.

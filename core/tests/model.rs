@@ -244,3 +244,30 @@ c</property></effect>
         assert!(once.contains(part), "missing {part}\n{once}");
     }
 }
+
+#[test]
+fn nested_scenes_retime_like_am() {
+    use am_core::model::ElementKind;
+    use am_core::model::eval::{Retimed, retime_nested};
+    let group = |end: i32, retime: &str| {
+        let src = format!(
+            r#"<scene fps="30"><embedScene id="1" startTime="0" endTime="{end}"><scene fps="30" retime="{retime}"><shape id="2" startTime="0" endTime="2000" /></scene></embedScene></scene>"#
+        );
+        read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap().0.elements.remove(0)
+    };
+    let at = |e: &am_core::model::SceneElement, ms| {
+        let ElementKind::Nested { scene, .. } = &e.kind else { panic!() };
+        retime_nested(e, scene, ms, 3000)
+    };
+    // Off: the scene's own time. The frame rate is 16 times the parent's, times 2 here because
+    // the group is twice as long as its scene.
+    let off = group(4000, "off");
+    assert_eq!(at(&off, 500), Retimed { fphs: 96000, frame: 480, render: true });
+    assert_eq!(at(&off, 3500), Retimed { fphs: 96000, frame: 1919, render: true }, "held on the last ms");
+    // Twice as long: the frame rate doubles; stretch spreads 1983 ms of scene over 3983 ms.
+    assert_eq!(at(&group(4000, "stretch"), 2000), Retimed { fphs: 96000, frame: 948, render: true });
+    // Loop: 2984 ms local time wraps at 1983 ms to 1001 ms; 2.5 times as long rounds up to 4.
+    assert_eq!(at(&group(5000, "loop"), 3000), Retimed { fphs: 192000, frame: 1921, render: true });
+    // Blank: nothing past the scene's end.
+    assert!(!at(&group(4000, "blank"), 3000).render);
+}

@@ -387,3 +387,36 @@ fn am_reference_frames_match_when_present() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+#[test]
+fn groups_draw_their_scene() {
+    let Some(assets) = assets() else { return };
+    let group = |id: i32, x: i32, fill: &str| {
+        format!(
+            r##"<embedScene id="{id}" startTime="0" endTime="1000" {fill}>
+              <transform><location value="{x}.0,50.0,0.0" /></transform>
+              <scene width="100" height="100" fps="30" bgcolor="#00000000" retime="off">
+                <shape id="{}" startTime="0" endTime="500" fillType="color" s=".rect">
+                  <transform><location value="50.0,50.0,0.0" /></transform>
+                  <fillColor value="#ffff0000" />
+                  <property name="size" type="vec2" value="20.0,20.0" />
+                </shape>
+              </scene></embedScene>"##,
+            id + 10
+        )
+    };
+    let src = format!(
+        r##"<scene width="200" height="100" fps="30" bgcolor="#ff000000">{}{}</scene>"##,
+        group(1, 50, r#"fillType="intrinsic""#),
+        group(2, 150, r##"fillType="color"><fillColor value="#ff00ff00" /"##),
+    );
+    let (scene, unread) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    // At 700 ms the inner shape has ended, but `retime="off"` holds the scene's last ms.
+    let f = Renderer::new().unwrap().render(&scene, &assets, 700).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    assert_eq!(f.pixel(50, 50), [255, 0, 0, 255], "intrinsic: the scene as drawn");
+    assert_eq!(f.pixel(25, 50), [0, 0, 0, 255], "outside the inner rect");
+    assert_eq!(f.pixel(150, 50), [0, 255, 0, 255], "color: the fill over the scene's coverage");
+    assert_eq!(f.pixel(125, 50), [0, 0, 0, 255], "color leaves uncovered parts clear");
+}

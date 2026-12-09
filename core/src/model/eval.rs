@@ -252,6 +252,106 @@ pub fn frame_time_ms(frame: i64, fphs: i32) -> i64 {
     frame * 100_000 / fphs as i64
 }
 
+/// `TimeKt.frameNumberFromTime`.
+pub fn frame_number(ms: i32, fphs: i32) -> i32 {
+    (ms as i64 * fphs as i64 / 100_000) as i32
+}
+
+/// `TimeKt.timeFromFrameNumber`: the middle of frame `frame`.
+pub fn frame_middle_ms(frame: i32, fphs: i32) -> i32 {
+    ((frame as i64 * 100_000 + 50_000) / fphs.max(1) as i64) as i32
+}
+
+/// Kotlin `Double.roundToInt` (half up, clamped); AM would throw on NaN.
+fn round_to_int(x: f64) -> i32 {
+    if x.is_nan() { 0 } else { (x + 0.5).floor().clamp(i32::MIN as f64, i32::MAX as f64) as i32 }
+}
+
+/// What `NestedSceneElementKt.retimeNestedScene` gives: the group's scene renders frame `frame`
+/// at `fphs`, when `render` holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Retimed {
+    pub fphs: i32,
+    pub frame: i32,
+    pub render: bool,
+}
+
+/// `NestedSceneElementKt.retimeNestedScene` for group `e`, whose scene is `nested`, at `ms` on
+/// the parent timeline (`fphs` frames per hundred seconds). Wrapping integer math is Java's.
+pub fn retime_nested(e: &SceneElement, nested: &super::Scene, ms: i32, fphs: i32) -> Retimed {
+    use super::scene::Retime;
+    let total = nested.elements.iter().map(|c| c.end_time).max().unwrap_or(0);
+    let end_dur = e.end_time - e.start_time;
+    let local = (ms as f64 - e.start_time as f64)
+        - (frame_middle_ms(frame_number(ms, fphs), fphs) - (frame_number(ms, fphs) as i64 * 100_000 / fphs.max(1) as i64) as i32) as f64;
+    let el_frames = frame_number(e.end_time, fphs) - frame_number(e.start_time, fphs);
+    let nested_frames = frame_number(e.start_time.wrapping_add(total), fphs) - frame_number(e.start_time, fphs);
+    let matches = nested_frames == el_frames;
+    let (d5, d6) = (end_dur as f64, total as f64);
+    // `Iz.fL.wgr`: the next power of two.
+    let pow2 = |n: i32| {
+        let mut v = n.wrapping_sub(1);
+        v |= v >> 1;
+        v |= v >> 2;
+        v |= v >> 4;
+        v |= v >> 8;
+        v |= v >> 16;
+        v.wrapping_add(1)
+    };
+    let dur_factor = pow2(round_to_int((d5 / d6).max(1.0).ceil()));
+    // AM throws when the speed is keyframed; the first value stands in.
+    let speed = e.speed_map.keyframes.first().map_or(1.0, |k| k.value);
+    let speed_factor = (if speed < 0.99999 { round_to_int((1.0 / speed.max(1e-6)) as f64) } else { 1 }).max(1);
+    let new_fphs = fphs.wrapping_mul(dur_factor).wrapping_mul(speed_factor).wrapping_mul(16).min(192_000);
+    if nested.retime == Retime::Off {
+        let t = ((ms - e.start_time) as f32 * speed + e.in_time as f32 + 0.5).floor() as i32;
+        let frame = frame_number(t.min(total - 1), new_fphs);
+        return Retimed { fphs: new_fphs, frame, render: total > 0 };
+    }
+    let max_frac = frame_middle_ms(frame_number(total - 1, nested.fphs), nested.fphs) as f64 / d6;
+    let in_mark = nested.retime_in.max(0);
+    let out_mark = if nested.retime_out == 0 || nested.retime_out < in_mark { total } else { total.min(nested.retime_out) };
+    let (d7, d10) = if in_mark > out_mark || (in_mark == 0 && out_mark == 0) {
+        (max_frac, 0.0)
+    } else {
+        ((out_mark as f64 / d6).min(max_frac), in_mark as f64 / d6)
+    };
+    let (d8, sp) = (d7 - d10, speed as f64);
+    let d9 = d8 * d6;
+    let (mut start_margin, mut end_margin) = (d10 * d6 / sp, (d6 - d7 * d6) / sp);
+    if d5 - start_margin - end_margin < 0.0 {
+        // Both margins take the start's share, as in AM.
+        let share = start_margin / (start_margin + end_margin);
+        (start_margin, end_margin) = (d5 * share, d5 * share);
+    }
+    let local_end = d5 - end_margin;
+    let mid = (local_end - start_margin).max(0.5);
+    let middle = || match nested.retime {
+        Retime::Stretch => d10 + (local - start_margin) / mid * d8,
+        Retime::Freeze | Retime::Blank => (d10 + (local - start_margin) * sp / d6).min(d7),
+        Retime::Loop => d10 + ((local - start_margin) * sp % d9) / d6,
+        Retime::LoopStretch => {
+            let k = mid / round_to_int(mid / (d9 + 1.0) * sp).max(1) as f64;
+            d10 + ((local - start_margin) % k) / k * d9 / d6
+        }
+        Retime::Off => unreachable!(),
+    };
+    let frac = if !matches && nested.retime != Retime::Blank {
+        if local > start_margin {
+            if local >= local_end && end_margin > 0.0 { (local - local_end) / end_margin * (1.0 - d7) + d7 } else { middle() }
+        } else if start_margin == 0.0 {
+            0.0
+        } else {
+            local / start_margin * d10
+        }
+    } else {
+        let f = local / d6;
+        if f > 1.0 { -1.0 } else { f }
+    };
+    let t = if frac < 0.0 { total + 1_000_000 } else { round_to_int(frac.min(max_frac) * d6) };
+    Retimed { fphs: new_fphs, frame: frame_number(t, new_fphs), render: frac >= 0.0 }
+}
+
 impl Env {
     /// `scene_ms` on the element's parent timeline; `root_fphs` sets the previous-frame step.
     pub fn for_element(e: &SceneElement, scene_ms: i64, root_fphs: i32) -> Env {
