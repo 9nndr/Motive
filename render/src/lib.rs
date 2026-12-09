@@ -121,6 +121,10 @@ fn ramp(st: vec2<f32>, kind: f32) -> vec4<f32> {
 @fragment fn fs(v: VOut) -> @location(0) vec4<f32> {
     let kind = grad.kind.x;
     if kind >= 1.0 && kind <= 3.0 {
+        // AM paints the gradient as a quad over the bounds, clipped by the outline's stencil.
+        if any(v.uv < vec2<f32>(-1e-5)) || any(v.uv > vec2<f32>(1.0 + 1e-5)) {
+            discard;
+        }
         return ramp(v.uv, kind);
     }
     if kind == 8.0 {
@@ -606,7 +610,8 @@ impl Renderer {
                     ElementKind::Text(_) => [TEXT_SPACING, TEXT_TRANSFORM, PROGRESS].contains(&fx.id.as_str()),
                     ElementKind::Shape { .. } => fx.id == PROGRESS,
                     _ => false,
-                } || fx.id.starts_with(repeat::REPEAT);
+                } || fx.id.starts_with(repeat::REPEAT)
+                    || fx.id == TIME_QUANT;
                 if def.scripts.is_empty() && !drawn {
                     skip("app-code effect, not run yet");
                 }
@@ -1109,7 +1114,25 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     // `TextElementTypeImpl` strokes its glyph outlines through `StrokeKt.drawStroke` too.
     let path_stroke = e.stroke.as_ref().filter(|s| s.enabled && (shape || text.is_some()));
     let centered: Vec<_> = e.borders.iter().filter(|b| b.enabled && b.direction == Direction::Centered && shape).collect();
-    let env = Env::for_element(e, t_ms, at.root_fphs);
+    let raw = Env::for_element(e, t_ms, at.root_fphs);
+    // `RenderEnvironmentTimeQuant`: timequant holds the layer at the middle of each 1/stepsPerSecond
+    // s, counted from the layer's start, while the frame number steps the same way counted from the
+    // scene's start. Scripts and the previous frame's transform keep the time as it is.
+    let step = fx_param(e, assets, &raw, TIME_QUANT, "stepsPerSecond").map(|v| 1.0 / v[0] as f64);
+    let hold = |s: f64, d: f64| s - s % d + d * 0.5;
+    let (env, frame_q) = match step {
+        Some(d) => {
+            let q = |t: f32| (hold(t as f64 * raw.duration_s, d) / raw.duration_s) as f32;
+            let s = frame_middle_ms(frame_number(t_ms as i32, at.fphs), at.fphs) as f64 / 1000.0;
+            (Env { time: q(raw.time), previous_time: q(raw.previous_time), ..raw }, frame_number((hold(s, d) * 1000.0).round() as i32, at.fphs))
+        }
+        None => (raw, frame_number(t_ms as i32, at.fphs)),
+    };
+    // The parent and the camera see the held time too.
+    let at_held = match step {
+        Some(_) => At { ms: e.start_time as i64 + (env.time as f64 * (e.end_time - e.start_time) as f64).round() as i64, ..at },
+        None => at,
+    };
     let color = e.fill_color.at(&env);
     // AM draws blank text, or text with neither fill nor stroke, as nothing.
     let blank = |s: &str| s.trim().is_empty() || (e.fill_type == FillType::None && path_stroke.is_none());
@@ -1207,7 +1230,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         _ => bounds(&outlines),
     };
     let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
-    let prev_env = Env { time: env.previous_time, ..env };
+    let prev_env = Env { time: raw.previous_time, ..raw };
     let mut prev = e.transform.at(&prev_env);
     let mut state = ElState { tv: e.transform.at(&env), fill: color, disabled: HashMap::new(), text: content(e) };
     let scripted = has_scripts(e, assets);
@@ -1219,16 +1242,16 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         let fphs = at.fphs;
         let frame = t_ms * fphs as i64 / 100_000;
         let mut before = ElState { tv: prev, fill: e.fill_color.at(&prev_env), disabled: HashMap::new(), text: content(e) };
-        let clock_prev = Clock { time: env.previous_time, prev_time: env.previous_time, frame: frame - 1, fphs };
+        let clock_prev = Clock { time: raw.previous_time, prev_time: raw.previous_time, frame: frame - 1, fphs };
         assets.run_scripts(e, Group::BeforeRepeat, &clock_prev, &prev, size, &mut before, &mut |_| {});
         // AM views the scripted previous frame through the parent and the camera; without scripts
         // only through the parent.
         prev = parented(scene, e, before.tv, assets, at_prev, &mut Vec::new(), &mut |_| {}).unwrap_or(before.tv);
         prev = through_camera(scene, assets, at_prev, prev, &mut |_| {}).unwrap_or(prev);
         let report = &mut |why: String| skipped.push(format!("{name}: {why}"));
-        let now = Clock { time: env.time, prev_time: env.time, frame, fphs };
+        let now = Clock { time: raw.time, prev_time: raw.time, frame, fphs };
         assets.run_scripts(e, Group::BeforeRepeat, &now, &prev, size, &mut state, report);
-        let now = Clock { prev_time: env.previous_time, ..now };
+        let now = Clock { prev_time: raw.previous_time, ..now };
         assets.run_scripts(e, Group::ShaderCoop, &now, &prev, size, &mut state, report);
     } else {
         prev = parented(scene, e, prev, assets, at_prev, &mut Vec::new(), &mut |_| {}).unwrap_or(prev);
@@ -1248,16 +1271,25 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     // `renderWithRepeat`: after the scripts, the parent and then the camera; a layer not in front of
     // the camera is hidden.
     let report = &mut |why: String| skipped.push(format!("{name}: {why}"));
-    let tv = parented(scene, e, state.tv, assets, at, &mut Vec::new(), report).unwrap_or(state.tv);
-    let Some(tv) = through_camera(scene, assets, at, tv, report) else { return Ok(None) };
+    let tv = parented(scene, e, state.tv, assets, at_held, &mut Vec::new(), report).unwrap_or(state.tv);
+    let Some(tv) = through_camera(scene, assets, at_held, tv, report) else { return Ok(None) };
     // A copy the repeats drew at another time takes the layer's transform and fill there.
     let base = |t: Option<&repeat::Time>| match t {
         None => (state.tv, state.fill),
         Some(t) => (e.transform.at(&t.env), e.fill_color.at(&t.env)),
     };
     let mut below = |env: &Env| below_contour(scene, i, assets, env);
-    let now = repeat::Time { env, ms: t_ms, frame: frame_number(t_ms as i32, at.fphs) };
+    let now = repeat::Time { env, ms: at_held.ms, frame: frame_q };
     let copies = repeat::copies(&mut repeat::Ctx { e, assets, fphs: at.fphs, now, base: &base, below: &mut below }, report);
+    if step.is_some() {
+        // shortcut: a group's frame and a video's frame are taken at the time as is; AM may hold
+        // them too. Upgrade when a project needs it.
+        for (yes, what) in [(group.is_some(), "a group"), (image.is_some_and(|i| i.1.is_some()), "a video fill")] {
+            if yes {
+                report(format!("timequant on a layer with {what}, drawn at the time as is"));
+            }
+        }
+    }
     if copies.iter().any(|c| c.time.is_some()) {
         // shortcut: these copies are drawn with the layer's group frame, video frame and script
         // results of now; AM takes them at the copy's time. Upgrade when a project needs it.
@@ -1308,10 +1340,6 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     let drawn = cut(&outlines, &env);
     // `texttransform`: the glyph contours in components, each drawn on its own.
     let per_part = match (e.effects.iter().find(|f| !f.hidden && f.id == TEXT_TRANSFORM), &layout, assets.effects.get(TEXT_TRANSFORM)) {
-        (Some(_), Some(_), _) if e.fill_type == FillType::Gradient => {
-            skipped.push(format!("{name}: texttransform on a gradient fill, not done yet"));
-            None
-        }
         (Some(fx), Some(l), Some(def)) => {
             let component = repeat::Params(effects::param_values(def, &fx.properties, &env)).int("component");
             Some((fx, def, text::components(drawn.clone(), component, l.space_width())))
@@ -1327,7 +1355,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         // full opacity; here they are painted into the layer and it is composited with its opacity,
         // which differs where copies overlap on a layer below opacity 1.
         // shortcut: with the layer at opacity 0 now, a copy from a time it showed stays hidden.
-        let (cenv, cat) = copy.time.map_or((env, at), |t| (t.env, At { ms: t.ms, ..at }));
+        let (cenv, cat) = copy.time.map_or((env, at_held), |t| (t.env, At { ms: t.ms, ..at }));
         let (btv, own_fill) = base(copy.time.as_ref());
         let own = copy.mods.apply(btv);
         let ctv = parented(scene, e, own, assets, cat, &mut Vec::new(), &mut |_| {}).unwrap_or(own);
@@ -1341,6 +1369,9 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
                 at_time = cut(&full, &cenv);
                 (&at_time, crate::bounds(&full))
             }
+            // Text drawn from its outlines takes a gradient over the glyphs' control point bounds
+            // (`Path.computeBounds` before any trim), and texttransform's groups only clip it.
+            _ if text.is_some() && !textured => (&drawn, text::hull_bounds(&outlines)),
             _ => (&drawn, bounds),
         };
         let span = [(bounds[2] - bounds[0]).max(f32::EPSILON), (bounds[3] - bounds[1]).max(f32::EPSILON)];
@@ -1466,6 +1497,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
 }
 
 const PROGRESS: &str = "com.alightcreative.effects.drawing.progress";
+const TIME_QUANT: &str = "com.alightcreative.effects.timequant";
 const TAPER: &str = "com.alightcreative.effects.drawing.stroketaper";
 const STROKE_COLOR: &str = "com.alightcreative.effects.drawing.strokecolor";
 const TEXT_SPACING: &str = "com.alightcreative.effects.textspacing";

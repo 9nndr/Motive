@@ -223,7 +223,7 @@ fn unsupported_parts_are_reported() {
       <shape id="1" startTime="0" endTime="9" fillType="intrinsic" s=".rect" />
       <shape id="2" startTime="0" endTime="9" s=".rect" blending="mask">
         <effect id="com.alightcreative.effects.blur" />
-        <effect id="com.alightcreative.effects.timequant" />
+        <effect id="com.alightcreative.effects.drawing.stroketaper" />
         <effect id="com.alightcreative.effect.growparts" />
         <effect id="com.alightcreative.effects.cube2" />
       </shape>
@@ -236,7 +236,7 @@ fn unsupported_parts_are_reported() {
         [
             "shape ``: Intrinsic fill",
             "shape ``: effect com.alightcreative.effects.blur: not in assets",
-            "shape ``: effect com.alightcreative.effects.timequant: app-code effect, not run yet",
+            "shape ``: effect com.alightcreative.effects.drawing.stroketaper: app-code effect, not run yet",
             "shape ``: effect com.alightcreative.effect.growparts: built-in script com.alightcreative.script.growparts, not run yet",
             "shape ``: effect com.alightcreative.effects.cube2: 3D vertex shader, not run yet",
             "text `hello`: font missing.ttf not in the assets' fonts folder",
@@ -737,4 +737,27 @@ fn time_repeats_draw_the_layer_earlier() {
         let got = f.pixel(x, y);
         assert!(near(got, want), "({x}, {y}): {got:?}, want {want:?}");
     }
+}
+
+#[test]
+fn timequant_holds_the_layer_mid_step() {
+    let Some(assets) = assets() else { return };
+    let frame = |fx: &str, ms| {
+        let src = format!(
+            r##"<scene width="120" height="20" fps="30" bgcolor="#ff000000">
+        <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location><kf t="0" v="10.0,10.0,0.0" /><kf t="1" v="110.0,10.0,0.0" /></location></transform>
+        <fillColor value="#ffff0000" />
+        <property name="size" type="vec2" value="4.0,4.0" />{fx}</shape></scene>"##
+        );
+        let (scene, unread) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+        assert!(unread.is_empty(), "{unread:?}");
+        let f = Renderer::new().unwrap().render(&scene, &assets, ms).unwrap();
+        assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+        f.rgba
+    };
+    // 4 steps a second: 600 ms falls in the step from 500 to 750, held at 625.
+    let quant = r#"<effect id="com.alightcreative.effects.timequant"><property name="stepsPerSecond" type="float" value="4.0" /></effect>"#;
+    assert!(frame(quant, 600) == frame("", 625));
+    assert!(frame(quant, 600) != frame("", 600));
 }
