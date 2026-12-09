@@ -1,0 +1,194 @@
+//! Live shapes: AM's bundled `shapes/*.xml`, whose `getPath(params)` scripts run in QuickJS
+//! (spec 03 §3).
+
+use am_core::Document;
+use am_core::model::eval::Env;
+use am_core::model::{Contour, PropValue, Property, Vec2};
+use rquickjs::{Context, Function, Object, Runtime, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
+
+/// One knot in absolute layer coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Knot {
+    pub p: Vec2,
+    pub handle_in: Option<Vec2>,
+    pub handle_out: Option<Vec2>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outline {
+    pub knots: Vec<Knot>,
+    pub closed: bool,
+    /// A hole (path shapes only).
+    pub exclude: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Param {
+    Num(f64),
+    Bool(bool),
+    Vec2(Vec2),
+}
+
+struct ShapeDef {
+    params: Vec<(String, Param)>,
+    script: String,
+}
+
+/// Definitions loaded from an extracted AM `assets` folder.
+pub struct Assets {
+    shapes: HashMap<String, ShapeDef>,
+    pub effects: HashMap<String, crate::effects::EffectDef>,
+    pub(crate) runtime: Runtime,
+    contexts: RefCell<HashMap<String, Context>>,
+    /// Effect script contexts by effect id.
+    pub(crate) fx_contexts: RefCell<HashMap<String, Context>>,
+}
+
+impl Assets {
+    /// `dir` is the APK's `assets` folder; `shapes/` and `effects/` are read.
+    pub fn load(dir: &Path) -> Result<Assets, String> {
+        let mut shapes = HashMap::new();
+        let shape_dir = dir.join("shapes");
+        let entries = std::fs::read_dir(&shape_dir).map_err(|e| format!("{}: {e}", shape_dir.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|x| x != "xml") {
+                continue;
+            }
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let doc = Document::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            let root = doc.root().ok_or_else(|| format!("{}: empty", path.display()))?;
+            let Some(id) = root.attr("id") else { continue };
+            let mut params = Vec::new();
+            let mut script = String::new();
+            for c in root.elements() {
+                match c.name().as_str() {
+                    "params" => {
+                        for p in c.elements() {
+                            let (Some(pid), Some(d)) = (p.attr("id"), p.attr("default")) else { continue };
+                            let value = match p.name().as_str() {
+                                "point" => {
+                                    let v: Vec<f32> = d.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                                    if v.len() != 2 {
+                                        return Err(format!("{}: bad point default `{d}`", path.display()));
+                                    }
+                                    Param::Vec2([v[0], v[1]])
+                                }
+                                "switch" => Param::Bool(d == "true"),
+                                _ => Param::Num(d.trim().parse().map_err(|_| {
+                                    format!("{}: bad default `{d}` for `{pid}`", path.display())
+                                })?),
+                            };
+                            params.push((pid, value));
+                        }
+                    }
+                    "script" => script.push_str(&c.text()),
+                    _ => {}
+                }
+            }
+            shapes.insert(id, ShapeDef { params, script });
+        }
+        let runtime = Runtime::new().map_err(|e| e.to_string())?;
+        let effects = crate::effects::load(&dir.join("effects"))?;
+        Ok(Assets { shapes, effects, runtime, contexts: Default::default(), fx_contexts: Default::default() })
+    }
+
+    pub fn has_shape(&self, id: &str) -> bool {
+        self.shapes.contains_key(id)
+    }
+
+    /// Outline of live shape `id` with the element's parameter values at `env`; parameters the
+    /// file lacks take the definition default.
+    pub fn live_outline(&self, id: &str, props: &[Property], env: &Env) -> Result<Outline, String> {
+        let def = self.shapes.get(id).ok_or_else(|| format!("unknown live shape `{id}`"))?;
+        let mut contexts = self.contexts.borrow_mut();
+        if !contexts.contains_key(id) {
+            let ctx = Context::full(&self.runtime).map_err(|e| e.to_string())?;
+            ctx.with(|ctx| {
+                ctx.eval::<(), _>("var AM = { log: function () {} };")?;
+                ctx.eval::<(), _>(def.script.as_str())
+            })
+            .map_err(|e| format!("{id}: script failed: {e}"))?;
+            contexts.insert(id.to_owned(), ctx);
+        }
+        contexts[id].with(|ctx| {
+            let params = Object::new(ctx.clone())?;
+            for (name, default) in &def.params {
+                let given = props.iter().find(|p| &p.name == name).map(|p| &p.value);
+                let value = match (given, default) {
+                    (Some(PropValue::Float(k)), _) => Param::Num(k.at(env) as f64),
+                    (Some(PropValue::Int(i)), _) => Param::Num(*i as f64),
+                    (Some(PropValue::Bool(b)), _) => Param::Bool(*b),
+                    (Some(PropValue::Vec2(k)), _) => Param::Vec2(k.at(env)),
+                    (_, d) => d.clone(),
+                };
+                match value {
+                    Param::Num(n) => params.set(name.as_str(), n)?,
+                    Param::Bool(b) => params.set(name.as_str(), b)?,
+                    Param::Vec2([x, y]) => {
+                        let o = Object::new(ctx.clone())?;
+                        o.set("x", x)?;
+                        o.set("y", y)?;
+                        params.set(name.as_str(), o)?;
+                    }
+                }
+            }
+            let get_path: Function = ctx.globals().get("getPath")?;
+            let result: Value = get_path.call((params,))?;
+            Ok(script_outline(result))
+        })
+        .map_err(|e: rquickjs::Error| format!("{id}: getPath failed: {e}"))
+    }
+}
+
+fn pair(v: &Value) -> Option<Vec2> {
+    let a = v.as_array()?;
+    Some([a.get::<f64>(0).ok()? as f32, a.get::<f64>(1).ok()? as f32])
+}
+
+/// `cubicBSplineFromScriptResult`: `[x,y]` corners, `{p,in,out}` knots, `{closed}`.
+fn script_outline(result: Value) -> Outline {
+    let mut out = Outline { knots: Vec::new(), closed: true, exclude: false };
+    let Some(items) = result.as_array().cloned() else { return out };
+    for item in items.iter::<Value>().flatten() {
+        if let Some(p) = pair(&item) {
+            out.knots.push(Knot { p, handle_in: None, handle_out: None });
+        } else if let Some(o) = item.as_object() {
+            let get = |k: &str| o.get::<_, Value>(k).ok().and_then(|v| pair(&v));
+            if let Some(p) = get("p") {
+                out.knots.push(Knot { p, handle_in: get("in"), handle_out: get("out") });
+            } else if let Ok(c) = o.get::<_, bool>("closed") {
+                out.closed = c;
+            }
+        }
+    }
+    out
+}
+
+/// Outline of a path shape's contours at `env`; handles become absolute.
+pub fn path_outline(contours: &[Contour], env: &Env) -> Vec<Outline> {
+    contours
+        .iter()
+        .map(|c| Outline {
+            knots: c
+                .knots
+                .iter()
+                .map(|k| {
+                    let p = k.p.at(env);
+                    let abs = |h: &Option<am_core::model::Keyable<Vec2>>| {
+                        h.as_ref().map(|h| {
+                            let o = h.at(env);
+                            [p[0] + o[0], p[1] + o[1]]
+                        })
+                    };
+                    Knot { p, handle_in: abs(&k.handle_in), handle_out: abs(&k.handle_out) }
+                })
+                .collect(),
+            closed: c.closed,
+            exclude: c.exclude,
+        })
+        .collect()
+}

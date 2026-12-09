@@ -1,0 +1,744 @@
+//! Renders a scene frame to RGBA with wgpu.
+//!
+//! Each visible shape layer is drawn into its own texture, run through its shader effects
+//! (spec 04 Part B), and composited over the frame with its opacity. What is not drawn is listed
+//! in [`Frame::skipped`] instead of being drawn wrong without notice.
+
+pub mod effects;
+pub mod scripts;
+pub mod shapes;
+
+use am_core::model::eval::{Affine, Env, TransformValue};
+use am_core::model::{ElementKind, FillType, Scene, SceneElement};
+use effects::{EffectDef, Iterations, LayerSpace, ParamKind, TexSrc, UValue};
+use lyon_tessellation::math::point;
+use lyon_tessellation::path::Path;
+use lyon_tessellation::{BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers};
+use scripts::{Clock, ElState, Group};
+use shapes::{Assets, Outline};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use wgpu::util::DeviceExt;
+
+/// An RGBA8 image, straight (not premultiplied) alpha, plus what the renderer left out.
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub skipped: Vec<String>,
+}
+
+impl Frame {
+    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * self.width + x) * 4) as usize;
+        [self.rgba[i], self.rgba[i + 1], self.rgba[i + 2], self.rgba[i + 3]]
+    }
+
+    pub fn write_png(&self, path: &std::path::Path) -> Result<(), String> {
+        let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), self.width, self.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().map_err(|e| e.to_string())?;
+        w.write_image_data(&self.rgba).map_err(|e| e.to_string())
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Vertex {
+    /// Normalized device coordinates.
+    pos: [f32; 2],
+    /// Premultiplied RGBA.
+    color: [f32; 4],
+}
+
+const FILL_SHADER: &str = r#"
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) color: vec4<f32> };
+@vertex fn vs(@location(0) p: vec2<f32>, @location(1) c: vec4<f32>) -> VOut {
+    var o: VOut;
+    o.pos = vec4<f32>(p, 0.0, 1.0);
+    o.color = c;
+    return o;
+}
+@fragment fn fs(v: VOut) -> @location(0) vec4<f32> { return v.color; }
+"#;
+
+/// One triangle over the whole target. `acScreenNorm` runs 0 to 1 with y up, as in AM.
+const FULLSCREEN_SHADER: &str = r#"
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) screen_norm: vec2<f32> };
+@vertex fn fullscreen(@builtin(vertex_index) i: u32) -> VOut {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    var o: VOut;
+    o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+    o.screen_norm = p;
+    return o;
+}
+@group(0) @binding(0) var layer: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> opacity: vec4<f32>;
+@fragment fn composite(v: VOut) -> @location(0) vec4<f32> {
+    return textureLoad(layer, vec2<i32>(v.pos.xy), 0) * opacity.x;
+}
+"#;
+
+/// 4x MSAA as a stand-in for AM's anti-aliasing; edges will not match AM bit for bit.
+const SAMPLES: u32 = 4;
+/// AM blends in gamma space (no sRGB conversion), so targets are plain Unorm.
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const PREMUL: Option<wgpu::BlendState> = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+
+/// A compiled effect shader group: pipelines without and with premultiplied blending.
+struct Compiled {
+    prog: effects::Program,
+    layouts: [wgpu::BindGroupLayout; 2],
+    pipelines: [wgpu::RenderPipeline; 2],
+}
+
+type CompileResult = Result<Rc<Compiled>, String>;
+
+/// One shader-group run of an effect, as AM's chain lists them (spec 04 §B.6).
+struct Entry<'a> {
+    def: &'a EffectDef,
+    prog: Rc<Compiled>,
+    params: Rc<Vec<(String, UValue)>>,
+    /// `acIter`: the iteration index, or -1 when the effect does not iterate by parameter.
+    iter: i32,
+}
+
+/// A visible shape layer, ready to draw.
+struct Layer<'a> {
+    e: &'a SceneElement,
+    name: String,
+    geo: VertexBuffers<Vertex, u32>,
+    env: Env,
+    tv: TransformValue,
+    prev: TransformValue,
+    bounds: [f32; 4],
+    /// Shader groups the effect scripts turned off, by effect index.
+    disabled: HashMap<usize, Vec<i32>>,
+}
+
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    fill: wgpu::RenderPipeline,
+    composite: wgpu::RenderPipeline,
+    fullscreen: wgpu::ShaderModule,
+    sampler: wgpu::Sampler,
+    dummy: wgpu::Texture,
+    /// Compile results by effect id and shader group, failures included.
+    programs: RefCell<HashMap<(String, i32), CompileResult>>,
+}
+
+impl Renderer {
+    pub fn new() -> Result<Renderer, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .map_err(|e| format!("no GPU adapter: {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map_err(|e| format!("no GPU device: {e}"))?;
+        let wgsl = |label, src: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(src.to_owned().into()),
+            })
+        };
+        let fill_module = wgsl("fill", FILL_SHADER);
+        let fullscreen = wgsl("fullscreen", FULLSCREEN_SHADER);
+        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &attributes,
+        })];
+        let fill = pipeline(&device, None, (&fill_module, "vs", &buffers), (&fill_module, "fs"), PREMUL, SAMPLES);
+        let composite = pipeline(&device, None, (&fullscreen, "fullscreen", &[]), (&fullscreen, "composite"), PREMUL, 1);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let dummy = new_texture(&device, 1, 1, 1, wgpu::TextureUsages::TEXTURE_BINDING);
+        Ok(Renderer { device, queue, fill, composite, fullscreen, sampler, dummy, programs: Default::default() })
+    }
+
+    /// Renders the root scene at `time_ms` at its canvas size.
+    pub fn render(&self, scene: &Scene, assets: &Assets, time_ms: i64) -> Result<Frame, String> {
+        let (w, h) = (scene.width as u32, scene.height as u32);
+        if w == 0 || h == 0 {
+            return Err(format!("scene size {w}x{h}"));
+        }
+        use wgpu::TextureUsages as U;
+        let canvas = new_texture(&self.device, w, h, 1, U::RENDER_ATTACHMENT | U::COPY_SRC);
+        let canvas_view = canvas.create_view(&Default::default());
+        let bg = scene.background;
+        let clear = wgpu::Color { r: (bg.r * bg.a) as f64, g: (bg.g * bg.a) as f64, b: (bg.b * bg.a) as f64, a: bg.a as f64 };
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        render_pass(&mut enc, &canvas_view, None, wgpu::LoadOp::Clear(clear), |_| {});
+        let mut skipped = Vec::new();
+        for e in &scene.elements {
+            let Some(layer) = prepare(e, scene, assets, time_ms, &mut skipped)? else { continue };
+            let content = self.draw_fill(&mut enc, &layer.geo, w, h);
+            let out = self.run_effects(&mut enc, &layer, scene, assets, time_ms, content, &canvas, &mut skipped);
+            self.composite(&mut enc, &out, &canvas_view, layer.tv.opacity);
+        }
+        self.read(enc, &canvas, skipped)
+    }
+
+    /// The layer's fill, in scene pixels, into a new transparent texture.
+    fn draw_fill(&self, enc: &mut wgpu::CommandEncoder, geo: &VertexBuffers<Vertex, u32>, w: u32, h: u32) -> wgpu::Texture {
+        use wgpu::TextureUsages as U;
+        let msaa = new_texture(&self.device, w, h, SAMPLES, U::RENDER_ATTACHMENT);
+        let out = new_texture(&self.device, w, h, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let to_ndc = |v: &Vertex| Vertex { pos: [v.pos[0] / w as f32 * 2.0 - 1.0, 1.0 - v.pos[1] / h as f32 * 2.0], color: v.color };
+        let verts: Vec<Vertex> = geo.vertices.iter().map(to_ndc).collect();
+        let vb = self.buffer(bytemuck::cast_slice(&verts), wgpu::BufferUsages::VERTEX);
+        let ib = self.buffer(bytemuck::cast_slice(&geo.indices), wgpu::BufferUsages::INDEX);
+        let (mv, ov) = (msaa.create_view(&Default::default()), out.create_view(&Default::default()));
+        render_pass(enc, &mv, Some(&ov), wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), |p| {
+            if !geo.indices.is_empty() {
+                p.set_pipeline(&self.fill);
+                p.set_vertex_buffer(0, vb.slice(..));
+                p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                p.draw_indexed(0..geo.indices.len() as u32, 0, 0..1);
+            }
+        });
+        out
+    }
+
+    fn composite(&self, enc: &mut wgpu::CommandEncoder, layer: &wgpu::Texture, canvas: &wgpu::TextureView, opacity: f32) {
+        let ub = self.buffer(bytemuck::cast_slice(&[opacity, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
+        let lv = layer.create_view(&Default::default());
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.composite.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&lv) },
+                wgpu::BindGroupEntry { binding: 1, resource: ub.as_entire_binding() },
+            ],
+        });
+        render_pass(enc, canvas, None, wgpu::LoadOp::Load, |p| {
+            p.set_pipeline(&self.composite);
+            p.set_bind_group(0, &bg, &[]);
+            p.draw(0..3, 0..1);
+        });
+    }
+
+    /// Runs the element's shader effects over `content` (spec 04 §B.6). Effects this renderer
+    /// cannot run yet are reported and left out; the rest still run.
+    #[allow(clippy::too_many_arguments)]
+    fn run_effects(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        layer: &Layer,
+        scene: &Scene,
+        assets: &Assets,
+        t_ms: i64,
+        content: wgpu::Texture,
+        canvas: &wgpu::Texture,
+        skipped: &mut Vec<String>,
+    ) -> wgpu::Texture {
+        let mut entries = Vec::new();
+        for (idx, fx) in layer.e.effects.iter().enumerate().filter(|(_, f)| !f.hidden) {
+            let mut skip = |why: &str| skipped.push(format!("{}: effect {}: {why}", layer.name, fx.id));
+            let Some(def) = assets.effects.get(&fx.id) else {
+                skip("not in assets");
+                continue;
+            };
+            let textures = || def.params.iter().filter_map(|p| match p.kind {
+                ParamKind::Texture { src, .. } => Some(src),
+                _ => None,
+            });
+            if let Some(x) = def.external.first() {
+                skip(&format!("built-in script {x}, not run yet"));
+                continue;
+            } else if def.groups.is_empty() {
+                // Script-only effects already ran in `prepare`.
+                if def.scripts.is_empty() {
+                    skip("app-code effect, not run yet");
+                }
+                continue;
+            } else if def.groups.values().any(|g| g.vertex.is_some()) {
+                skip("3D vertex shader, not run yet");
+                continue;
+            } else if def.passes.iter().any(|p| p.effect.is_some()) {
+                skip("pass that runs another effect, not run yet");
+                continue;
+            } else if textures().any(|s| matches!(s, TexSrc::Image | TexSrc::User)) {
+                skip("image texture, not loaded yet");
+                continue;
+            }
+            let off = layer.disabled.get(&idx);
+            let enabled = def.groups.keys().filter(|g| !off.is_some_and(|d| d.contains(g)));
+            let progs: Result<Vec<_>, String> = enabled.map(|&g| self.program(def, g)).collect();
+            let progs = match progs {
+                Ok(p) => p,
+                Err(e) => {
+                    skip(&format!("shader failed: {e}"));
+                    continue;
+                }
+            };
+            let params = Rc::new(effects::param_values(def, &fx.properties, &layer.env));
+            let (count, by_param) = match &def.iterations {
+                Some(Iterations::Count(n)) => (*n, false),
+                Some(Iterations::Param(p)) => match params.iter().find(|(n, _)| n == p).map(|(_, v)| v) {
+                    Some(UValue::Int(i)) => (*i, true),
+                    Some(UValue::F(f)) => (f[0].round() as i32, true),
+                    None => (1, true),
+                },
+                None => (1, false),
+            };
+            for i in 0..count {
+                for prog in &progs {
+                    entries.push(Entry { def, prog: prog.clone(), params: params.clone(), iter: if by_param { i } else { -1 } });
+                }
+            }
+        }
+        if entries.is_empty() {
+            return content;
+        }
+        let comp = entries.iter().any(|e| e.def.params.iter().any(|p| matches!(p.kind, ParamKind::Texture { src: TexSrc::Comp, .. }))).then(|| {
+            let t = new_texture(&self.device, canvas.width(), canvas.height(), 1, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+            enc.copy_texture_to_texture(canvas.as_image_copy(), t.as_image_copy(), canvas.size());
+            t
+        });
+        let space = LayerSpace {
+            scene: [scene.width as f32, scene.height as f32],
+            bounds: layer.bounds,
+            location: [layer.tv.location[0], layer.tv.location[1]],
+            pivot: layer.tv.pivot,
+            scale: layer.tv.scale,
+            skew: layer.tv.skew,
+            rotation: layer.tv.rotation,
+        };
+        let mut input = content;
+        let n = entries.len();
+        for (k, entry) in entries.iter().enumerate() {
+            input = self.run_entry(enc, layer, &space, entry, &input, k + 1 == n, comp.as_ref(), t_ms);
+        }
+        input
+    }
+
+    /// One chain entry: every pass of the effect, into a new texture. The last entry blends its
+    /// output passes as AM does into the parent target; the others overwrite.
+    #[allow(clippy::too_many_arguments)]
+    fn run_entry(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        layer: &Layer,
+        space: &LayerSpace,
+        entry: &Entry,
+        input: &wgpu::Texture,
+        last: bool,
+        comp: Option<&wgpu::Texture>,
+        t_ms: i64,
+    ) -> wgpu::Texture {
+        use wgpu::TextureUsages as U;
+        let (w, h) = (input.width(), input.height());
+        let usage = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
+        let out = new_texture(&self.device, w, h, 1, usage);
+        let mut buffers: HashMap<&str, wgpu::Texture> = HashMap::new();
+        for name in entry.def.passes.iter().filter_map(|p| p.target.as_deref()) {
+            let ds = entry.def.params.iter().find_map(|p| match p.kind {
+                ParamKind::Texture { downsample, .. } if p.id == name => Some(downsample),
+                _ => None,
+            });
+            let ds = ds.unwrap_or(1);
+            buffers.entry(name).or_insert_with(|| new_texture(&self.device, (w / ds).max(16), (h / ds).max(16), 1, usage));
+        }
+        let c = &entry.prog;
+        for (pi, pass) in entry.def.passes.iter().enumerate() {
+            let src = match pass.src.as_deref() {
+                Some(name) => buffers.get(name),
+                None => Some(input),
+            };
+            let mut ub = vec![0u8; c.prog.block_size as usize];
+            let mut set = |name: &str, v: UValue| effects::write_uniform(&c.prog, &mut ub, name, &v);
+            builtins(&mut set, layer, space, entry, pi, t_ms, [w as f32, h as f32]);
+            for (name, v) in entry.params.iter() {
+                set(name, v.clone());
+            }
+            let views: Vec<(wgpu::TextureView, [f32; 2])> = entry
+                .def
+                .params
+                .iter()
+                .filter_map(|p| match p.kind {
+                    ParamKind::Texture { src: kind, .. } => Some((p, kind)),
+                    _ => None,
+                })
+                .map(|(p, kind)| {
+                    let tex = match kind {
+                        TexSrc::Content => src,
+                        TexSrc::Buffer if pass.target.as_deref() != Some(p.id.as_str()) => buffers.get(p.id.as_str()),
+                        TexSrc::Comp => comp,
+                        _ => None,
+                    };
+                    let size = tex.map_or([0.0, 0.0], |t| [t.width() as f32, t.height() as f32]);
+                    set(&format!("{}_size", p.id), UValue::F(size.to_vec()));
+                    (tex.unwrap_or(&self.dummy).create_view(&Default::default()), size)
+                })
+                .collect();
+            let ub = self.buffer(&ub, wgpu::BufferUsages::UNIFORM);
+            let bg0 = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &c.layouts[0],
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() }],
+            });
+            let tex_entries: Vec<wgpu::BindGroupEntry> = views
+                .iter()
+                .enumerate()
+                .flat_map(|(i, (v, _))| {
+                    [
+                        wgpu::BindGroupEntry { binding: 2 * i as u32, resource: wgpu::BindingResource::TextureView(v) },
+                        wgpu::BindGroupEntry { binding: 2 * i as u32 + 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ]
+                })
+                .collect();
+            let bg1 = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &c.layouts[1], entries: &tex_entries });
+            let dest = match pass.target.as_deref() {
+                Some(name) => &buffers[name],
+                None => &out,
+            };
+            let blend = last && pass.target.is_none();
+            render_pass(enc, &dest.create_view(&Default::default()), None, wgpu::LoadOp::Load, |p| {
+                p.set_pipeline(&c.pipelines[blend as usize]);
+                p.set_bind_group(0, &bg0, &[]);
+                p.set_bind_group(1, &bg1, &[]);
+                p.draw(0..3, 0..1);
+            });
+        }
+        out
+    }
+
+    fn program(&self, def: &EffectDef, group: i32) -> Result<Rc<Compiled>, String> {
+        let key = (def.id.clone(), group);
+        if let Some(r) = self.programs.borrow().get(&key) {
+            return r.clone();
+        }
+        let r = self.build_program(def, group).map(Rc::new);
+        self.programs.borrow_mut().insert(key, r.clone());
+        r
+    }
+
+    fn build_program(&self, def: &EffectDef, group: i32) -> Result<Compiled, String> {
+        let mut prog = effects::compile(def, group)?;
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(&def.id),
+            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(std::mem::take(&mut prog.module))),
+        });
+        let frag = wgpu::ShaderStages::FRAGMENT;
+        let l0 = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: frag,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            }],
+        });
+        let tex_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..prog.textures.len() as u32)
+            .flat_map(|i| {
+                [
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2 * i,
+                        visibility: frag,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2 * i + 1,
+                        visibility: frag,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ]
+            })
+            .collect();
+        let l1 = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &tex_entries });
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&l0), Some(&l1)],
+            immediate_size: 0,
+        });
+        let make = |blend| pipeline(&self.device, Some(&layout), (&self.fullscreen, "fullscreen", &[]), (&module, "main"), blend, 1);
+        let pipelines = [make(None), make(PREMUL)];
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            return Err(e.to_string());
+        }
+        Ok(Compiled { prog, layouts: [l0, l1], pipelines })
+    }
+
+    fn buffer(&self, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
+    }
+
+    fn read(&self, mut enc: wgpu::CommandEncoder, canvas: &wgpu::Texture, skipped: Vec<String>) -> Result<Frame, String> {
+        let (w, h) = (canvas.width(), canvas.height());
+        let padded = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (padded * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(
+            canvas.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
+            },
+            canvas.size(),
+        );
+        self.queue.submit([enc.finish()]);
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let data = slice.get_mapped_range().map_err(|e| e.to_string())?;
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for row in data.chunks(padded as usize) {
+            for px in row[..(w * 4) as usize].chunks(4) {
+                let a = px[3] as u32;
+                let un = |c: u8| ((c as u32 * 255 + a / 2).checked_div(a).unwrap_or(0)).min(255) as u8;
+                rgba.extend_from_slice(&[un(px[0]), un(px[1]), un(px[2]), px[3]]);
+            }
+        }
+        Ok(Frame { width: w, height: h, rgba, skipped })
+    }
+}
+
+/// Built-in uniforms of spec 04 §B.4. The layer is rendered at scene size with no overdraw, so
+/// `acTransform` and `acVtoRSpace` are identity.
+// shortcut: no overdraw margin, so effects that sample outside the frame (tile, blur near edges)
+// see transparent pixels there; add the margin when that shows up against AM output.
+fn builtins(set: &mut impl FnMut(&str, UValue), layer: &Layer, space: &LayerSpace, entry: &Entry, pass: usize, t_ms: i64, target: [f32; 2]) {
+    let f = |v: &[f32]| UValue::F(v.to_vec());
+    let [sw, sh] = space.scene;
+    let (tv, prev) = (&layer.tv, &layer.prev);
+    let size = [space.bounds[2] - space.bounds[0], space.bounds[3] - space.bounds[1]];
+    let len = |s: [f32; 2]| (size[0] * s[0]).hypot(size[1] * s[1]);
+    let m = tv.matrix();
+    set("acProjectSize", f(&space.scene));
+    set("acScreenSize", f(&space.scene));
+    set("acPreviewSize", f(&target));
+    set("acLayerScale", f(&tv.scale));
+    set("acLayerCenter", f(&tv.location[..2]));
+    set("acLayerCenterNorm", f(&[tv.location[0] / sw, (sh - tv.location[1]) / sh]));
+    set("acLayerPivot", f(&tv.pivot));
+    set("acLayerSize", f(&size));
+    set("acLayerSizeNorm", f(&[size[0] / sw, size[1] / sh]));
+    set("acVelocity", f(&[tv.location[0] - prev.location[0], -(tv.location[1] - prev.location[1])]));
+    set("acAngularVelocity", f(&[tv.rotation - prev.rotation]));
+    set("acScaleVelocity", f(&[len(tv.scale) - len(prev.scale)]));
+    set("acTime", f(&[t_ms as f32 / 1000.0]));
+    set("acStartTime", f(&[layer.e.start_time as f32 / 1000.0]));
+    set("acEndTime", f(&[layer.e.end_time as f32 / 1000.0]));
+    set("acPass", UValue::Int(pass as i32));
+    set("acIter", UValue::Int(entry.iter));
+    set("acLayerTransform", f(&[m.a, m.c, m.tx, m.b, m.d, m.ty, 0.0, 0.0, 1.0]));
+    set("acScreenToLayer", UValue::F(effects::glsl_mat4(&space.screen_to_layer())));
+    set("acLayerToScreen", UValue::F(effects::glsl_mat4(&space.layer_to_screen())));
+    set("acVtoRSpace", UValue::F(effects::glsl_mat4(&Affine::IDENTITY)));
+    set("acShowGuides", UValue::Int(0));
+}
+
+fn new_texture(device: &wgpu::Device, w: u32, h: u32, samples: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+type VertexStage<'a> = (&'a wgpu::ShaderModule, &'a str, &'a [Option<wgpu::VertexBufferLayout<'a>>]);
+
+fn pipeline(
+    device: &wgpu::Device,
+    layout: Option<&wgpu::PipelineLayout>,
+    (vm, ve, buffers): VertexStage,
+    (fm, fe): (&wgpu::ShaderModule, &str),
+    blend: Option<wgpu::BlendState>,
+    samples: u32,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout,
+        vertex: wgpu::VertexState { module: vm, entry_point: Some(ve), compilation_options: Default::default(), buffers },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: fm,
+            entry_point: Some(fe),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn render_pass(
+    enc: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    resolve: Option<&wgpu::TextureView>,
+    load: wgpu::LoadOp<wgpu::Color>,
+    draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
+) {
+    let store = if resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: resolve,
+            ops: wgpu::Operations { load, store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    draw(&mut pass);
+}
+
+fn kind_name(k: &ElementKind) -> &'static str {
+    match k {
+        ElementKind::Shape { .. } => "shape",
+        ElementKind::Drawing(_) => "drawing",
+        ElementKind::Text(_) => "text",
+        ElementKind::Nested { .. } => "group",
+        ElementKind::Audio => "audio",
+        ElementKind::Camera(_) => "camera",
+        ElementKind::NullObject => "null",
+    }
+}
+
+/// The element's fill geometry and transform at `t_ms`, or `None` when it draws nothing here.
+fn prepare<'a>(e: &'a SceneElement, scene: &Scene, assets: &Assets, t_ms: i64, skipped: &mut Vec<String>) -> Result<Option<Layer<'a>>, String> {
+    let visible = !e.hidden && (e.start_time as i64) <= t_ms && t_ms < e.end_time as i64;
+    // Audio and null layers draw nothing in AM either.
+    if !visible || matches!(e.kind, ElementKind::Audio | ElementKind::NullObject) {
+        return Ok(None);
+    }
+    let name = format!("{} `{}`", kind_name(&e.kind), e.label);
+    let ElementKind::Shape { live, properties, path } = &e.kind else {
+        skipped.push(format!("{name}: layer type not rendered yet"));
+        return Ok(None);
+    };
+    let mut skip = |what: String| skipped.push(format!("{name}: {what}"));
+    if e.parent.is_some() {
+        skip("layer parenting".into());
+    }
+    if e.blending != "normal" || e.clipping_mask {
+        skip(format!("blending {}{}", e.blending, if e.clipping_mask { " + clipping mask" } else { "" }));
+    }
+    if e.borders.iter().any(|b| b.enabled) || e.stroke.as_ref().is_some_and(|s| s.enabled) || e.shadow.as_ref().is_some_and(|s| s.enabled) {
+        skip("border / stroke / shadow".into());
+    }
+    let env = Env::for_element(e, t_ms, scene.fphs);
+    let color = match e.fill_type {
+        FillType::Color => e.fill_color.at(&env),
+        FillType::None => return Ok(None),
+        other => {
+            skip(format!("{other:?} fill"));
+            return Ok(None);
+        }
+    };
+    // shortcut: AM takes a path shape's bounds at time 0; here they are taken at `t_ms`. Only
+    // differs for animated path knots.
+    let outlines = match live {
+        Some(id) if assets.has_shape(id) => vec![assets.live_outline(id, properties, &env)?],
+        Some(id) => {
+            skip(format!("unknown live shape {id}"));
+            return Ok(None);
+        }
+        None => shapes::path_outline(path, &env),
+    };
+    let bounds = bounds(&outlines);
+    let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
+    let prev_env = Env { time: env.previous_time, ..env };
+    let mut prev = e.transform.at(&prev_env);
+    let mut state = ElState { tv: e.transform.at(&env), fill: color, disabled: HashMap::new() };
+    let scripted = e.effects.iter().any(|f| !f.hidden && assets.effects.get(&f.id).is_some_and(|d| !d.scripts.is_empty()));
+    if scripted {
+        // `renderWithEffectsNoReverseInterpolation`: the previous frame's scripted transform first,
+        // then this frame's script-only effects (whose `prevFrameTime` is this frame, as in AM),
+        // then the scripts of shader effects.
+        let fphs = scene.fphs;
+        let frame = t_ms * fphs as i64 / 100_000;
+        let mut before = ElState { tv: prev, fill: e.fill_color.at(&prev_env), disabled: HashMap::new() };
+        let at_prev = Clock { time: env.previous_time, prev_time: env.previous_time, frame: frame - 1, fphs };
+        assets.run_scripts(e, Group::BeforeRepeat, &at_prev, &prev, size, &mut before, &mut |_| {});
+        prev = before.tv;
+        let report = &mut |why: String| skipped.push(format!("{name}: {why}"));
+        let now = Clock { time: env.time, prev_time: env.time, frame, fphs };
+        assets.run_scripts(e, Group::BeforeRepeat, &now, &prev, size, &mut state, report);
+        let now = Clock { prev_time: env.previous_time, ..now };
+        assets.run_scripts(e, Group::ShaderCoop, &now, &prev, size, &mut state, report);
+    }
+    let (tv, c) = (state.tv, state.fill);
+    let mut geo = VertexBuffers::new();
+    fill(&outlines, &tv.matrix(), [c.r * c.a, c.g * c.a, c.b * c.a, c.a], &mut geo)?;
+    Ok(Some(Layer { e, name, geo, env, tv, prev, bounds, disabled: state.disabled }))
+}
+
+/// Control-point bounds, as Android's `Path.computeBounds` gives them.
+fn bounds(outlines: &[Outline]) -> [f32; 4] {
+    let pts = outlines.iter().flat_map(|o| o.knots.iter()).flat_map(|k| [Some(k.p), k.handle_in, k.handle_out]).flatten();
+    pts.fold(None, |b: Option<[f32; 4]>, [x, y]| {
+        Some(b.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]))
+    })
+    .unwrap_or([0.0; 4])
+}
+
+/// Bezier rules of spec 03 §2.4, transformed to scene pixels, tessellated with non-zero fill.
+// shortcut: AM forces solids and holes (`exclude`) to opposite windings (NanoVG); here holes only
+// work if the file already winds them opposite. Fix when a path with holes renders wrong.
+fn fill(outlines: &[Outline], m: &Affine, color: [f32; 4], geo: &mut VertexBuffers<Vertex, u32>) -> Result<(), String> {
+    let mut b = Path::builder();
+    let pt = |p: [f32; 2]| {
+        let q = m.apply(p);
+        point(q[0], q[1])
+    };
+    for o in outlines.iter().filter(|o| !o.knots.is_empty()) {
+        let k = &o.knots;
+        b.begin(pt(k[0].p));
+        for i in 0..k.len() {
+            let next = match k.get(i + 1) {
+                Some(n) => n,
+                None if o.closed => &k[0],
+                None => break,
+            };
+            match (k[i].handle_out, next.handle_in) {
+                (None, None) => {
+                    b.line_to(pt(next.p));
+                }
+                (a, c) => {
+                    b.cubic_bezier_to(pt(a.unwrap_or(k[i].p)), pt(c.unwrap_or(next.p)), pt(next.p));
+                }
+            }
+        }
+        b.end(o.closed);
+    }
+    let path = b.build();
+    let opts = FillOptions::tolerance(0.1).with_fill_rule(FillRule::NonZero);
+    FillTessellator::new()
+        .tessellate_path(&path, &opts, &mut BuffersBuilder::new(geo, |v: FillVertex| Vertex { pos: v.position().to_array(), color }))
+        .map_err(|e| format!("tessellation failed: {e:?}"))
+}

@@ -10,6 +10,7 @@ pub mod diff;
 pub mod edit;
 pub mod ffi;
 pub mod inspect;
+pub mod model;
 
 use quick_xml::events::{BytesEnd, BytesStart, Event};
 use quick_xml::{Reader, Writer, XmlVersion};
@@ -98,6 +99,30 @@ impl Element {
                 Some((AsRef::<str>::as_ref(&a.key).to_owned(), v.into_owned()))
             })
             .collect()
+    }
+
+    /// Text content as AM's pull parser joins it (plain text, entities and CDATA).
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        for n in &self.children {
+            match n {
+                Node::Other(Event::Text(t)) => out.push_str(&t.xml_content(XmlVersion::Explicit1_0)),
+                Node::Other(Event::CData(t)) => out.push_str(&t.xml_content(XmlVersion::Explicit1_0)),
+                Node::Other(Event::GeneralRef(r)) => match r.resolve_char_ref() {
+                    Ok(Some(c)) => out.push(c),
+                    _ => out.push_str(match AsRef::<str>::as_ref(r) {
+                        "amp" => "&",
+                        "lt" => "<",
+                        "gt" => ">",
+                        "quot" => "\"",
+                        "apos" => "'",
+                        _ => "",
+                    }),
+                },
+                _ => {}
+            }
+        }
+        out
     }
 
     pub fn elements(&self) -> impl Iterator<Item = &Element> {

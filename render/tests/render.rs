@@ -1,0 +1,175 @@
+use am_core::Document;
+use am_core::model::read_project;
+use am_render::{Renderer, shapes::Assets};
+use std::path::Path;
+
+/// AM's extracted assets live in the git-ignored `re/` folder; without them this test is skipped.
+fn assets() -> Option<Assets> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../re/extracted/assets");
+    if !dir.exists() {
+        eprintln!("skipped: {} not found", dir.display());
+        return None;
+    }
+    Some(Assets::load(&dir).unwrap())
+}
+
+#[test]
+fn shapes_colors_opacity_and_keyframes() {
+    let Some(assets) = assets() else { return };
+    let src = br##"<scene width="200" height="100" fps="30" bgcolor="#ff0000ff">
+      <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="50.0,50.0,0.0" /></transform>
+        <fillColor value="#ffff0000" />
+        <property name="size" type="vec2" value="20.0,20.0" />
+      </shape>
+      <shape id="2" startTime="0" endTime="1000" fillType="color">
+        <transform><location value="150.0,50.0,0.0" /><opacity value="0.5" /></transform>
+        <fillColor value="#ff00ff00" />
+        <path d="M 0.0 -20.0L 20.0 20.0L -20.0 20.0L 0.0 -20.0Z" />
+      </shape>
+      <shape id="3" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location><kf t="0" v="10.0,90.0,0.0" /><kf t="1" v="190.0,90.0,0.0" /></location></transform>
+        <property name="size" type="vec2" value="5.0,5.0" />
+      </shape>
+      <shape id="4" startTime="0" endTime="1000" hidden="true" s=".rect"><transform><location value="100.0,20.0,0.0" /></transform></shape>
+      <shape id="5" startTime="600" endTime="1000" s=".rect"><transform><location value="100.0,40.0,0.0" /></transform></shape>
+    </scene>"##;
+    let (scene, unread) = read_project(&Document::parse(src).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let f = Renderer::new().unwrap().render(&scene, &assets, 500).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+
+    assert_eq!(f.pixel(50, 50), [255, 0, 0, 255], "live rect, red");
+    assert_eq!(f.pixel(75, 50), [0, 0, 255, 255], "outside the rect (half size 20)");
+    let tri = f.pixel(150, 60);
+    assert!(tri[1].abs_diff(128) <= 1 && tri[2].abs_diff(127) <= 1, "50% green over blue: {tri:?}");
+    assert_eq!(f.pixel(100, 90), [255, 255, 255, 255], "keyframed rect halfway, default white fill");
+    assert_eq!(f.pixel(100, 20), [0, 0, 255, 255], "hidden layer");
+    assert_eq!(f.pixel(100, 40), [0, 0, 255, 255], "layer not started yet");
+}
+
+#[test]
+fn shader_effects_run() {
+    let Some(assets) = assets() else { return };
+    // Blue background. Bottom: a 20x20-bounds path whose top-left quadrant is green (the tiny
+    // bottom-right square only widens the bounds), tiled over the frame. Middle: a red square
+    // inverted except red, so white. Top: a red square lifted (fill 0), so it shows what is below.
+    let src = br##"<scene width="200" height="100" fps="30" bgcolor="#ff0000ff">
+      <shape id="1" startTime="0" endTime="1000" fillType="color">
+        <transform><location value="150.0,50.0,0.0" /></transform>
+        <fillColor value="#ff00ff00" />
+        <path d="M -10.0 -10.0L 0.0 -10.0L 0.0 0.0L -10.0 0.0ZM 9.0 9.0L 10.0 9.0L 10.0 10.0L 9.0 10.0Z" />
+        <effect id="com.alightcreative.effects.tile" />
+      </shape>
+      <shape id="2" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="50.0,50.0,0.0" /></transform>
+        <fillColor value="#ffff0000" />
+        <property name="size" type="vec2" value="20.0,20.0" />
+        <effect id="com.alightcreative.effects.invert"><property name="invertRed" type="bool" value="false" /></effect>
+      </shape>
+      <shape id="3" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="105.0,85.0,0.0" /></transform>
+        <fillColor value="#ffff0000" />
+        <property name="size" type="vec2" value="6.0,6.0" />
+        <effect id="com.alightcreative.effects.lift" />
+      </shape>
+    </scene>"##;
+    let (scene, unread) = read_project(&Document::parse(src).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let f = Renderer::new().unwrap().render(&scene, &assets, 500).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    // Tiles repeat every 20 px from x = 140, y = 40; each tile's top-left quadrant is green.
+    assert_eq!(f.pixel(5, 5), [0, 255, 0, 255], "tile, top-left quadrant");
+    assert_eq!(f.pixel(5, 15), [0, 0, 255, 255], "tile, bottom-left quadrant is empty (y not flipped)");
+    assert_eq!(f.pixel(15, 5), [0, 0, 255, 255], "tile, top-right quadrant is empty");
+    assert_eq!(f.pixel(50, 50), [255, 255, 255, 255], "invert with red off");
+    assert_eq!(f.pixel(105, 85), [0, 255, 0, 255], "lift shows the tiles below, not its red");
+}
+
+#[test]
+fn effect_scripts_move_layers_and_pick_shader_groups() {
+    let Some(assets) = assets() else { return };
+    // Both squares carry Motion Blur, whose script enables its position-blur shader only while
+    // the layer moves. The top one also oscillates along x (2 Hz, 25 px); at 250 ms it is back at
+    // its keyframed spot but moving about 10 px per frame, so its edges blur. The bottom one is
+    // still, so its script turns every shader group off and its edges stay sharp.
+    let src = br##"<scene width="200" height="100" fps="30" bgcolor="#ff000000">
+      <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="50.0,30.0,0.0" /></transform>
+        <fillColor value="#ffffffff" />
+        <property name="size" type="vec2" value="10.0,10.0" />
+        <effect id="com.alightcreative.effects.oscillate3"><property name="angle" type="float" value="0.0" /></effect>
+        <effect id="com.alightcreative.effects.motionblur4" />
+      </shape>
+      <shape id="2" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="50.0,70.0,0.0" /></transform>
+        <fillColor value="#ffffffff" />
+        <property name="size" type="vec2" value="10.0,10.0" />
+        <effect id="com.alightcreative.effects.motionblur4" />
+      </shape>
+    </scene>"##;
+    let (scene, unread) = read_project(&Document::parse(src).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let r = Renderer::new().unwrap();
+    let f = r.render(&scene, &assets, 250).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    let blurred = f.pixel(62, 30)[0];
+    assert!((20..235).contains(&blurred), "moving edge is blurred: {blurred}");
+    assert_eq!(f.pixel(50, 30), [255, 255, 255, 255], "moving square's middle");
+    assert_eq!(f.pixel(59, 70), [255, 255, 255, 255], "still square, inside its edge");
+    assert_eq!(f.pixel(61, 70), [0, 0, 0, 255], "still square, outside its edge");
+    // At 125 ms the oscillation peaks: 25 px to the right, and momentarily still.
+    let f = r.render(&scene, &assets, 125).unwrap();
+    assert_eq!(f.pixel(80, 30), [255, 255, 255, 255], "moved right by 25 px");
+    assert_eq!(f.pixel(45, 30), [0, 0, 0, 255], "no longer at its keyframed spot");
+}
+
+#[test]
+fn unsupported_parts_are_reported() {
+    let Some(assets) = assets() else { return };
+    let src = br##"<scene width="10" height="10">
+      <shape id="1" startTime="0" endTime="9" fillType="gradient" s=".rect" />
+      <shape id="2" startTime="0" endTime="9" s=".rect" blending="screen">
+        <effect id="com.alightcreative.effects.blur" />
+        <effect id="com.alightcreative.effects.repeat" />
+        <effect id="com.alightcreative.effect.growparts" />
+        <effect id="com.alightcreative.effects.cube2" />
+      </shape>
+      <text id="3" startTime="0" endTime="9" label="hello" />
+    </scene>"##;
+    let (scene, _) = read_project(&Document::parse(src).unwrap()).unwrap();
+    let f = Renderer::new().unwrap().render(&scene, &assets, 0).unwrap();
+    assert_eq!(
+        f.skipped,
+        [
+            "shape ``: Gradient fill",
+            "shape ``: blending screen",
+            "shape ``: effect com.alightcreative.effects.blur: not in assets",
+            "shape ``: effect com.alightcreative.effects.repeat: app-code effect, not run yet",
+            "shape ``: effect com.alightcreative.effect.growparts: built-in script com.alightcreative.script.growparts, not run yet",
+            "shape ``: effect com.alightcreative.effects.cube2: 3D vertex shader, not run yet",
+            "text `hello`: layer type not rendered yet",
+        ]
+    );
+}
+
+/// AM runs these with V8; every asset script must also run under QuickJS with default parameters.
+#[test]
+fn every_asset_script_runs() {
+    let Some(assets) = assets() else { return };
+    let mut ids: Vec<&String> = assets.effects.iter().filter(|(_, d)| !d.scripts.is_empty()).map(|(id, _)| id).collect();
+    ids.sort();
+    let r = Renderer::new().unwrap();
+    let mut failed = Vec::new();
+    for id in &ids {
+        let src = format!(
+            r##"<scene width="64" height="64" fps="30"><shape id="1" startTime="0" endTime="2000" fillType="color" s=".rect">
+              <transform><location value="32.0,32.0,0.0" /></transform><effect id="{id}" /></shape></scene>"##
+        );
+        let (scene, _) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+        let f = r.render(&scene, &assets, 500).unwrap();
+        failed.extend(f.skipped.into_iter().filter(|s| s.contains("script failed")));
+    }
+    assert_eq!(ids.len(), 38);
+    assert!(failed.is_empty(), "{failed:#?}");
+}

@@ -1,0 +1,14 @@
+[package]
+name = "am_render"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+am_core = { path = "../core" }
+bytemuck = { version = "1.25.2", features = ["derive"] }
+lyon_tessellation = "1.0.23"
+naga = { version = "31.0.1", features = ["glsl-in"] }
+png = "0.18.1"
+pollster = "1.0.3"
+rquickjs = "0.15.0"
+wgpu = { version = "31.0.1", features = ["naga-ir"] }

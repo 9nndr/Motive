@@ -2,6 +2,9 @@
 # Raw exports hold personal filenames and device URIs; tests use fixtures/anonymized/.
 fixtures/raw/
 core/target/
+render/target/
 __pycache__/
 app/android/app/src/main/jniLibs/
 /build/
+re/
+docs/
