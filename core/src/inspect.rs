@@ -37,10 +37,25 @@ pub const RECOGNIZED_ELEMENTS: &[(&str, &str)] = &[
     ("color", "exp-005 obs-031"),
     ("offset", "exp-005 obs-031"),
     ("size", "exp-005 obs-031"),
+    ("border", "exp-012 obs-065"),
+    ("contour", "exp-012 obs-065"),
+    ("knot", "exp-012 obs-065"),
+    ("p", "exp-012 obs-065"),
+    ("in", "exp-012 obs-065"),
+    ("out", "exp-012 obs-065"),
+    ("drawing", "exp-012 obs-065"),
+    ("stroke", "exp-012 obs-065"),
+    ("animator", "exp-012 obs-065"),
+    ("speedMap", "exp-012 obs-065"),
+    ("camera", "exp-012 obs-065"),
+    ("fov", "exp-012 obs-065"),
+    ("fog", "exp-012 obs-065"),
+    ("near-z", "exp-012 obs-065"),
+    ("far-z", "exp-012 obs-065"),
 ];
 
-/// Direct children of `<scene>` that are layers (exp-001 obs-006/007, exp-005 obs-023).
-pub const LAYER_ELEMENTS: &[&str] = &["shape", "audio", "text", "nullobj", "embedScene"];
+/// Direct children of `<scene>` that are layers (exp-001 obs-006/007, exp-005 obs-023, exp-012 obs-065).
+pub const LAYER_ELEMENTS: &[&str] = &["shape", "audio", "text", "nullobj", "embedScene", "drawing", "camera"];
 
 #[derive(Debug, Default)]
 pub struct Inspection {
