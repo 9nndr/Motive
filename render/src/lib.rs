@@ -177,6 +177,77 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) screen_norm: vec2<
 }
 "#;
 
+/// YUV 4:2:0 planes to RGBA, turned clockwise by `k.rot`: `video::to_rgba` on the GPU. Each
+/// output pixel reads its luma sample and interpolates chroma bilinearly between sample centres.
+const YUV_SHADER: &str = r#"
+struct K { kr: f32, kb: f32, y0: f32, ys: f32, cs: f32, rot: u32 };
+@group(0) @binding(0) var ty: texture_2d<f32>;
+@group(0) @binding(1) var tu: texture_2d<f32>;
+@group(0) @binding(2) var tv: texture_2d<f32>;
+@group(0) @binding(3) var<uniform> k: K;
+fn bilerp(t: texture_2d<f32>, i0: vec2<i32>, i1: vec2<i32>, f: vec2<f32>) -> f32 {
+    let top = mix(textureLoad(t, i0, 0).r, textureLoad(t, vec2<i32>(i1.x, i0.y), 0).r, f.x);
+    let bottom = mix(textureLoad(t, vec2<i32>(i0.x, i1.y), 0).r, textureLoad(t, i1, 0).r, f.x);
+    return mix(top, bottom, f.y) * 255.0;
+}
+@fragment fn yuv(v: VOut) -> @location(0) vec4<f32> {
+    let o = vec2<i32>(v.pos.xy);
+    let size = vec2<i32>(textureDimensions(ty));
+    var s = o;
+    switch k.rot {
+        case 90u: { s = vec2<i32>(o.y, size.y - 1 - o.x); }
+        case 180u: { s = size - 1 - o; }
+        case 270u: { s = vec2<i32>(size.x - 1 - o.y, o.x); }
+        default: {}
+    }
+    let cn = vec2<i32>(textureDimensions(tu));
+    let c = max((vec2<f32>(s) + 0.5) / 2.0 - 0.5, vec2<f32>(0.0));
+    let i0 = min(vec2<i32>(c), cn - 1);
+    let i1 = min(i0 + 1, cn - 1);
+    let f = c - vec2<f32>(i0);
+    let l = (textureLoad(ty, s, 0).r * 255.0 - k.y0) * k.ys;
+    let cb = (bilerp(tu, i0, i1, f) - 128.0) * k.cs;
+    let cr = (bilerp(tv, i0, i1, f) - 128.0) * k.cs;
+    let r = l + 2.0 * (1.0 - k.kr) * cr;
+    let b = l + 2.0 * (1.0 - k.kb) * cb;
+    let g = (l - k.kr * r - k.kb * b) / (1.0 - k.kr - k.kb);
+    return vec4<f32>(clamp(vec3<f32>(r, g, b), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+"#;
+
+/// A premultiplied RGBA frame to BT.709 limited-range YUV 4:2:0 in one R8 texture of the frame's
+/// width and 1.5 × its height: the luma rows, then the chroma bytes, U and V interleaved (NV12)
+/// when `fmt.x` is 1, else the U plane then the V plane (I420). Each chroma sample averages a
+/// 2x2 block. `export::yuv420` on the GPU.
+const TO_YUV_SHADER: &str = r#"
+@group(0) @binding(0) var frame: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> fmt: vec4<u32>;
+fn rgb(x: i32, y: i32) -> vec3<f32> {
+    return textureLoad(frame, vec2<i32>(x, y), 0).rgb * 255.0;
+}
+@fragment fn to_yuv(v: VOut) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(textureDimensions(frame));
+    let o = vec2<i32>(v.pos.xy);
+    if o.y < size.y {
+        let c = rgb(o.x, o.y);
+        return vec4<f32>((16.0 + dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)) * 219.0 / 255.0) / 255.0);
+    }
+    let cw = size.x / 2;
+    let i = (o.y - size.y) * size.x + o.x;
+    var j = i / 2;
+    var is_v = i % 2 == 1;
+    if fmt.x == 0u {
+        let n = cw * (size.y / 2);
+        is_v = i >= n;
+        j = select(i, i - n, is_v);
+    }
+    let p = vec2<i32>(j % cw, j / cw) * 2;
+    let c = (rgb(p.x, p.y) + rgb(p.x + 1, p.y) + rgb(p.x, p.y + 1) + rgb(p.x + 1, p.y + 1)) / 4.0;
+    let k = select(vec3<f32>(-0.1146, -0.3854, 0.5), vec3<f32>(0.5, -0.4542, -0.0458), is_v);
+    return vec4<f32>((128.0 + dot(c, k) * 224.0 / 255.0) / 255.0);
+}
+"#;
+
 /// No MSAA: fills and strokes fade their edges out as NanoVG does (`fill_aa`, `stroke`).
 const SAMPLES: u32 = 1;
 /// AM blends in gamma space (no sRGB conversion), so targets are plain Unorm.
@@ -273,6 +344,8 @@ pub struct Renderer {
     /// The fill shader blending as `Db.Erase`: what it draws clears what is below.
     erase: wgpu::RenderPipeline,
     composite: [wgpu::RenderPipeline; 5],
+    yuv: wgpu::RenderPipeline,
+    to_yuv: wgpu::RenderPipeline,
     fullscreen: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     /// Effects' image textures, which AM uploads with `GL_REPEAT`.
@@ -289,7 +362,12 @@ pub struct Renderer {
     pub premultiplied: bool,
     /// Video frame times in µs by URI; `None` when the video could not be read.
     video_times: RefCell<HashMap<String, Option<Rc<[i64]>>>>,
-    /// Decoded fill images by URI, and video frames by URI and `#` pts; `None` when loading failed.
+    /// A running decoder per video URI; `None` when the video could not be opened.
+    decoders: RefCell<HashMap<String, Option<video::Decoder>>>,
+    /// The last frame drawn of each video, by URI, with its pts. Only one is kept: a frame
+    /// of 1080p video is 8 MB.
+    video_frames: RefCell<HashMap<String, (i64, Option<Rc<wgpu::Texture>>)>>,
+    /// Decoded fill images by URI; `None` when loading failed.
     images: RefCell<HashMap<String, Option<Rc<wgpu::Texture>>>>,
     /// Compile results by effect id and shader group, failures included.
     programs: RefCell<HashMap<(String, i32), CompileResult>>,
@@ -340,6 +418,10 @@ impl Renderer {
             gl(F::Zero, F::OneMinusSrcAlpha),
         ]
         .map(|blend| pipeline(&device, None, (&fullscreen, "fullscreen", &[]), (&fullscreen, "composite"), blend, 1));
+        let yuv_module = wgsl("yuv", &format!("{FULLSCREEN_SHADER}{YUV_SHADER}"));
+        let yuv = pipeline(&device, None, (&yuv_module, "fullscreen", &[]), (&yuv_module, "yuv"), None, 1);
+        let to_yuv_module = wgsl("to_yuv", &format!("{FULLSCREEN_SHADER}{TO_YUV_SHADER}"));
+        let to_yuv = pipeline_format(&device, (&to_yuv_module, "fullscreen", &[]), (&to_yuv_module, "to_yuv"), wgpu::TextureFormat::R8Unorm);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -361,6 +443,8 @@ impl Renderer {
             dots,
             erase,
             composite,
+            yuv,
+            to_yuv,
             fullscreen,
             sampler,
             repeat,
@@ -370,6 +454,8 @@ impl Renderer {
             media_files: HashMap::new(),
             premultiplied: false,
             video_times: Default::default(),
+            decoders: Default::default(),
+            video_frames: Default::default(),
             images: Default::default(),
             programs: Default::default(),
             scale: Cell::new([1.0, 1.0]),
@@ -386,7 +472,7 @@ impl Renderer {
 
     /// Renders the root scene at `time_ms` into a `w` x `h` frame, as AM draws its preview at the
     /// size of the view rather than the scene's.
-    pub fn render_sized(&self, scene: &Scene, assets: &Assets, time_ms: i64, w: u32, h: u32) -> Result<Frame, String> {
+    fn draw(&self, scene: &Scene, assets: &Assets, time_ms: i64, w: u32, h: u32) -> Result<(wgpu::CommandEncoder, wgpu::Texture, Vec<String>), String> {
         if scene.width <= 0 || scene.height <= 0 || w == 0 || h == 0 {
             return Err(format!("scene size {}x{} at {w}x{h}", scene.width, scene.height));
         }
@@ -400,7 +486,57 @@ impl Renderer {
         let mut skipped = Vec::new();
         let at = At { ms: time_ms, fphs: scene.fphs, root_fphs: scene.fphs, nested: false };
         let canvas = self.draw_scene(&mut enc, scene, assets, at, clear, &mut skipped)?;
+        Ok((enc, canvas, skipped))
+    }
+
+    /// Renders the root scene at `time_ms` into a `w` x `h` frame, as AM draws its preview at the
+    /// size of the view rather than the scene's.
+    pub fn render_sized(&self, scene: &Scene, assets: &Assets, time_ms: i64, w: u32, h: u32) -> Result<Frame, String> {
+        let (enc, canvas, skipped) = self.draw(scene, assets, time_ms, w, h)?;
         self.read(enc, &canvas, skipped)
+    }
+
+    /// The frame at `time_ms`, `w` x `h` (both even), as the YUV 4:2:0 bytes a video encoder takes:
+    /// NV12 when `interleaved`, else I420. Converted on the GPU, so only those bytes come back.
+    pub fn render_yuv(&self, scene: &Scene, assets: &Assets, time_ms: i64, w: u32, h: u32, interleaved: bool) -> Result<Vec<u8>, String> {
+        let (mut enc, canvas, _) = self.draw(scene, assets, time_ms, w, h)?;
+        let out = self.yuv_planes(&mut enc, &canvas, interleaved);
+        self.read_bytes(enc, &out, 1)
+    }
+
+    fn yuv_planes(&self, enc: &mut wgpu::CommandEncoder, frame: &wgpu::Texture, interleaved: bool) -> wgpu::Texture {
+        let (w, h) = (frame.width(), frame.height());
+        let out = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h + h / 2, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let fmt = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: &[interleaved as u32, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>(),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let view = frame.create_view(&Default::default());
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.to_yuv.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: fmt.as_entire_binding() },
+            ],
+        });
+        render_pass(enc, &out.create_view(&Default::default()), None, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), |p| {
+            p.set_pipeline(&self.to_yuv);
+            p.set_bind_group(0, &bind, &[]);
+            p.draw(0..3, 0..1);
+        });
+        out
     }
 
     /// A texture for this frame only: one the last frame used, cleared, when one fits.
@@ -977,7 +1113,63 @@ impl Renderer {
         let file = self.media_file(uri)?;
         let times = self.video_times.borrow_mut().entry(uri.to_owned()).or_insert_with(|| video::frame_times(&file).map(Rc::from)).clone()?;
         let pts = video::pick(&times, ms);
-        self.texture(&format!("{uri}#{pts}"), || video::frame(&file, pts))
+        if let Some((p, t)) = self.video_frames.borrow().get(uri)
+            && *p == pts
+        {
+            return t.clone();
+        }
+        let planes = self.decoders.borrow_mut().entry(uri.to_owned()).or_insert_with(|| video::Decoder::open(&file)).as_mut()?.frame(pts);
+        let tex = planes.map(|p| Rc::new(self.yuv_texture(&p)));
+        self.video_frames.borrow_mut().insert(uri.to_owned(), (pts, tex.clone()));
+        tex
+    }
+
+    /// The RGBA picture of `p`, converted on the GPU. Video is opaque, so it needs no premultiplying.
+    fn yuv_texture(&self, p: &video::Planes) -> wgpu::Texture {
+        let r8 = |w: usize, h: usize, data: &[u8]| {
+            let t = self.device.create_texture_with_data(
+                &self.queue,
+                &wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                data,
+            );
+            t.create_view(&Default::default())
+        };
+        let (cw, ch) = (p.width.div_ceil(2), p.height.div_ceil(2));
+        let planes = [r8(p.width, p.height, &p.y), r8(cw, ch, &p.u), r8(cw, ch, &p.v)];
+        let rot = p.rotation.rem_euclid(360) as u32;
+        let (w, h) = if rot % 180 == 90 { (p.height, p.width) } else { (p.width, p.height) };
+        let (kr, kb) = if p.bt709 { (0.2126f32, 0.0722f32) } else { (0.299, 0.114) };
+        let (ys, cs, y0) = if p.full_range { (1.0 / 255.0, 1.0 / 255.0, 0.0) } else { (1.0 / 219.0, 1.0 / 224.0, 16.0) };
+        let mut k = [kr, kb, y0, ys, cs, 0.0, 0.0, 0.0];
+        k[5] = f32::from_bits(rot);
+        let uniform = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: &k.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>(),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let mut entries: Vec<_> = planes.iter().enumerate().map(|(i, v)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(v) }).collect();
+        entries.push(wgpu::BindGroupEntry { binding: 3, resource: uniform.as_entire_binding() });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.yuv.get_bind_group_layout(0), entries: &entries });
+        let out = new_texture(&self.device, w as u32, h as u32, 1, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        render_pass(&mut enc, &out.create_view(&Default::default()), None, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), |pass| {
+            pass.set_pipeline(&self.yuv);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        });
+        self.queue.submit([enc.finish()]);
+        out
     }
 
     /// An effect's `src` image. `loadImageFromUri(.., true)` mirrors it left to right first. GL
@@ -1076,9 +1268,25 @@ impl Renderer {
         self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
     }
 
-    fn read(&self, mut enc: wgpu::CommandEncoder, canvas: &wgpu::Texture, skipped: Vec<String>) -> Result<Frame, String> {
+    fn read(&self, enc: wgpu::CommandEncoder, canvas: &wgpu::Texture, skipped: Vec<String>) -> Result<Frame, String> {
         let (w, h) = (canvas.width(), canvas.height());
-        let padded = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let data = self.read_bytes(enc, canvas, 4)?;
+        if self.premultiplied {
+            return Ok(Frame { width: w, height: h, rgba: data, skipped });
+        }
+        let mut rgba = Vec::with_capacity(data.len());
+        for px in data.chunks(4) {
+            let a = px[3] as u32;
+            let un = |c: u8| ((c as u32 * 255 + a / 2).checked_div(a).unwrap_or(0)).min(255) as u8;
+            rgba.extend_from_slice(&[un(px[0]), un(px[1]), un(px[2]), px[3]]);
+        }
+        Ok(Frame { width: w, height: h, rgba, skipped })
+    }
+
+    /// Submits `enc` with a copy of `tex` (`bpp` bytes a pixel) and returns its bytes, rows packed.
+    fn read_bytes(&self, mut enc: wgpu::CommandEncoder, canvas: &wgpu::Texture, bpp: u32) -> Result<Vec<u8>, String> {
+        let (w, h) = (canvas.width(), canvas.height());
+        let padded = (w * bpp).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let size = (padded * h) as u64;
         let readback = match self.readback.take() {
             Some(b) if b.size() == size => b,
@@ -1110,19 +1318,14 @@ impl Renderer {
         let data = slice.get_mapped_range().map_err(|e| e.to_string())?.to_vec();
         readback.unmap();
         *self.readback.borrow_mut() = Some(readback);
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for row in data.chunks(padded as usize) {
-            if self.premultiplied {
-                rgba.extend_from_slice(&row[..(w * 4) as usize]);
-                continue;
-            }
-            for px in row[..(w * 4) as usize].chunks(4) {
-                let a = px[3] as u32;
-                let un = |c: u8| ((c as u32 * 255 + a / 2).checked_div(a).unwrap_or(0)).min(255) as u8;
-                rgba.extend_from_slice(&[un(px[0]), un(px[1]), un(px[2]), px[3]]);
-            }
+        if padded == w * bpp {
+            return Ok(data);
         }
-        Ok(Frame { width: w, height: h, rgba, skipped })
+        let mut out = Vec::with_capacity((w * h * bpp) as usize);
+        for row in data.chunks(padded as usize) {
+            out.extend_from_slice(&row[..(w * bpp) as usize]);
+        }
+        Ok(out)
     }
 }
 
@@ -1179,6 +1382,26 @@ fn new_texture(device: &wgpu::Device, w: u32, h: u32, samples: u32, usage: wgpu:
         usage,
         view_formats: &[],
         texture_binding_view_dimension: None,
+    })
+}
+
+/// A pipeline with no blending into one target of `format`.
+fn pipeline_format(device: &wgpu::Device, (vm, ve, buffers): VertexStage, (fm, fe): (&wgpu::ShaderModule, &str), format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState { module: vm, entry_point: Some(ve), compilation_options: Default::default(), buffers },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: fm,
+            entry_point: Some(fe),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
     })
 }
 
@@ -2549,6 +2772,44 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, rgba: &[u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_yuv_matches_the_cpu_reference() {
+        let r = Renderer::new().unwrap();
+        // 5 x 3: odd sizes, so the last chroma column and row are shared by one luma pixel.
+        let y: Vec<u8> = (0..15).map(|i| (i * 37 % 256) as u8).collect();
+        let uv: Vec<u8> = (0..12).map(|i| (60 + i * 29 % 140) as u8).collect();
+        for (bt709, full_range, step, rotation) in [(false, false, 1, 0), (true, true, 2, 90), (false, true, 1, 180), (true, false, 2, 270)] {
+            let (u, v) = if step == 1 { (&uv[..6], &uv[6..]) } else { (&uv[..], &uv[1..]) };
+            let p = video::Yuv { width: 5, height: 3, y: &y, y_stride: 5, u, v, chroma_stride: 3 * step, chroma_step: step, bt709, full_range };
+            let cpu = video::to_rgba(&p, rotation);
+            let tex = r.yuv_texture(&p.planes(rotation));
+            let gpu = r.read(r.device.create_command_encoder(&Default::default()), &tex, Vec::new()).unwrap();
+            assert_eq!((gpu.width, gpu.height), (cpu.width(), cpu.height()));
+            for (a, b) in gpu.rgba.iter().zip(cpu.as_raw()) {
+                assert!(a.abs_diff(*b) <= 1, "{bt709} {full_range} {step} {rotation}: {:?} vs {:?}", gpu.rgba, cpu.as_raw());
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_export_yuv_matches_the_cpu_reference() {
+        let r = Renderer::new().unwrap();
+        let (w, h) = (6u32, 4u32);
+        let rgba: Vec<u8> = (0..w * h * 4).map(|i| if i % 4 == 3 { 255 } else { (i * 53 % 256) as u8 }).collect();
+        let tex = upload(&r.device, &r.queue, w, h, &rgba);
+        for interleaved in [true, false] {
+            let mut enc = r.device.create_command_encoder(&Default::default());
+            let out = r.yuv_planes(&mut enc, &tex, interleaved);
+            let gpu = r.read_bytes(enc, &out, 1).unwrap();
+            let mut cpu = Vec::new();
+            export::yuv420(&rgba, w as usize, h as usize, interleaved, &mut cpu);
+            assert_eq!(gpu.len(), cpu.len());
+            for (a, b) in gpu.iter().zip(&cpu) {
+                assert!(a.abs_diff(*b) <= 1, "{interleaved}: {gpu:?} vs {cpu:?}");
+            }
+        }
+    }
 
     fn points(o: &Outline) -> Vec<[f32; 2]> {
         o.knots.iter().map(|k| k.p.map(|v| (v * 1000.0).round() / 1000.0)).collect()

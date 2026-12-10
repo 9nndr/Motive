@@ -1,6 +1,6 @@
 //! Android encoding: MediaCodec's H.264 and AAC encoders fed from byte buffers, into MediaMuxer.
 
-use super::{Settings, yuv420};
+use super::Settings;
 use crate::audio::RATE;
 use crate::video::android::{Codec, Format};
 use ndk_sys as n;
@@ -29,12 +29,9 @@ pub struct Encoder {
     audio: Track,
     /// NV12 (MediaCodec colour format 21) or I420 (19), whichever the encoder took.
     interleaved: bool,
-    width: usize,
-    height: usize,
     started: bool,
     /// Samples encoded before both tracks were known, when the muxer cannot take them yet.
     waiting: Vec<(bool, Vec<u8>, n::AMediaCodecBufferInfo)>,
-    yuv: Vec<u8>,
     /// Bytes the last `queue` call took.
     last_taken: usize,
 }
@@ -101,22 +98,20 @@ impl Encoder {
             video: Track { codec: video, index: None, done: false },
             audio: Track { codec: audio, index: None, done: false },
             interleaved,
-            width: s.width as usize,
-            height: s.height as usize,
             started: false,
             waiting: Vec::new(),
-            yuv: Vec::new(),
             last_taken: 0,
         })
     }
 
-    /// One frame, as straight RGBA at the export size, presented at `pts_us`.
-    pub fn video(&mut self, rgba: &[u8], pts_us: i64) -> Result<(), String> {
-        let mut yuv = std::mem::take(&mut self.yuv);
-        yuv420(rgba, self.width, self.height, self.interleaved, &mut yuv);
-        let r = self.queue(true, &yuv, pts_us, false);
-        self.yuv = yuv;
-        r
+    /// Whether `video` takes NV12 rather than I420.
+    pub fn interleaved(&self) -> bool {
+        self.interleaved
+    }
+
+    /// One frame, as YUV 4:2:0 at the export size (`Renderer::render_yuv`), presented at `pts_us`.
+    pub fn video(&mut self, yuv: &[u8], pts_us: i64) -> Result<(), String> {
+        self.queue(true, yuv, pts_us, false)
     }
 
     /// 48 kHz stereo samples starting at `pts_us`, in pieces as large as the encoder takes.

@@ -1,7 +1,7 @@
 //! Desktop decoding with the `ffmpeg` and `ffprobe` command-line tools.
 // shortcut: needs ffmpeg and ffprobe on PATH; swap in a decoder library to drop them.
 
-use super::{Yuv, to_rgba};
+use super::{Planes, Yuv};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -60,8 +60,21 @@ fn info(file: &Path) -> Option<Info> {
     Some(i)
 }
 
+/// Runs ffmpeg for each frame: the desktop only renders tests and exports.
+pub struct Decoder(PathBuf);
+
+impl Decoder {
+    pub fn open(file: &Path) -> Option<Decoder> {
+        Some(Decoder(file.to_owned()))
+    }
+
+    pub fn frame(&mut self, pts: i64) -> Option<Planes> {
+        frame(&self.0, pts)
+    }
+}
+
 /// The frame presented at `pts` µs, turned as the file says.
-pub fn frame(file: &Path, pts: i64) -> Option<image::RgbaImage> {
+fn frame(file: &Path, pts: i64) -> Option<Planes> {
     let i = info(file)?;
     // Half a millisecond early: ffmpeg drops frames before the seek point, and `pts_time` is rounded.
     let seek = format!("{:.6}", (pts - 500).max(0) as f64 / 1e6);
@@ -80,5 +93,5 @@ pub fn frame(file: &Path, pts: i64) -> Option<image::RgbaImage> {
     let (y, rest) = raw.split_at(w * h);
     let (u, v) = rest.split_at(cw * ch);
     let p = Yuv { width: w, height: h, y, y_stride: w, u, v, chroma_stride: cw, chroma_step: 1, bt709: i.bt709, full_range: i.full_range };
-    Some(to_rgba(&p, i.rotation))
+    Some(p.planes(i.rotation))
 }

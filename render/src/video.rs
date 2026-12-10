@@ -10,9 +10,9 @@ pub(crate) mod android;
 #[cfg(not(target_os = "android"))]
 mod desktop;
 #[cfg(target_os = "android")]
-pub use android::{frame, frame_times};
+pub use android::{Decoder, frame_times};
 #[cfg(not(target_os = "android"))]
-pub use desktop::{frame, frame_times};
+pub use desktop::{Decoder, frame_times};
 
 /// `SceneElementKt.sceneFrameToMediaTimeMillis(el, frame, fphs, 0)`: the media time of scene
 /// frame `frame`, from the frame's middle, held at the trim's end or wrapped when looping. AM's
@@ -49,9 +49,48 @@ pub struct Yuv<'a> {
     pub full_range: bool,
 }
 
-/// RGBA of `p`, turned `rotation` degrees clockwise. Chroma is interpolated bilinearly between
-/// sample centres, as a GPU samples a half-size chroma plane; repeating each chroma sample left
-/// 3 px wider steps at colour edges (exp-019).
+/// A decoded picture's planes packed tight (`width` × `height` luma, then the two half-size chroma
+/// planes), for the GPU to turn into RGBA (`Renderer::yuv_texture`, the same sums as [to_rgba]).
+pub struct Planes {
+    pub width: usize,
+    pub height: usize,
+    pub y: Vec<u8>,
+    pub u: Vec<u8>,
+    pub v: Vec<u8>,
+    pub bt709: bool,
+    pub full_range: bool,
+    /// Clockwise degrees to turn the picture for display.
+    pub rotation: i32,
+}
+
+impl Yuv<'_> {
+    pub fn planes(&self, rotation: i32) -> Planes {
+        let (w, h) = (self.width, self.height);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let mut y = Vec::with_capacity(w * h);
+        for row in self.y.chunks(self.y_stride).take(h) {
+            y.extend_from_slice(&row[..w]);
+        }
+        let chroma = |plane: &[u8]| {
+            let mut out = Vec::with_capacity(cw * ch);
+            for r in 0..ch {
+                let row = &plane[r * self.chroma_stride..];
+                if self.chroma_step == 1 {
+                    out.extend_from_slice(&row[..cw]);
+                } else {
+                    out.extend((0..cw).map(|x| row[x * self.chroma_step]));
+                }
+            }
+            out
+        };
+        Planes { width: w, height: h, y, u: chroma(self.u), v: chroma(self.v), bt709: self.bt709, full_range: self.full_range, rotation }
+    }
+}
+
+/// RGBA of `p`, turned `rotation` degrees clockwise: the reference for the GPU's conversion.
+/// Chroma is interpolated bilinearly between sample centres, as a GPU samples a half-size chroma
+/// plane; repeating each chroma sample left 3 px wider steps at colour edges (exp-019).
+#[cfg(test)]
 pub fn to_rgba(p: &Yuv, rotation: i32) -> image::RgbaImage {
     let (w, h) = (p.width, p.height);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));

@@ -21,6 +21,9 @@ mod platform {
         pub fn new(_: &std::path::Path, _: &super::Settings) -> Result<Encoder, String> {
             Err("video export needs Android for now".into())
         }
+        pub fn interleaved(&self) -> bool {
+            true
+        }
         pub fn video(&mut self, _: &[u8], _: i64) -> Result<(), String> {
             Ok(())
         }
@@ -107,22 +110,16 @@ pub fn export(renderer: &Renderer, scene: &Scene, assets: &Assets, files: &HashM
     progress.done.store(0, Ordering::Relaxed);
     let mixer = Mixer::new(scene, |u| files.get(u).cloned());
     let mut enc = platform::Encoder::new(path, &settings)?;
+    let interleaved = enc.interleaved();
     let mut sound_at = 0i64;
     for i in 0..frames {
         if progress.cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
         let ms = frame_time_ms(i, fphs);
-        let mut frame = renderer.render_sized(scene, assets, ms, width, height)?;
-        if !renderer.premultiplied {
-            // An opaque export: whatever is see-through shows black, as premultiplied colour does.
-            for p in frame.rgba.chunks_exact_mut(4) {
-                for c in 0..3 {
-                    p[c] = (p[c] as u32 * p[3] as u32 / 255) as u8;
-                }
-            }
-        }
-        enc.video(&frame.rgba, ms * 1000)?;
+        // Premultiplied, so whatever is see-through shows black in the opaque export.
+        let yuv = renderer.render_yuv(scene, assets, ms, width, height, interleaved)?;
+        enc.video(&yuv, ms * 1000)?;
         // The sound up to this frame's end, so the file interleaves the two.
         let until = frame_time_ms(i + 1, fphs) * RATE as i64 / 1000;
         enc.audio(&mixer.render(sound_at, (until - sound_at) as usize), sound_at * 1_000_000 / RATE as i64)?;
@@ -132,9 +129,11 @@ pub fn export(renderer: &Renderer, scene: &Scene, assets: &Assets, files: &HashM
     enc.finish()
 }
 
-/// Straight RGBA (black where see-through, as premultiplied) to BT.709 limited-range YUV 4:2:0,
+/// The reference for `Renderer::render_yuv`'s conversion: straight RGBA (black where see-through,
+/// as premultiplied) to BT.709 limited-range YUV 4:2:0,
 /// the colour AM's exports are tagged with: the Y plane, then U and V interleaved (NV12) or as two
 /// planes (I420). Each chroma sample averages a 2x2 block.
+#[cfg(test)]
 pub fn yuv420(rgba: &[u8], w: usize, h: usize, interleaved: bool, out: &mut Vec<u8>) {
     out.clear();
     out.reserve(w * h * 3 / 2);
