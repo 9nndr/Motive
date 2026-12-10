@@ -59,6 +59,11 @@ final _render = _lib
       ),
       Pointer<Utf8> Function(Pointer<Void>, int, int, int, Pointer<Uint8>, int)
     >('am_viewer_render');
+final _present = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Int64),
+      Pointer<Utf8> Function(Pointer<Void>, int)
+    >('am_viewer_present');
 final _apply = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>),
@@ -370,6 +375,20 @@ class Viewer {
         malloc.free(buf);
       }
     });
+  }
+
+  /// The `am_viewer_open` pointer, for the Android texture the preview draws into.
+  int get address => _address;
+
+  /// Draws the frame at [ms] straight into the texture `MainActivity` attached, on a background
+  /// isolate; returns what the renderer left out.
+  Future<List<String>> present(int ms) {
+    final address = _address;
+    return Isolate.run(
+      () => List<String>.from(
+        _take(_present(Pointer.fromAddress(address), ms))['skipped'] as List,
+      ),
+    );
   }
 
   /// Applies one edit (the JSON form of `am_core::model::ops::Op`) as one undo step.

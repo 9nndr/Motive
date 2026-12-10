@@ -7,7 +7,7 @@ use am_core::model::{ElementKind, Scene, SceneElement};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(target_os = "android")]
 #[path = "audio/android.rs"]
@@ -35,17 +35,20 @@ impl Pcm {
 /// The file's first audio track, decoded once per file. The key holds the size and time, since
 /// a `/proc/self/fd/N` path names another file once the app reopens the phone's media.
 // shortcut: decoded sound stays cached until the app exits; evict when long songs use too much memory.
+/// A second caller for a file being decoded waits for that decode instead of starting another.
 fn pcm(file: &Path) -> Option<Arc<Pcm>> {
     type Key = (PathBuf, u64, Option<std::time::SystemTime>);
-    static CACHE: Mutex<Option<HashMap<Key, Option<Arc<Pcm>>>>> = Mutex::new(None);
+    type Slot = Arc<OnceLock<Option<Arc<Pcm>>>>;
+    static CACHE: Mutex<Option<HashMap<Key, Slot>>> = Mutex::new(None);
     let meta = std::fs::metadata(file).ok()?;
     let key = (file.to_owned(), meta.len(), meta.modified().ok());
-    if let Some(p) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(&key) {
-        return p.clone();
-    }
-    let p = platform::pcm(file).filter(|p| p.channels > 0 && p.rate > 0).map(Arc::new);
-    CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(key, p.clone());
-    p
+    let slot = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().entry(key).or_default().clone();
+    slot.get_or_init(|| platform::pcm(file).filter(|p| p.channels > 0 && p.rate > 0).map(Arc::new)).clone()
+}
+
+/// Decodes the sound of `files` on a thread of its own, so pressing play does not wait for it.
+pub fn warm(files: Vec<PathBuf>) {
+    std::thread::spawn(move || files.iter().for_each(|f| drop(pcm(f))));
 }
 
 /// One element's sound on the timeline, as `kDk.h.j` places it.

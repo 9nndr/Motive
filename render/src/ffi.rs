@@ -23,6 +23,85 @@ struct Inner {
     project: Project,
     assets: Assets,
     renderer: Renderer,
+    /// The window the renderer draws into; after `renderer`, so its surface goes first.
+    #[cfg(target_os = "android")]
+    window: Option<NativeWindow>,
+}
+
+/// A reference to an Android window, released on drop.
+#[cfg(target_os = "android")]
+struct NativeWindow(std::ptr::NonNull<ndk_sys::ANativeWindow>);
+
+// SAFETY: an ANativeWindow reference may be used and released on any thread.
+#[cfg(target_os = "android")]
+unsafe impl Send for NativeWindow {}
+
+#[cfg(target_os = "android")]
+impl Drop for NativeWindow {
+    fn drop(&mut self) {
+        // SAFETY: the reference came from ANativeWindow_fromSurface and is released once.
+        unsafe { ndk_sys::ANativeWindow_release(self.0.as_ptr()) };
+    }
+}
+
+/// `MainActivity.nativeAttach`: draw the preview into the `android.view.Surface` `surface`,
+/// `w` x `h`, or into nothing when it is null. Returns whether the window took it.
+///
+/// # Safety
+/// Called by the JVM: `env` is the thread's JNIEnv, `surface` a Surface or null, and `viewer`
+/// comes from `am_viewer_open` and is not closed.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_coflyn_motive_MainActivity_nativeAttach(
+    env: *mut std::ffi::c_void,
+    _this: *mut std::ffi::c_void,
+    viewer: i64,
+    surface: *mut std::ffi::c_void,
+    w: i32,
+    h: i32,
+) -> u8 {
+    let viewer = viewer as usize as *mut Viewer;
+    if viewer.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: guaranteed by the caller.
+        let mut v = unsafe { lock(viewer) };
+        v.renderer.detach();
+        v.window = None;
+        if surface.is_null() {
+            return 1;
+        }
+        // SAFETY: `env` and `surface` come from the JVM for this call.
+        let Some(win) = std::ptr::NonNull::new(unsafe { ndk_sys::ANativeWindow_fromSurface(env as _, surface as _) }) else {
+            return 0;
+        };
+        let handle = wgpu::rwh::RawWindowHandle::AndroidNdk(wgpu::rwh::AndroidNdkWindowHandle::new(win.cast()));
+        let window = NativeWindow(win);
+        // SAFETY: `window` keeps the reference until the renderer has dropped its surface.
+        let ok = unsafe { v.renderer.attach(handle, w.max(1) as u32, h.max(1) as u32) }.is_ok();
+        v.window = Some(window);
+        ok as u8
+    }))
+    .unwrap_or(0)
+}
+
+/// Draws the frame at `t_ms` into the window `nativeAttach` gave. The JSON result has `skipped`.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_present(viewer: *mut Viewer, t_ms: i64) -> *mut c_char {
+    if viewer.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let v = unsafe { lock(viewer) };
+    to_c(match catch_unwind(AssertUnwindSafe(|| v.renderer.present(&v.project.scene, &v.assets, t_ms))) {
+        Ok(Ok(skipped)) => json!({ "ok": true, "skipped": skipped }),
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    })
 }
 
 /// # Safety
@@ -50,7 +129,14 @@ fn open(bytes: &[u8], assets: PathBuf, media: Option<PathBuf>) -> Result<(Viewer
         // Media on the device the project was made on, for the app to open (am_viewer_media_file).
         "device_media": scene.media.iter().map(|m| &m.uri).filter(|u| u.starts_with("content://")).collect::<Vec<_>>(),
     });
-    Ok((Viewer(Mutex::new(Inner { project: Project::new(scene), assets, renderer }), Mutex::new(None), Default::default()), info))
+    let inner = Inner {
+        project: Project::new(scene),
+        assets,
+        renderer,
+        #[cfg(target_os = "android")]
+        window: None,
+    };
+    Ok((Viewer(Mutex::new(inner), Mutex::new(None), Default::default()), info))
 }
 
 fn duration_ms(scene: &Scene) -> i32 {
@@ -110,6 +196,7 @@ pub unsafe extern "C" fn am_viewer_open(
     };
     let value = match catch_unwind(|| open(bytes, assets, media)) {
         Ok(Ok((viewer, info))) => {
+            crate::audio::warm(sound_files(&viewer.0.lock().unwrap_or_else(|e| e.into_inner())).into_values().collect());
             // SAFETY: guaranteed by the caller.
             unsafe { *out = Box::into_raw(Box::new(viewer)) };
             info
@@ -180,6 +267,8 @@ pub unsafe extern "C" fn am_viewer_apply(viewer: *mut Viewer, op: *const c_char)
     let value = catch_unwind(AssertUnwindSafe(|| {
         let op: Op = serde_json::from_str(&op).map_err(|e| e.to_string())?;
         v.project.apply(&op)?;
+        // A sound just added is decoded now; ones already decoded cost nothing.
+        crate::audio::warm(sound_files(&v).into_values().collect());
         Ok::<_, String>(state(&v.project))
     }));
     to_c(match value {
@@ -225,6 +314,7 @@ pub unsafe extern "C" fn am_viewer_media_file(viewer: *mut Viewer, uri: *const c
     // SAFETY: guaranteed by the caller.
     let mut v = unsafe { lock(viewer) };
     v.renderer.media_files.insert(uri.to_string_lossy().into_owned(), path);
+    crate::audio::warm(sound_files(&v).into_values().collect());
     to_c(json!({ "ok": true }))
 }
 

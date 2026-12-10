@@ -248,6 +248,23 @@ fn rgb(x: i32, y: i32) -> vec3<f32> {
 }
 "#;
 
+/// The finished frame copied as it is into a window's surface, both the same size.
+const BLIT_SHADER: &str = r#"
+@group(0) @binding(0) var src: texture_2d<f32>;
+@fragment fn blit(v: VOut) -> @location(0) vec4<f32> {
+    return textureLoad(src, vec2<i32>(v.pos.xy), 0);
+}
+"#;
+
+/// A window the preview draws straight into (`Renderer::attach`).
+struct Window {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    /// The format drawn in: the surface's own, without sRGB encoding.
+    view: wgpu::TextureFormat,
+    blit: wgpu::RenderPipeline,
+}
+
 /// No MSAA: fills and strokes fade their edges out as NanoVG does (`fill_aa`, `stroke`).
 const SAMPLES: u32 = 1;
 /// AM blends in gamma space (no sRGB conversion), so targets are plain Unorm.
@@ -336,6 +353,12 @@ enum Mark {
 type Draw<'a> = (Vec<Vertex>, &'a [u32], &'a wgpu::Texture, [f32; 16], &'a wgpu::RenderPipeline);
 
 pub struct Renderer {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    /// Where `present` draws; dropped before the window it was made from goes.
+    window: RefCell<Option<Window>>,
+    /// Why the last `attach` failed, for `present` to report.
+    window_error: RefCell<Option<String>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     fill: wgpu::RenderPipeline,
@@ -437,6 +460,10 @@ impl Renderer {
         let dummy = new_texture(&device, 1, 1, 1, wgpu::TextureUsages::TEXTURE_BINDING);
         let white = upload(&device, &queue, 1, 1, &[255; 4]);
         Ok(Renderer {
+            instance,
+            adapter,
+            window: RefCell::new(None),
+            window_error: RefCell::new(None),
             device,
             queue,
             fill,
@@ -487,6 +514,84 @@ impl Renderer {
         let at = At { ms: time_ms, fphs: scene.fphs, root_fphs: scene.fphs, nested: false };
         let canvas = self.draw_scene(&mut enc, scene, assets, at, clear, &mut skipped)?;
         Ok((enc, canvas, skipped))
+    }
+
+    /// Draws `present`'s frames into `window` from now on, `w` x `h`, instead of handing back
+    /// pixels: nothing is copied back from the GPU.
+    ///
+    /// # Safety
+    /// `window` stays valid until `detach`, the next `attach` or the renderer's drop.
+    pub unsafe fn attach(&self, window: wgpu::rwh::RawWindowHandle, w: u32, h: u32) -> Result<(), String> {
+        self.detach();
+        // SAFETY: guaranteed by the caller.
+        let r = unsafe { self.attach_inner(window, w, h) };
+        *self.window_error.borrow_mut() = r.as_ref().err().cloned();
+        r
+    }
+
+    unsafe fn attach_inner(&self, window: wgpu::rwh::RawWindowHandle, w: u32, h: u32) -> Result<(), String> {
+        // SAFETY: guaranteed by the caller.
+        let display = match window {
+            wgpu::rwh::RawWindowHandle::AndroidNdk(_) => Some(wgpu::rwh::RawDisplayHandle::Android(wgpu::rwh::AndroidDisplayHandle::new())),
+            _ => None,
+        };
+        let target = wgpu::SurfaceTargetUnsafe::RawHandle { raw_display_handle: display, raw_window_handle: window };
+        let surface = unsafe { self.instance.create_surface_unsafe(target) }.map_err(|e| e.to_string())?;
+        let mut config = surface.get_default_config(&self.adapter, w.max(1), h.max(1)).ok_or("the GPU cannot draw into this window")?;
+        // AM blends in gamma space, so the frame goes in as it is: no sRGB encoding on the way.
+        let formats = surface.get_capabilities(&self.adapter).formats;
+        config.format = formats.iter().copied().find(|f| f.remove_srgb_suffix() == *f).unwrap_or(config.format);
+        let view = config.format.remove_srgb_suffix();
+        if view != config.format {
+            config.view_formats = vec![view];
+        }
+        config.present_mode = wgpu::PresentMode::Fifo;
+        config.desired_maximum_frame_latency = 2;
+        surface.configure(&self.device, &config);
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("blit"),
+            source: wgpu::ShaderSource::Wgsl(format!("{FULLSCREEN_SHADER}{BLIT_SHADER}").into()),
+        });
+        let blit = pipeline_format(&self.device, (&module, "fullscreen", &[]), (&module, "blit"), view);
+        *self.window.borrow_mut() = Some(Window { surface, config, view, blit });
+        Ok(())
+    }
+
+    /// Stops drawing into the attached window, if any.
+    pub fn detach(&self) {
+        self.window.borrow_mut().take();
+    }
+
+    /// Draws the root scene at `time_ms` into the attached window, at its size. A frame the
+    /// window cannot take now (hidden, or changed under it) is skipped: draw again later.
+    pub fn present(&self, scene: &Scene, assets: &Assets, time_ms: i64) -> Result<Vec<String>, String> {
+        let window = self.window.borrow();
+        let win = window.as_ref().ok_or_else(|| self.window_error.borrow().clone().unwrap_or_else(|| "no window to draw into".into()))?;
+        let (w, h) = (win.config.width, win.config.height);
+        let (mut enc, canvas, skipped) = self.draw(scene, assets, time_ms, w, h)?;
+        let frame = match win.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                win.surface.configure(&self.device, &win.config);
+                return Ok(skipped);
+            }
+            _ => return Ok(skipped),
+        };
+        let src = canvas.create_view(&Default::default());
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &win.blit.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src) }],
+        });
+        let out = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(win.view), ..Default::default() });
+        render_pass(&mut enc, &out, None, wgpu::LoadOp::Clear(wgpu::Color::BLACK), |p| {
+            p.set_pipeline(&win.blit);
+            p.set_bind_group(0, &bind, &[]);
+            p.draw(0..3, 0..1);
+        });
+        self.queue.submit([enc.finish()]);
+        self.queue.present(frame);
+        Ok(skipped)
     }
 
     /// Renders the root scene at `time_ms` into a `w` x `h` frame, as AM draws its preview at the

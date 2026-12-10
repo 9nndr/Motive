@@ -142,6 +142,16 @@ class _EditorPageState extends State<EditorPage>
   Viewer? _viewer;
   String? _error;
   ui.Image? _image;
+
+  /// On Android the renderer draws straight into this texture (`MainActivity`), so no pixels
+  /// come back through Dart; elsewhere frames come back as [_image].
+  static const _surface = MethodChannel('motive/surface');
+  final bool _direct = Platform.isAndroid;
+  int? _texture;
+  (int, int)? _surfaceSize;
+  bool _presented = false;
+  // Done once MainActivity stops drawing into the texture; the viewer closes after it.
+  Future<void>? _released;
   List<String> _skipped = const [];
   List<Layer> _layers = const [];
   List<int>? _selected;
@@ -203,6 +213,14 @@ class _EditorPageState extends State<EditorPage>
   void initState() {
     super.initState();
     _ticker = createTicker(_tick);
+    if (_direct) {
+      // The app came back from the background with a new surface.
+      _surface.setMethodCallHandler((call) async {
+        if (call.method == 'redraw' && !_disposed && _viewer != null) {
+          _show(_ms);
+        }
+      });
+    }
     widget
         .opener(widget.bytes, widget.mediaDir)
         .then(
@@ -224,7 +242,11 @@ class _EditorPageState extends State<EditorPage>
   void dispose() {
     _disposed = true;
     _ticker.dispose();
-    if (_inFlight == 0) _viewer?.close();
+    if (_texture != null) {
+      _surface.setMethodCallHandler(null);
+      _released = _surface.invokeMethod<void>('release');
+    }
+    if (_inFlight == 0 && _viewer != null) _close(_viewer!);
     _image?.dispose();
     super.dispose();
   }
@@ -237,7 +259,16 @@ class _EditorPageState extends State<EditorPage>
       return await f(v);
     } finally {
       _inFlight--;
-      if (_disposed && _inFlight == 0) v.close();
+      if (_disposed && _inFlight == 0) _close(v);
+    }
+  }
+
+  void _close(Viewer v) {
+    final released = _released;
+    if (released == null) {
+      v.close();
+    } else {
+      released.whenComplete(v.close);
     }
   }
 
@@ -313,19 +344,45 @@ class _EditorPageState extends State<EditorPage>
       try {
         final (w, h) = _frameSize(_viewer!);
         final watch = Stopwatch()..start();
-        final frame = await _call((v) => v.render(at, w: w, h: h));
+        ui.Image? image;
+        final List<String> skipped;
+        if (_direct) {
+          _texture ??= await _surface.invokeMethod<int>('create');
+          if (_disposed) break;
+          if (_surfaceSize != (w, h)) {
+            final ok = await _surface.invokeMethod<bool>('size', {
+              'viewer': _viewer!.address,
+              'width': w,
+              'height': h,
+            });
+            // When it did not take it, present says why.
+            if (ok == true) _surfaceSize = (w, h);
+          }
+          if (_disposed) break;
+          skipped = await _call((v) => v.present(at));
+        } else {
+          final frame = await _call((v) => v.render(at, w: w, h: h));
+          skipped = frame.skipped;
+          if (!_disposed) image = await frame.toImage();
+        }
+        // The viewer closes once the last call on it ends: none may start after that.
+        if (_disposed) {
+          image?.dispose();
+          break;
+        }
         if (_playing) _adapt(watch.elapsedMilliseconds);
         final layers = _playing ? _layers : await _call((v) => v.layers(at));
-        if (_disposed) break;
-        final image = await frame.toImage();
         if (_disposed) {
-          image.dispose();
+          image?.dispose();
           break;
         }
         setState(() {
-          _image?.dispose();
-          _image = image;
-          _skipped = frame.skipped;
+          if (image != null) {
+            _image?.dispose();
+            _image = image;
+          }
+          _presented = true;
+          _skipped = skipped;
           _layers = layers;
           if (_selected != null && _find(_selected!) == null) _deselect();
           if (_scope.isNotEmpty && _find(_scope) == null) _scope = const [];
@@ -562,6 +619,15 @@ class _EditorPageState extends State<EditorPage>
     final file = await _exportFile('mp4');
     if (!mounted) return;
     final progress = ValueNotifier<(int, int)>((0, 0));
+    // The texture cannot go in the dialog: render the playhead's frame once for it.
+    ui.Image? still;
+    if (_image == null) {
+      try {
+        final (w, h) = _frameSize(viewer);
+        still = await (await _call((v) => v.render(_ms, w: w, h: h))).toImage();
+      } catch (_) {}
+      if (!mounted) return;
+    }
     final timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       progress.value = viewer.exportProgress;
     });
@@ -574,12 +640,16 @@ class _EditorPageState extends State<EditorPage>
       builder: (_) => PopScope(
         canPop: false,
         child: AmExportProgress(
-          frame: _image,
+          frame: _image ?? still,
           progress: progress,
           onCancel: viewer.cancelExport,
         ),
       ),
-    ).whenComplete(() => dialogOpen = false);
+    ).whenComplete(() {
+      dialogOpen = false;
+      // Only once the dialog, which shows it, is gone.
+      still?.dispose();
+    });
     String? failure;
     try {
       await _call((v) => v.export(file.path, short: short));
@@ -1342,19 +1412,26 @@ class _EditorPageState extends State<EditorPage>
               scale: _zoom,
               child: AspectRatio(
                 aspectRatio: v.width / v.height,
-                child: _image == null
+                child: !_presented
                     ? const Center(
                         child: CircularProgressIndicator(color: AmColors.y1),
                       )
                     : CustomPaint(
                         foregroundPainter: _grid ? const _ThirdsGrid() : null,
-                        child: RawImage(
-                          image: _image,
-                          fit: BoxFit.contain,
-                          filterQuality: _pixel
-                              ? FilterQuality.none
-                              : FilterQuality.medium,
-                        ),
+                        child: _texture != null
+                            ? Texture(
+                                textureId: _texture!,
+                                filterQuality: _pixel
+                                    ? FilterQuality.none
+                                    : FilterQuality.medium,
+                              )
+                            : RawImage(
+                                image: _image,
+                                fit: BoxFit.contain,
+                                filterQuality: _pixel
+                                    ? FilterQuality.none
+                                    : FilterQuality.medium,
+                              ),
                       ),
               ),
             ),

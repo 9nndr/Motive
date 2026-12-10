@@ -9,21 +9,70 @@ import android.os.Build
 import android.os.StatFs
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.view.Surface
 import androidx.core.content.FileProvider
 import java.io.File
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.view.TextureRegistry
 
-/// Opens the phone media an AM project names (`content://media/...`) for the renderer, and saves
-/// exported videos and frames to the gallery.
+/// Opens the phone media an AM project names (`content://media/...`) for the renderer, saves
+/// exported videos and frames to the gallery, and gives the editor's preview a texture the
+/// renderer draws straight into.
 class MainActivity : FlutterActivity() {
     // File descriptors of the open project's media; closed when the next project opens them.
     private val open = mutableListOf<Int>()
     private var afterPermission: (() -> Unit)? = null
 
+    // The preview's texture, and the viewer (an `am_viewer_open` pointer) drawing into it.
+    private var producer: TextureRegistry.SurfaceProducer? = null
+    private var viewer = 0L
+    private var width = 1
+    private var height = 1
+
+    /// Rust (`render/src/ffi.rs`): draws `viewer`'s preview into `surface`, or stops when null.
+    private external fun nativeAttach(viewer: Long, surface: Surface?, width: Int, height: Int): Boolean
+
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        System.loadLibrary("am_render")
+        val surface = MethodChannel(engine.dartExecutor.binaryMessenger, "motive/surface")
+        surface.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "create" -> {
+                    releasePreview()
+                    val p = engine.renderer.createSurfaceProducer()
+                    p.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
+                        // The app came back: draw into the new surface and ask for a frame.
+                        override fun onSurfaceAvailable() {
+                            if (viewer != 0L) nativeAttach(viewer, p.surface, width, height)
+                            surface.invokeMethod("redraw", null)
+                        }
+
+                        override fun onSurfaceCleanup() {
+                            if (viewer != 0L) nativeAttach(viewer, null, 0, 0)
+                        }
+                    })
+                    producer = p
+                    result.success(p.id())
+                }
+                // A new size, or the first one: the producer may hand out a new surface.
+                "size" -> {
+                    val p = producer ?: return@setMethodCallHandler result.error("size", "no texture", null)
+                    viewer = call.argument<Number>("viewer")!!.toLong()
+                    width = call.argument<Int>("width")!!
+                    height = call.argument<Int>("height")!!
+                    p.setSize(width, height)
+                    result.success(nativeAttach(viewer, p.surface, width, height))
+                }
+                "release" -> {
+                    releasePreview()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(engine.dartExecutor.binaryMessenger, "motive/media").setMethodCallHandler { call, result ->
             when (call.method) {
                 "openAll" -> {
@@ -42,6 +91,14 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    /// Stops drawing into the preview's texture and frees it. The viewer may close after this.
+    private fun releasePreview() {
+        if (viewer != 0L) nativeAttach(viewer, null, 0, 0)
+        viewer = 0L
+        producer?.release()
+        producer = null
     }
 
     /// Copies an exported video into Movies/Motive, or an image into Pictures/Motive, and returns
