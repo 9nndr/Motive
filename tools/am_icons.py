@@ -58,8 +58,9 @@ def num(el, name, default):
 
 
 class Converter:
-    def __init__(self, colors):
+    def __init__(self, colors, found=None):
         self.colors = colors
+        self.found = found or {}  # drawable name -> (density rank, path)
         self.defs = []
         self.ids = 0
 
@@ -104,7 +105,15 @@ class Converter:
                 g = child.find('gradient')
                 if g is not None:
                     return self.gradient(g), alpha
-        c = parse_color(el.get(A + attr), self.colors)
+        value = el.get(A + attr) or ''
+        if value.startswith('@drawable/'):
+            # aapt moves inline gradients into drawables of their own, named like $icon__0.
+            ref = self.found.get(value[len('@drawable/'):])
+            if ref and ref[1].endswith('.xml'):
+                g = ET.parse(ref[1]).getroot()
+                if g.tag == 'gradient':
+                    return self.gradient(g), alpha
+        c = parse_color(value, self.colors)
         if c is None or c[1] == 0:
             return 'none', 0
         return c[0], c[1] * alpha
@@ -225,7 +234,7 @@ def main():
         root = ET.parse(path).getroot()
         if root.tag == 'vector':
             try:
-                svgs[name] = Converter(colors).vector(root)
+                svgs[name] = Converter(colors, found).vector(root)
             except ValueError:  # sizes from @integer or @dimen references
                 svgs[name] = None
         elif (ref := default_ref(root)) is not None:

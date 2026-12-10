@@ -421,10 +421,18 @@ class AmElementPanel extends StatelessWidget {
 
 /// The settings bar a tool shows on top (fragment_setting_actionbar.xml).
 class AmSettingBar extends StatelessWidget {
-  const AmSettingBar({super.key, required this.title, required this.onBack});
+  const AmSettingBar({
+    super.key,
+    required this.title,
+    required this.onBack,
+    this.titleScaler = TextScaler.noScaling,
+  });
 
   final String title;
   final VoidCallback onBack;
+
+  /// The system text scale: AM sizes this title in sp (actionBarTextSize), unlike the rest.
+  final TextScaler titleScaler;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -443,6 +451,7 @@ class AmSettingBar extends StatelessWidget {
             title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
+            textScaler: titleScaler,
             style: const TextStyle(fontSize: 14, color: AmColors.w1),
           ),
         ),
@@ -487,8 +496,9 @@ class AmSettingsFrame extends StatelessWidget {
   final String? easing;
   final ValueChanged<String> onEasing;
 
-  /// The tool's overflow menu: a label and its action each.
-  final List<(String, VoidCallback)> more;
+  /// The tool's overflow menu: a label and its action each. Null hides the button, as AM does
+  /// for every tool but Move & Transform and Effects (mP.x2n).
+  final List<(String, VoidCallback)>? more;
   final Widget child;
 
   @override
@@ -542,24 +552,25 @@ class AmSettingsFrame extends StatelessWidget {
                 ),
               ),
             ),
-            PopupMenuButton<VoidCallback>(
-              tooltip: 'More',
-              color: AmColors.s8,
-              onSelected: (f) => f(),
-              itemBuilder: (_) => [
-                for (final (label, f) in more)
-                  PopupMenuItem(
-                    value: f,
-                    child: Text(
-                      label,
-                      style: const TextStyle(color: AmColors.w1),
+            if (more case final more?)
+              PopupMenuButton<VoidCallback>(
+                tooltip: 'More',
+                color: AmColors.s8,
+                onSelected: (f) => f(),
+                itemBuilder: (_) => [
+                  for (final (label, f) in more)
+                    PopupMenuItem(
+                      value: f,
+                      child: Text(
+                        label,
+                        style: const TextStyle(color: AmColors.w1),
+                      ),
                     ),
-                  ),
-              ],
-              child: const Center(
-                child: AmIcon('ac_ic_overflow_horiz', color: AmColors.w1),
+                ],
+                child: const Center(
+                  child: AmIcon('ac_ic_overflow_horiz', color: AmColors.w1),
+                ),
               ),
-            ),
           ]),
           Container(width: 0.7, color: AmColors.a11),
           Expanded(
@@ -568,30 +579,32 @@ class AmSettingsFrame extends StatelessWidget {
               child: ColoredBox(color: _s10, child: child),
             ),
           ),
-          Container(width: 0.7, color: AmColors.a11),
-          column([
-            for (var i = 0; i < tabs.length; i++)
-              Padding(
-                padding: const EdgeInsets.all(2),
-                child: Tooltip(
-                  message: tabs[i].tooltip,
-                  child: Material(
-                    color: i == tab ? AmColors.a11 : Colors.transparent,
-                    borderRadius: BorderRadius.circular(5),
-                    child: InkWell(
+          // mP.KX: one tab fills the panel (singleTabContentView), with no tab column.
+          if (tabs.length > 1) Container(width: 0.7, color: AmColors.a11),
+          if (tabs.length > 1)
+            column([
+              for (var i = 0; i < tabs.length; i++)
+                Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Tooltip(
+                    message: tabs[i].tooltip,
+                    child: Material(
+                      color: i == tab ? AmColors.a11 : Colors.transparent,
                       borderRadius: BorderRadius.circular(5),
-                      onTap: () => onTab(i),
-                      child: Center(
-                        child: AmIcon(
-                          tabs[i].icon,
-                          color: i == tab ? AmColors.y1 : AmColors.w1,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(5),
+                        onTap: () => onTab(i),
+                        child: Center(
+                          child: AmIcon(
+                            tabs[i].icon,
+                            color: i == tab ? AmColors.y1 : AmColors.w1,
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
-          ]),
+            ]),
         ],
       ),
     );
@@ -725,4 +738,405 @@ class AmTrackpad extends StatelessWidget {
       ],
     ),
   );
+}
+
+const _a3 = Color(0xff242636);
+const _roundRectBackground = Color(0xb31f233b);
+const _imageFillText = Color(0xff999ba6);
+
+/// fragment_color_and_fill.xml: a row of fill type tabs over the chosen type's settings.
+class AmFillPanel extends StatelessWidget {
+  const AmFillPanel({
+    super.key,
+    required this.layer,
+    required this.colorPicker,
+    required this.onType,
+    required this.onGradientType,
+    required this.onGradientColor,
+    required this.onPickMedia,
+    required this.onMediaMode,
+  });
+
+  final Layer layer;
+
+  /// What the Color tab shows.
+  final Widget colorPicker;
+  final ValueChanged<String> onType;
+  final ValueChanged<String> onGradientType;
+
+  /// The start (false) or end (true) swatch was tapped; [anchor] is the swatch.
+  final void Function(bool end, BuildContext anchor) onGradientColor;
+  final VoidCallback onPickMedia;
+  final ValueChanged<String> onMediaMode;
+
+  @override
+  Widget build(BuildContext context) {
+    final fill = layer.fill;
+    final type = fill['type'] as String? ?? 'color';
+    final gradient = fill['gradient'] as Map<String, dynamic>? ?? const {};
+    // SceneElementTypeKt: drawings and groups fill with what they hold instead of media.
+    final intrinsic = switch (layer.kind) {
+      'drawing' => 'ic_add_freehanddrawing',
+      'group' => 'ac_ic_groupelements',
+      _ => null,
+    };
+    final tabs = [
+      ('none', 'ic_none', 'None'),
+      ('color', 'ic_tab_fill', 'Color'),
+      ('gradient', 'ic_tab_gradation', 'Gradient'),
+      if (intrinsic == null)
+        ('media', 'ic_tab_media', 'Media')
+      else
+        ('intrinsic', intrinsic, 'Layer contents'),
+    ];
+    // The layout's own background is A9, over the frame's lighter content color.
+    return ColoredBox(
+      color: AmColors.a9,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 13, 10, 0),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(5),
+              child: SizedBox(
+                height: 29.5,
+                child: Row(
+                  children: [
+                    for (final (i, (value, icon, label)) in tabs.indexed)
+                      Expanded(
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            right: i < tabs.length - 1 ? 1 : 0,
+                          ),
+                          child: _Choice(
+                            label: label,
+                            on: type == value,
+                            onColor: _a3,
+                            onTap: () => onType(value),
+                            child: (on) => AmIcon(
+                              icon,
+                              color: on ? AmColors.y1 : AmColors.w1,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: Center(
+              child: switch (type) {
+                'color' => Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: colorPicker,
+                ),
+                'gradient' => _gradient(gradient),
+                'media' => _media(fill),
+                _ => SizedBox(
+                  width: 281,
+                  height: 127,
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: AmIcon(
+                      type == 'intrinsic' ? intrinsic ?? 'ic_none' : 'ic_none',
+                      color: _roundRectBackground,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                ),
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _gradient(Map<String, dynamic> g) {
+    List<double> c(String k) => [
+      for (final v in g[k] as List? ?? const [0, 0, 0, 1])
+        (v as num).toDouble(),
+    ];
+    final start = _rgba(c('start_color')), end = _rgba(c('end_color'));
+    const kinds = [
+      ('linear', 'gradation_type1', 'Linear'),
+      ('radial', 'gradation_type2', 'Radial'),
+      ('sweep', 'gradation_type3', 'Sweep'),
+    ];
+    return Container(
+      height: 127,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Column(
+        children: [
+          const SizedBox(height: 15),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final (value, icon, label) in kinds)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 1),
+                    child: SizedBox(
+                      width: 60,
+                      height: 27.5,
+                      child: _Choice(
+                        label: label,
+                        on: g['kind'] == value,
+                        onColor: _s10,
+                        onTap: () => onGradientType(value),
+                        // Only the first carries a tint (W1) in AM's layout.
+                        child: (_) => AmIcon(
+                          icon,
+                          width: 22.5,
+                          height: 17,
+                          color: value == 'linear' ? AmColors.w1 : null,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Center(
+              child: SizedBox(
+                height: 24.5,
+                child: Stack(
+                  children: [
+                    // The swatches overlap the bar's ends by 5 dp.
+                    Positioned(
+                      left: 24.5,
+                      right: 24.5,
+                      top: 6.25,
+                      height: 12,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(colors: [start, end]),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      left: 5,
+                      child: Builder(
+                        builder: (context) => _ColorView(
+                          color: start,
+                          label: 'Start color',
+                          onTap: () => onGradientColor(false, context),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      right: 5,
+                      child: Builder(
+                        builder: (context) => _ColorView(
+                          color: end,
+                          label: 'End color',
+                          onTap: () => onGradientColor(true, context),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _media(Map<String, dynamic> fill) {
+    final uri = fill['media'] as String?;
+    final title = uri?.split(RegExp(r'[:/]')).last;
+    const modes = [('fill', 'Fill'), ('fit', 'Fit'), ('stretch', 'Stretch')];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: SizedBox(
+        height: 127,
+        child: Column(
+          children: [
+            Material(
+              color: _s10,
+              borderRadius: BorderRadius.circular(5),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(5),
+                onTap: onPickMedia,
+                child: SizedBox(
+                  height: 37.5,
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          title ?? 'Select media',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            color: title == null ? _imageFillText : AmColors.w1,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      const AmIcon('ic_tab_media'),
+                      const SizedBox(width: 10),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            // Invisible, keeping its room, until there is media.
+            Visibility.maintain(
+              visible: uri != null,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(5),
+                child: SizedBox(
+                  height: 30,
+                  child: Row(
+                    children: [
+                      for (final (i, (value, label)) in modes.indexed)
+                        Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.only(right: i < 2 ? 1 : 0),
+                            child: _Choice(
+                              label: label,
+                              on: fill['media_mode'] == value,
+                              onColor: _s10,
+                              onTap: () => onMediaMode(value),
+                              child: (on) => Text(
+                                label,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: on ? AmColors.y1 : AmColors.w1,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Color _rgba(List<double> v) => v.length < 4
+    ? Colors.transparent
+    : Color.from(alpha: v[3], red: v[0], green: v[1], blue: v[2]);
+
+/// One of AM's activatable buttons: S9 (or [onColor] when on), pressed S10.
+class _Choice extends StatelessWidget {
+  const _Choice({
+    required this.label,
+    required this.on,
+    required this.onColor,
+    required this.onTap,
+    required this.child,
+  });
+
+  final String label;
+  final bool on;
+  final Color onColor;
+  final VoidCallback onTap;
+  final Widget Function(bool on) child;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    selected: on,
+    label: label,
+    child: Material(
+      color: on ? onColor : AmColors.s9,
+      child: InkWell(
+        onTap: onTap,
+        highlightColor: _s10,
+        child: Center(child: child(on)),
+      ),
+    ),
+  );
+}
+
+/// AM's ColorView: a 20.5 dp white rounded square with the color 1 dp inside it, a checker
+/// under see-through colors, and AM's swatch overlay on top.
+class _ColorView extends StatelessWidget {
+  const _ColorView({
+    required this.color,
+    required this.label,
+    required this.onTap,
+  });
+
+  final Color color;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: label,
+    child: GestureDetector(
+      onTap: onTap,
+      child: SizedBox(
+        width: 24.5,
+        height: 24.5,
+        child: Padding(
+          padding: const EdgeInsets.all(2),
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: AmColors.w1,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              Positioned.fill(
+                child: Padding(
+                  padding: const EdgeInsets.all(1),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: CustomPaint(painter: _SwatchPainter(color)),
+                  ),
+                ),
+              ),
+              const Positioned.fill(
+                child: AmIcon('ac_colorswatch_overlay', fit: BoxFit.fill),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _SwatchPainter extends CustomPainter {
+  _SwatchPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (color.a < 1) {
+      // shortcut: a 4 dp grey checker; AM tiles a bitmap from Db.k2h that is not extracted yet.
+      final grey = Paint()..color = const Color(0xffcccccc);
+      for (var y = 0.0; y < size.height; y += 4) {
+        for (var x = (y ~/ 4).isOdd ? 4.0 : 0.0; x < size.width; x += 8) {
+          canvas.drawRect(Rect.fromLTWH(x, y, 4, 4), grey);
+        }
+      }
+    }
+    canvas.drawRect(Offset.zero & size, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_SwatchPainter old) => old.color != color;
 }

@@ -283,6 +283,29 @@ pub unsafe extern "C" fn am_viewer_thumbnail(viewer: *mut Viewer, path: *const c
     })
 }
 
+/// The bounds of the layer at `path` (a JSON array of ids) at `t_ms`, as AM's `boundsAtTime`
+/// gives them: `bounds` is `[left, top, right, bottom]` in the scene holding the layer.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `path` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_bounds(viewer: *mut Viewer, path: *const c_char, t_ms: i64) -> *mut c_char {
+    if viewer.is_null() || path.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let (v, path) = (unsafe { lock(viewer) }, unsafe { CStr::from_ptr(path) }.to_string_lossy());
+    let value = catch_unwind(AssertUnwindSafe(|| {
+        let path: Vec<i64> = serde_json::from_str(&path).map_err(|e| e.to_string())?;
+        v.renderer.bounds(&v.project.scene, &v.assets, &path, t_ms)
+    }));
+    to_c(match value {
+        Ok(Ok(b)) => json!({ "ok": true, "bounds": b }),
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    })
+}
+
 /// Applies one edit, given as the JSON form of `am_core::model::ops::Op`, as one undo step.
 /// The JSON result has `duration_ms`, `can_undo` and `can_redo`. A failed edit changes nothing.
 ///

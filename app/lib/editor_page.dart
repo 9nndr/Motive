@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'am_add_popup.dart';
+import 'am_color_picker.dart';
 import 'am_effect_browser.dart';
 import 'am_editor_bars.dart';
 import 'am_panels.dart';
@@ -195,6 +196,19 @@ class _EditorPageState extends State<EditorPage>
 
   // A value being dragged on a trackpad: shown at once, applied as one edit when the drag ends.
   (String, List<double>)? _drag;
+
+  // AM's eyedropper (editmode_spoid): the color under its loupe, where the loupe sits as a
+  // share of the frame, and the frame it reads, rendered when a touch starts.
+  bool _spoid = false;
+  Offset _spoidAt = const Offset(0.5, 0.5);
+  Frame? _spoidFrame;
+
+  // AM's editmode_gradient_endpoints: the bounds the ends sit on, read for one layer tree and
+  // path (null when they could not be read), and the ends [sx, sy, ex, ey] while one is dragged.
+  (List<Layer>, List<int>, List<double>?)? _gradBox;
+  List<double>? _gradEnds;
+  bool _gradStart = true, _gradMoved = false;
+  Offset _gradFrom = Offset.zero;
 
   // Playback follows the project's sound, or the wall clock when nothing sounds; frames the
   // renderer cannot keep up with are skipped, because `_show` only keeps the latest time asked for.
@@ -492,6 +506,78 @@ class _EditorPageState extends State<EditorPage>
     _selected = null;
     _tool = null;
     _drag = null;
+    _spoid = false;
+  }
+
+  bool get _spoidOn => _spoid && _tool == AmTool.colorFill && _selected != null;
+
+  Future<void> _spoidDown(Offset at) async {
+    setState(() => _spoidAt = at);
+    final v = _viewer;
+    if (v == null) return;
+    final (w, h) = _frameSize(v);
+    final frame = await v.render(_ms, w: w, h: h);
+    if (!mounted || !_spoidOn) return;
+    _spoidFrame = frame;
+    _spoidMove(_spoidAt);
+  }
+
+  /// Takes the color under the loupe, opaque, as AM reads it off the drawn frame.
+  void _spoidMove(Offset at) {
+    final f = _spoidFrame;
+    final l = _selected == null ? null : _find(_selected!);
+    setState(() => _spoidAt = at);
+    if (f == null || l == null) return;
+    final x = (at.dx * f.width).floor().clamp(0, f.width - 1);
+    final y = (at.dy * f.height).floor().clamp(0, f.height - 1);
+    final i = (y * f.width + x) * 4;
+    // Premultiplied RGB is the color over black, as the preview shows see-through parts.
+    setState(
+      () => _drag = (
+        'fill_color',
+        [f.rgba[i] / 255, f.rgba[i + 1] / 255, f.rgba[i + 2] / 255, 1],
+      ),
+    );
+  }
+
+  void _spoidUp() {
+    final l = _selected == null ? null : _find(_selected!);
+    _spoidFrame = null;
+    if (l != null) _dragEnd(l);
+  }
+
+  /// The selected layer while AM shows its gradient's ends: Color & Fill open on a gradient
+  /// fill, the eyedropper off, nothing playing.
+  // shortcut: only layers at the top level, the preview shows the root scene and a group's
+  // layers would need the group's transform; add it with handles inside groups.
+  Layer? get _gradientShown {
+    final sel = _selected;
+    if (_tool != AmTool.colorFill || _spoid || _playing || sel == null) {
+      return null;
+    }
+    final l = _find(sel);
+    return sel.length == 1 && l?.fill['type'] == 'gradient' ? l : null;
+  }
+
+  /// The selected layer's bounds for its gradient ends, read once per layer tree.
+  List<double>? _gradBounds(Layer l) {
+    final g = _gradBox, layers = _layers;
+    if (g == null || !identical(g.$1, layers) || !_samePath(g.$2, l.path)) {
+      _gradBox = (
+        layers,
+        l.path,
+        g != null && _samePath(g.$2, l.path) ? g.$3 : null,
+      );
+      final ms = _ms;
+      _call(
+        (v) => v.bounds(l.path, ms),
+      ).then<List<double>?>((b) => b, onError: (_) => null).then((b) {
+        if (mounted && identical(_gradBox?.$1, layers)) {
+          setState(() => _gradBox = (layers, l.path, b));
+        }
+      });
+    }
+    return _gradBox!.$3;
   }
 
   void _message(String text) {
@@ -1206,17 +1292,34 @@ class _EditorPageState extends State<EditorPage>
   /// Copies a picked file into the project's media as `amproj:<name>`, the way a project
   /// package names its media, and adds a layer for it.
   Future<void> _addMedia({required bool sound}) async {
+    final media = await _importMedia(sound: sound);
+    if (media != null) {
+      await _edit({'op': 'add_media', 'parent': _scope, ...media});
+    }
+  }
+
+  /// Color & Fill's Select media: an image or video picked and copied as [_addMedia] copies it.
+  Future<void> _pickFillMedia(Layer l) async {
+    final media = await _importMedia(sound: false);
+    if (media != null) {
+      await _edit({'op': 'set_media_fill', 'path': l.path, ...media});
+    }
+  }
+
+  /// The picked file copied into the project's media, with what the media ops take; null when
+  /// cancelled or not usable.
+  Future<Map<String, Object?>?> _importMedia({required bool sound}) async {
     final dir = widget.mediaDir;
     if (dir == null) {
       _message('This project has no media folder');
-      return;
+      return null;
     }
     final picked = await widget.mediaPicker(sound);
-    if (picked == null) return;
+    if (picked == null) return null;
     final mime = mediaMime(picked.name);
     if (mime == null || mime.startsWith('audio/') != sound) {
       _message('Not added: ${picked.name} is not a file Motive can use here');
-      return;
+      return null;
     }
     try {
       await Directory(dir).create(recursive: true);
@@ -1237,9 +1340,7 @@ class _EditorPageState extends State<EditorPage>
       final info = await probeMedia(file.path, mime);
       final uri = 'amproj:$name';
       _viewer?.mediaFile(uri, file.path);
-      await _edit({
-        'op': 'add_media',
-        'parent': _scope,
+      return {
         'uri': uri,
         'filename': name,
         'mime': mime,
@@ -1247,9 +1348,10 @@ class _EditorPageState extends State<EditorPage>
         'height': info.height,
         'duration_ms': info.ms,
         'size': await file.length(),
-      });
+      };
     } catch (e) {
       _message('Not added: $e');
+      return null;
     }
   }
 
@@ -1460,6 +1562,7 @@ class _EditorPageState extends State<EditorPage>
       ),
       (_, final t?) => AmSettingBar(
         title: _toolTitles[t]!,
+        titleScaler: _titleScaler,
         onBack: () => setState(() => _tool = null),
       ),
     };
@@ -1613,6 +1716,128 @@ class _EditorPageState extends State<EditorPage>
     );
   }
 
+  Widget _frameView() => _texture != null
+      ? Texture(
+          textureId: _texture!,
+          filterQuality: _pixel ? FilterQuality.none : FilterQuality.medium,
+        )
+      : RawImage(
+          image: _image,
+          fit: BoxFit.contain,
+          filterQuality: _pixel ? FilterQuality.none : FilterQuality.medium,
+        );
+
+  /// The eyedropper's loupe (ic_spoid_preview, spoid_preview_radius 25 dp) over the frame,
+  /// following the finger.
+  Widget _spoidLayer(Widget frame) => LayoutBuilder(
+    builder: (context, box) {
+      Offset share(Offset p) => Offset(
+        (p.dx / box.maxWidth).clamp(0.0, 1.0),
+        (p.dy / box.maxHeight).clamp(0.0, 1.0),
+      );
+      return GestureDetector(
+        onPanDown: (d) => _spoidDown(share(d.localPosition)),
+        onPanUpdate: (d) => _spoidMove(share(d.localPosition)),
+        onPanEnd: (_) => _spoidUp(),
+        onPanCancel: _spoidUp,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned.fill(child: frame),
+            Positioned(
+              left: _spoidAt.dx * box.maxWidth - 25,
+              top: _spoidAt.dy * box.maxHeight - 25,
+              width: 50,
+              height: 50,
+              child: const IgnorePointer(child: AmIcon('ic_spoid_preview')),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+
+  /// AM's gradient ends (SceneElementRenderingKt, editmode_gradient_endpoints) over the frame.
+  /// A drag anywhere moves the end nearer to where it began, by its share of the bounds
+  /// (wGw.Vb.cC), once it passes the touch slop.
+  // shortcut: the end moves live and the gradient is applied when the finger lifts; AM redraws
+  // the gradient while dragging. Upgrade with live preview edits.
+  Widget _gradientLayer(Widget frame, Layer l, Viewer v) {
+    final b = _gradBounds(l);
+    if (b == null) return frame;
+    final g = l.fill['gradient'] as Map<String, dynamic>;
+    final ends =
+        _gradEnds ??
+        [
+          for (final n in [...g['start'] as List, ...g['end'] as List])
+            (n as num).toDouble(),
+        ];
+    final (bw, bh) = (b[2] - b[0], b[3] - b[1]);
+    Color color(String key) => Color.from(
+      alpha: (g[key] as List)[3].toDouble(),
+      red: (g[key] as List)[0].toDouble(),
+      green: (g[key] as List)[1].toDouble(),
+      blue: (g[key] as List)[2].toDouble(),
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        final k = box.maxWidth / v.width;
+        Offset at(int i) =>
+            Offset(b[0] + bw * ends[i], b[1] + bh * ends[i + 1]) * k;
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) {
+            final p = e.localPosition;
+            _gradStart = (at(0) - p).distance < (at(2) - p).distance;
+            _gradFrom = p;
+            _gradMoved = false;
+          },
+          onPointerMove: (e) {
+            final d = e.localPosition - _gradFrom;
+            if (!_gradMoved) {
+              // Android's scaled touch slop, 8 dp, in screen pixels.
+              if (math.max(d.dx.abs(), d.dy.abs()) * _zoom <= 8) return;
+              _gradMoved = true;
+              _gradFrom = e.localPosition;
+              return;
+            }
+            _gradFrom = e.localPosition;
+            final i = _gradStart ? 0 : 2;
+            setState(
+              () => _gradEnds = [...ends]
+                ..[i] += d.dx / k / bw
+                ..[i + 1] += d.dy / k / bh,
+            );
+          },
+          onPointerUp: (_) {
+            final e = _gradEnds;
+            if (e == null) return;
+            _edit({
+              'op': 'set_gradient',
+              'path': l.path,
+              'start': e.sublist(0, 2),
+              'end': e.sublist(2),
+            }).whenComplete(() {
+              if (mounted && identical(_gradEnds, e)) {
+                setState(() => _gradEnds = null);
+              }
+            });
+          },
+          child: CustomPaint(
+            foregroundPainter: _GradientEnds(
+              at(0),
+              at(2),
+              color('start_color'),
+              color('end_color'),
+              MediaQuery.devicePixelRatioOf(context) * k,
+            ),
+            child: frame,
+          ),
+        );
+      },
+    );
+  }
+
   Widget _preview(Viewer v) => ColoredBox(
     color: AmColors.a11,
     child: Stack(
@@ -1650,20 +1875,11 @@ class _EditorPageState extends State<EditorPage>
                       )
                     : CustomPaint(
                         foregroundPainter: _grid ? const _ThirdsGrid() : null,
-                        child: _texture != null
-                            ? Texture(
-                                textureId: _texture!,
-                                filterQuality: _pixel
-                                    ? FilterQuality.none
-                                    : FilterQuality.medium,
-                              )
-                            : RawImage(
-                                image: _image,
-                                fit: BoxFit.contain,
-                                filterQuality: _pixel
-                                    ? FilterQuality.none
-                                    : FilterQuality.medium,
-                              ),
+                        child: _spoidOn
+                            ? _spoidLayer(_frameView())
+                            : _gradientShown != null
+                            ? _gradientLayer(_frameView(), _gradientShown!, v)
+                            : _frameView(),
                       ),
               ),
             ),
@@ -1774,14 +1990,19 @@ class _EditorPageState extends State<EditorPage>
       }),
       onBack: () => setState(() => _tool = null),
       keyframeHere: here >= 0,
-      onKeyframe: props.isEmpty
+      onKeyframe: tool == AmTool.colorFill && l.fill['type'] != 'color'
+          ? null
+          : props.isEmpty
           ? () => _message(switch (tool) {
               AmTool.effects => 'Open an effect first',
               AmTool.editShape => 'This shape has no settings',
               _ => 'Add a border first',
             })
           : () => _toggleKeyframes(l, props),
-      easing: here >= 0 ? state!.keys[here].easing : null,
+      easing:
+          here >= 0 && !(tool == AmTool.colorFill && l.fill['type'] != 'color')
+          ? state!.keys[here].easing
+          : null,
       onEasing: (e) => _edit({
         'op': 'batch',
         'ops': [
@@ -1796,22 +2017,30 @@ class _EditorPageState extends State<EditorPage>
               },
         ],
       }),
-      more: [
-        if (props.isNotEmpty)
-          (
-            'Copy values',
-            () => _copiedValues = {for (final p in props) p: _value(l, p)},
-          ),
-        if (copied != null && props.every(copied.containsKey))
-          (
-            'Paste values',
-            () => _setValues(l, {for (final p in props) p: copied[p]!}),
-          ),
-        if (_defaults[prop] case final d?)
-          ('Reset', () => _setValue(l, prop, d)),
-        if (prop == 'location')
-          ('Reset', () => _setValue(l, prop, [v.width / 2, v.height / 2, 0])),
-      ],
+      // shortcut: AM's own items here are Reset Location/Pivot/Rotation/Scale/Skew/Transform
+      // (Move & Transform) and copy/paste/duplicate/reset (Effects); these are stand-ins.
+      more: tool != AmTool.moveTransform && tool != AmTool.effects
+          ? null
+          : [
+              if (props.isNotEmpty)
+                (
+                  'Copy values',
+                  () =>
+                      _copiedValues = {for (final p in props) p: _value(l, p)},
+                ),
+              if (copied != null && props.every(copied.containsKey))
+                (
+                  'Paste values',
+                  () => _setValues(l, {for (final p in props) p: copied[p]!}),
+                ),
+              if (_defaults[prop] case final d?)
+                ('Reset', () => _setValue(l, prop, d)),
+              if (prop == 'location')
+                (
+                  'Reset',
+                  () => _setValue(l, prop, [v.width / 2, v.height / 2, 0]),
+                ),
+            ],
       child: switch ((tool, tab)) {
         (AmTool.moveTransform, 0) => _moveTab(l, v),
         (AmTool.moveTransform, 1) => _numberTab(
@@ -2647,47 +2876,38 @@ class _EditorPageState extends State<EditorPage>
   }
 
   Widget _colorTab(Layer l) {
-    final value = _value(l, 'fill_color');
-    if (value.length < 4) return const SizedBox();
-    final [r, g, b, a] = value;
-    final text = _hex(value);
-    return Center(
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: Color.from(alpha: a, red: r, green: g, blue: b),
-              borderRadius: BorderRadius.circular(5),
-              border: Border.all(color: AmColors.w1),
+    List<double> grad(String k) => [
+      for (final v in (l.fill['gradient'] as Map?)?[k] as List? ?? const [])
+        (v as num).toDouble(),
+    ];
+    final color = _value(l, 'fill_color');
+    return AmFillPanel(
+      layer: l,
+      colorPicker: color.length < 4
+          ? const SizedBox()
+          : AmColorPicker(
+              color: color,
+              onChanged: (c) => _setValue(l, 'fill_color', c),
+              spoid: _spoidOn,
+              onSpoid: () => setState(() => _spoid = !_spoid),
             ),
-          ),
-          const SizedBox(width: 12),
-          Tooltip(
-            message: 'Edit color',
-            child: Material(
-              color: AmColors.s9,
-              borderRadius: BorderRadius.circular(5),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(5),
-                onTap: () => _askColor(l, 'fill_color'),
-                child: SizedBox(
-                  width: 100,
-                  height: 25,
-                  child: Center(
-                    child: Text(
-                      text,
-                      style: const TextStyle(fontSize: 11, color: AmColors.w1),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
+      onType: (t) => _edit({'op': 'set_fill_type', 'path': l.path, 'fill': t}),
+      onGradientType: (k) =>
+          _edit({'op': 'set_gradient', 'path': l.path, 'kind': k}),
+      // shortcut: AM's popup picker has the eyedropper too; it is left out here.
+      onGradientColor: (end, anchor) {
+        final key = end ? 'end_color' : 'start_color';
+        final c = grad(key);
+        if (c.length < 4) return;
+        showAmColorPopup(
+          anchor,
+          c,
+          (c) => _edit({'op': 'set_gradient', 'path': l.path, key: c}),
+        );
+      },
+      onPickMedia: () => _pickFillMedia(l),
+      onMediaMode: (m) =>
+          _edit({'op': 'set_media_fill', 'path': l.path, 'mode': m}),
     );
   }
 }
@@ -2972,6 +3192,52 @@ class _Dot extends StatelessWidget {
 }
 
 /// Lines at the thirds of the frame, for Preview modes' grid.
+/// The line and grips AM draws between a gradient's ends: black under white, then each end's
+/// color, sized in dp of the scene's pixels (gradientGrip*Radius, multiSelectionStroke*Width).
+class _GradientEnds extends CustomPainter {
+  const _GradientEnds(
+    this.start,
+    this.end,
+    this.startColor,
+    this.endColor,
+    this.dp,
+  );
+
+  final Offset start, end;
+  final Color startColor, endColor;
+  final double dp;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint();
+    for (final (color, line, grip) in [
+      (const Color(0xff000000), 2.5, 9.0),
+      (const Color(0xffffffff), 1.5, 8.0),
+    ]) {
+      p
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = line * dp;
+      canvas.drawLine(start, end, p);
+      p.style = PaintingStyle.fill;
+      canvas
+        ..drawCircle(start, grip * dp, p)
+        ..drawCircle(end, grip * dp, p);
+    }
+    canvas
+      ..drawCircle(start, 6.5 * dp, p..color = startColor)
+      ..drawCircle(end, 6.5 * dp, p..color = endColor);
+  }
+
+  @override
+  bool shouldRepaint(_GradientEnds old) =>
+      old.start != start ||
+      old.end != end ||
+      old.startColor != startColor ||
+      old.endColor != endColor ||
+      old.dp != dp;
+}
+
 class _ThirdsGrid extends CustomPainter {
   const _ThirdsGrid();
 

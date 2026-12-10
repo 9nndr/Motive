@@ -189,6 +189,31 @@ pub enum Op {
     /// A new border after the others: AM's white 6 px inside border, switched on.
     AddBorder { path: Vec<i64> },
     RemoveBorder { path: Vec<i64>, index: usize },
+    /// Color & Fill's tabs: `none`, `color`, `gradient`, `media` or `intrinsic`.
+    SetFillType { path: Vec<i64>, fill: String },
+    /// The gradient fill's type (`linear`, `radial`, `sweep`), colors (`[r, g, b, a]`) and end
+    /// points (fractions of the outline's bounds); fields left out stay.
+    SetGradient {
+        path: Vec<i64>,
+        kind: Option<String>,
+        start_color: Option<Vec<f32>>,
+        end_color: Option<Vec<f32>>,
+        start: Option<[f32; 2]>,
+        end: Option<[f32; 2]>,
+    },
+    /// The media fill: how it fits (`fill`, `fit`, `stretch`) and, with `uri`, which image or
+    /// video fills the layer (listed in the project's media as [`Op::AddMedia`] lists it).
+    SetMediaFill {
+        path: Vec<i64>,
+        mode: Option<String>,
+        uri: Option<String>,
+        filename: Option<String>,
+        mime: Option<String>,
+        width: Option<i32>,
+        height: Option<i32>,
+        duration_ms: Option<i32>,
+        size: Option<i64>,
+    },
     /// AM's playhead tap: adds a bookmark at `ms` to the scene of the group at `parent` (empty
     /// for the main scene), or removes the bookmarks there.
     ToggleBookmark { parent: Vec<i64>, ms: i32 },
@@ -549,22 +574,7 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             if kind != "audio" && (*width <= 0 || *height <= 0) {
                 return Err("images and videos need their size".into());
             }
-            if !scene.media.iter().any(|m| m.uri == *uri) {
-                scene.media.push(Media {
-                    uri: uri.clone(),
-                    filename: Some(filename.clone()),
-                    title: Some(filename.clone()),
-                    mime: Some(mime.clone()),
-                    duration_us: duration.map_or(-1, |d| d as i64 * 1000),
-                    size: *size,
-                    fphs: -1,
-                    sig: None,
-                    orientation: 0,
-                    info_updated: 0,
-                    width: *width,
-                    height: *height,
-                });
-            }
+            list_media(scene, uri, filename, mime, *width, *height, duration, *size);
             let id = max_id(scene) + 1;
             let target = layers(scene, parent)?;
             let end_time = duration
@@ -786,6 +796,74 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             }
             if let Some(c) = background {
                 scene.background = Color::from_floats(c).ok_or("background takes [r, g, b, a]")?;
+            }
+        }
+        Op::SetFillType { path, fill } => {
+            let (list, i) = find(scene, path)?;
+            list[i].fill_type = match fill.as_str() {
+                "none" => FillType::None,
+                "color" => FillType::Color,
+                "gradient" => FillType::Gradient,
+                "media" => FillType::Media,
+                "intrinsic" => FillType::Intrinsic,
+                _ => return Err(format!("unknown fill `{fill}`")),
+            };
+        }
+        Op::SetGradient { path, kind, start_color, end_color, start, end } => {
+            let (list, i) = find(scene, path)?;
+            let g = &mut list[i].gradient;
+            if let Some(k) = kind {
+                g.kind = match k.as_str() {
+                    "linear" => GradientType::Linear,
+                    "radial" => GradientType::Radial,
+                    "sweep" => GradientType::Sweep,
+                    _ => return Err(format!("unknown gradient `{k}`")),
+                };
+            }
+            for (v, field) in [(start_color, &mut g.start_color), (end_color, &mut g.end_color)] {
+                if let Some(v) = v {
+                    *field = Color::from_floats(v).ok_or("gradient colors take [r, g, b, a]")?;
+                }
+            }
+            if let Some(p) = start {
+                g.start = *p;
+            }
+            if let Some(p) = end {
+                g.end = *p;
+            }
+        }
+        Op::SetMediaFill { path, mode, uri, filename, mime, width, height, duration_ms, size } => {
+            let mode = match mode.as_deref() {
+                None => None,
+                Some("fill") => Some(MediaFillMode::Fill),
+                Some("fit") => Some(MediaFillMode::Fit),
+                Some("stretch") => Some(MediaFillMode::Stretch),
+                Some(m) => return Err(format!("unknown media fill mode `{m}`")),
+            };
+            if let Some(uri) = uri {
+                let mime = mime.as_deref().ok_or("media needs its mime type")?;
+                let video = match mime.split('/').next() {
+                    Some("image") => false,
+                    Some("video") => true,
+                    _ => return Err(format!("`{mime}` cannot fill a layer")),
+                };
+                let (w, h) = (width.unwrap_or(0), height.unwrap_or(0));
+                if w <= 0 || h <= 0 {
+                    return Err("media needs its size".into());
+                }
+                let duration = if video { Some(duration_ms.filter(|d| *d > 0).ok_or("a video needs its duration")?) } else { None };
+                let name = filename.clone().unwrap_or_else(|| uri.clone());
+                list_media(scene, uri, &name, mime, w, h, duration, size.unwrap_or(0));
+                // MediaOrientationUpdaterKt.withUpdatedMediaFill: one of image or video, never both.
+                // shortcut: AM also turns the layer when the new media's orientation differs from the
+                // old one's; Motive reads no orientation yet, so it never turns.
+                let (list, i) = find(scene, path)?;
+                (list[i].fill_image, list[i].fill_video) =
+                    if video { (None, Some(uri.clone())) } else { (Some(uri.clone()), None) };
+            }
+            if let Some(m) = mode {
+                let (list, i) = find(scene, path)?;
+                list[i].media_fill_mode = m;
             }
         }
         Op::ToggleBookmark { parent, ms } => {
@@ -1041,6 +1119,28 @@ fn retime(e: &mut SceneElement, f: &dyn Fn(f32) -> f32) {
     }
 }
 
+/// Adds `uri` to the project's media list unless it is there already.
+#[allow(clippy::too_many_arguments)]
+fn list_media(scene: &mut Scene, uri: &str, filename: &str, mime: &str, width: i32, height: i32, duration: Option<i32>, size: i64) {
+    if scene.media.iter().any(|m| m.uri == uri) {
+        return;
+    }
+    scene.media.push(Media {
+        uri: uri.to_string(),
+        filename: Some(filename.to_string()),
+        title: Some(filename.to_string()),
+        mime: Some(mime.to_string()),
+        duration_us: duration.map_or(-1, |d| d as i64 * 1000),
+        size,
+        fphs: -1,
+        sig: None,
+        orientation: 0,
+        info_updated: 0,
+        width,
+        height,
+    });
+}
+
 /// A scene's bookmark times in ms, ascending, each once.
 pub fn bookmarks(scene: &Scene) -> Vec<i32> {
     let mut t: Vec<i32> = scene.bookmarks.iter().map(|b| b.0).collect();
@@ -1090,6 +1190,33 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                 if visual {
                     props.insert("fill_color".into(), prop(&e.fill_color, t));
                 }
+                let g = &e.gradient;
+                let fill = json!({
+                    "type": match e.fill_type {
+                        FillType::None => "none",
+                        FillType::Color => "color",
+                        FillType::Gradient => "gradient",
+                        FillType::Media => "media",
+                        FillType::Intrinsic => "intrinsic",
+                    },
+                    "gradient": {
+                        "kind": match g.kind {
+                            GradientType::Linear => "linear",
+                            GradientType::Radial => "radial",
+                            GradientType::Sweep => "sweep",
+                        },
+                        "start_color": g.start_color.to_floats(),
+                        "end_color": g.end_color.to_floats(),
+                        "start": g.start,
+                        "end": g.end,
+                    },
+                    "media_mode": match e.media_fill_mode {
+                        MediaFillMode::Fill => "fill",
+                        MediaFillMode::Fit => "fit",
+                        MediaFillMode::Stretch => "stretch",
+                    },
+                    "media": e.fill_image.as_ref().or(e.fill_video.as_ref()),
+                });
                 props.insert("speed".into(), prop(&e.speed_map, t));
                 if kind == "audio" || e.fill_video.is_some() {
                     props.insert("gain".into(), prop(&e.gain, t));
@@ -1158,6 +1285,7 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     "blending": e.blending,
                     "props": props,
                     "edges": edges,
+                    "fill": fill,
                     "effects": effects,
                     "parent": e.parent,
                 });
@@ -1472,6 +1600,29 @@ mod tests {
         assert!(p.apply(&op(r#"{"op":"remove_effect","path":[8],"index":1}"#)).is_err());
         assert!(serde_json::from_str::<Op>(r#"{"op":"add_effect","path":[8],"id":"x","params":[{"name":"a","kind":"int","value":[1,2]}]}"#)
             .map_or(true, |o| p.apply(&o).is_err()));
+    }
+
+    #[test]
+    fn fill_types_gradients_and_media() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"a"}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_fill_type","path":[8],"fill":"gradient"}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_gradient","path":[8],"kind":"radial","end_color":[1,0,0,1],"end":[0.5,0.25]}"#)).unwrap();
+        let fill = &outline(&p.scene, 0.0)[0]["fill"];
+        assert_eq!(fill["type"], "gradient");
+        assert_eq!(fill["gradient"]["kind"], "radial");
+        assert_eq!(fill["gradient"]["end_color"], json!([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(fill["gradient"]["end"], json!([0.5, 0.25]));
+        assert_eq!(fill["gradient"]["start_color"], json!([0.0, 0.0, 0.0, 1.0]), "untouched");
+        assert!(p.apply(&op(r#"{"op":"set_fill_type","path":[8],"fill":"x"}"#)).is_err());
+
+        p.apply(&op(r#"{"op":"set_media_fill","path":[8],"uri":"amproj:a.png","filename":"a.png","mime":"image/png","width":4,"height":2}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_media_fill","path":[8],"uri":"amproj:b.mp4","filename":"b.mp4","mime":"video/mp4","width":4,"height":2,"duration_ms":900,"mode":"fit"}"#)).unwrap();
+        let e = p.scene.elements.last().unwrap();
+        assert_eq!((e.fill_image.as_deref(), e.fill_video.as_deref()), (None, Some("amproj:b.mp4")), "one or the other");
+        assert_eq!(e.media_fill_mode, MediaFillMode::Fit);
+        assert!(p.scene.media.iter().any(|m| m.uri == "amproj:a.png"));
+        assert!(p.apply(&op(r#"{"op":"set_media_fill","path":[8],"uri":"x","mime":"audio/mp3","width":1,"height":1}"#)).is_err());
     }
 
     #[test]

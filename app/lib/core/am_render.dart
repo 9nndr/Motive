@@ -76,6 +76,11 @@ final _thumbnail = _lib
         int,
       )
     >('am_viewer_thumbnail');
+final _bounds = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Int64),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int)
+    >('am_viewer_bounds');
 final _present = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>, Int64),
@@ -267,6 +272,7 @@ class Layer {
       shape = j['shape'] as String?,
       text = j['text'] as Map<String, dynamic>?,
       edges = j['edges'] as Map<String, dynamic>? ?? const {},
+      fill = j['fill'] as Map<String, dynamic>? ?? const {},
       parent = j['parent'] as int?,
       effects = [
         for (final e in j['effects'] as List? ?? const [])
@@ -311,6 +317,10 @@ class Layer {
   /// `stroke` (shapes) and `shadow` with `enabled`; `borders`, each with `enabled` and
   /// `direction`. Only on layers AM gives a Border & Shadow panel.
   final Map<String, dynamic> edges;
+
+  /// Color & Fill: `type` (`none`, `color`, `gradient`, `media`, `intrinsic`), `gradient`
+  /// (`kind`, `start_color`, `end_color`, `start`, `end`), `media_mode` and `media` (a uri).
+  final Map<String, dynamic> fill;
 
   /// The id of the layer this one is linked to, in the same list.
   final int? parent;
@@ -424,6 +434,25 @@ class Viewer {
         );
       } finally {
         malloc.free(buf);
+        malloc.free(p);
+      }
+    });
+  }
+
+  /// AM's `boundsAtTime` of the layer at [path] at [ms]: `[left, top, right, bottom]` in the
+  /// scene holding it.
+  Future<List<double>> bounds(List<int> path, int ms) {
+    final address = _address, text = jsonEncode(path);
+    return Isolate.run(() {
+      final p = text.toNativeUtf8();
+      try {
+        return [
+          for (final n
+              in _take(_bounds(Pointer.fromAddress(address), p, ms))['bounds']
+                  as List)
+            (n as num).toDouble(),
+        ];
+      } finally {
         malloc.free(p);
       }
     });

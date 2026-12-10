@@ -385,8 +385,8 @@ void main() {
       t.element(find.byType(EditorPage)),
     ).removeCurrentSnackBar();
     await t.pump();
-    await menu('More', 'Reset');
-    await settle(t, () => kept.length == 4);
+    // AM's Speed panel has no More menu (only Move & Transform and Effects do).
+    expect(find.byTooltip('More'), findsNothing);
 
     await t.tap(find.byTooltip('Back').first);
     await t.pump();
@@ -396,7 +396,7 @@ void main() {
     await settle(t, () => shows('APPLY'));
     await t.pumpAndSettle();
     await t.tap(find.text('APPLY'));
-    await settle(t, () => kept.length == 5);
+    await settle(t, () => kept.length == 4);
     // The 40 × 20 scene matches no preset, so Apply keeps its own size.
     expect(kept.last, contains('width="40" height="20"'));
 

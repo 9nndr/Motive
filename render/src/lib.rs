@@ -667,6 +667,21 @@ impl Renderer {
         self.render_sized(&alone, assets, time as i64, pw, ph).map(Some)
     }
 
+    /// `SceneElementKt.boundsAtTime` of the layer at `path` (ids from the root) at `time_ms` of the
+    /// scene holding it: `[left, top, right, bottom]` in that scene.
+    pub fn bounds(&self, scene: &Scene, assets: &Assets, path: &[i64], time_ms: i64) -> Result<[f32; 4], String> {
+        let mut holder = scene;
+        for (n, id) in path.iter().enumerate() {
+            let i = holder.elements.iter().position(|x| x.id == *id).ok_or(format!("no layer {id}"))?;
+            if n + 1 == path.len() {
+                return Ok(bounds_at(holder, i, assets, At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: n > 0 }));
+            }
+            let ElementKind::Nested { scene: inner, .. } = &holder.elements[i].kind else { return Err(format!("layer {id} is not a group")) };
+            holder = inner;
+        }
+        Err("empty path".into())
+    }
+
     /// The frame at `time_ms`, `w` x `h` (both even), as the YUV 4:2:0 bytes a video encoder takes:
     /// NV12 when `interleaved`, else I420. Converted on the GPU, so only those bytes come back.
     pub fn render_yuv(&self, scene: &Scene, assets: &Assets, time_ms: i64, w: u32, h: u32, interleaved: bool) -> Result<Vec<u8>, String> {

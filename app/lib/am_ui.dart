@@ -40,7 +40,14 @@ class AmIcon extends StatelessWidget {
   final BoxFit fit;
 
   /// Bitmap drawables; every other name is a converted vector.
-  static const _bitmaps = {'add_layer_button': 'webp'};
+  static const _bitmaps = {
+    'add_layer_button': 'webp',
+    'icon_add_color': 'webp',
+    'ac_colorswatch_overlay': 'webp',
+    'gradation_type1': 'webp',
+    'gradation_type2': 'webp',
+    'gradation_type3': 'webp',
+  };
 
   @override
   Widget build(BuildContext context) {

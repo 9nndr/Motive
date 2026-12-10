@@ -43,9 +43,9 @@ mkdir -p "$dst/fonts"
 cp "$src/fonts"/*.ttf "$dst/fonts/"
 # A hash of what the app extracts, so it extracts again when any of it changes (am_render.dart).
 find "$dst/effects" "$dst/shapes" "$dst/fonts" -type f | LC_ALL=C sort | xargs cat | shasum | cut -c1-16 > "$dst/effects/version.txt"
-# AM's own icons, only those the app's Dart code names: quoted ic_* and ac_* drawable names and
-# add_layer_button. Resources come from apktool's decode of the base APK.
-names=$(grep -rhoE "'((ic|ac|cap|join)_[a-z0-9_]+|add_layer_button)'" "$root/app/lib" | tr -d "'" | sort -u | paste -sd, -)
+# AM's own icons, only those the app's Dart code names: quoted ic_, ac_, cap_, join_ and gradation_ names and
+# add_layer_button and icon_add_color. Resources come from apktool's decode of the base APK.
+names=$(grep -rhoE "'((ic|ac|cap|join|gradation)_[a-z0-9_]+|add_layer_button|icon_add_color)'" "$root/app/lib" | tr -d "'" | sort -u | paste -sd, -)
 python3 "$root/tools/am_icons.py" --only "$names" "$root/re/res-out/res" "$dst/icons"
 # Space Grotesk, the face of AM's project list, for the app's own start screen (pubspec fonts).
 mkdir -p "$dst/ui-fonts"
