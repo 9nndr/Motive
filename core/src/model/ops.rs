@@ -44,6 +44,13 @@ pub enum Op {
     SetHidden { path: Vec<i64>, hidden: bool },
     /// Milliseconds on the parent timeline; `end_ms` is exclusive.
     SetTiming { path: Vec<i64>, start_ms: i32, end_ms: i32 },
+    /// AM's trim (`TrimmingKt.trimStart`): the layer starts at `ms`, its keyframes keep their
+    /// place on the timeline and its media start further in.
+    TrimStart { path: Vec<i64>, ms: i32 },
+    /// `TrimmingKt.trimEnd`: the layer ends at `ms`; keyframes keep their place on the timeline.
+    TrimEnd { path: Vec<i64>, ms: i32 },
+    /// AM's split: the layer ends at `ms` and a copy with a new id, directly above it, starts there.
+    Split { path: Vec<i64>, ms: i32 },
     /// An AM blend mode id such as `normal` or `soft-light`.
     SetBlending { path: Vec<i64>, mode: String },
     /// On a keyframed value, sets the keyframe at `at` (adding one if none is there) and needs
@@ -328,6 +335,16 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             let e = element(scene, path)?;
             (e.start_time, e.end_time) = (*start_ms, *end_ms);
         }
+        Op::TrimStart { path, ms } => trim_start(element(scene, path)?, *ms)?,
+        Op::TrimEnd { path, ms } => trim_end(element(scene, path)?, *ms)?,
+        Op::Split { path, ms } => {
+            let id = max_id(scene) + 1;
+            let (list, i) = find(scene, path)?;
+            let mut second = SceneElement { id, ..list[i].clone() };
+            trim_start(&mut second, *ms)?;
+            trim_end(&mut list[i], *ms)?;
+            list.insert(i + 1, second);
+        }
         Op::SetBlending { path, mode } => {
             if !scene::BLEND_MODES.contains(&mode.as_str()) {
                 return Err(format!("unknown blend mode `{mode}`"));
@@ -352,6 +369,111 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
         }
     }
     Ok(())
+}
+
+/// `TrimmingKt.trimStart`: keyframe times are fractions of the layer's span, so they are
+/// rescaled to stay where they were on the timeline.
+fn trim_start(e: &mut SceneElement, ms: i32) -> R<()> {
+    let (span, rest) = ((e.end_time - e.start_time) as f32, (e.end_time - ms) as f32);
+    if ms <= e.start_time || rest < 1.0 {
+        return Err(format!("{ms} ms is not inside the layer"));
+    }
+    let shift = (e.start_time - ms) as f32 / rest;
+    retime(e, &|t| t * span / rest + shift);
+    if has_media(e) {
+        e.in_time = media_ms(e, ms);
+    }
+    e.start_time = ms;
+    Ok(())
+}
+
+/// `TrimmingKt.trimEnd`.
+fn trim_end(e: &mut SceneElement, ms: i32) -> R<()> {
+    let (span, kept) = ((e.end_time - e.start_time) as f32, (ms - e.start_time) as f32);
+    if ms >= e.end_time || kept < 1.0 {
+        return Err(format!("{ms} ms is not inside the layer"));
+    }
+    retime(e, &|t| t * span / kept);
+    if has_media(e) {
+        e.out_time = media_ms(e, ms);
+    }
+    e.end_time = ms;
+    Ok(())
+}
+
+/// `recomputeInTime` and `recomputeOutTime`: the media time at timeline time `ms`. AM integrates
+/// the speed map; a constant speed is that product.
+// shortcut: uses the first speed value; integrate the map if keyframed speed is ever edited.
+fn media_ms(e: &SceneElement, ms: i32) -> i32 {
+    let speed = e.speed_map.keyframes.first().map_or(1.0, |k| k.value);
+    e.in_time + ((ms - e.start_time) as f32 * speed).round() as i32
+}
+
+/// Layers that play media, the only ones exports show with `inTime` and `outTime`.
+// shortcut: AM recomputes them on every layer; whether it writes them for plain shapes is untested.
+fn has_media(e: &SceneElement) -> bool {
+    e.fill_video.is_some() || e.src.is_some() || matches!(e.kind, ElementKind::Audio)
+}
+
+/// `copyAdjustingKeyframeTiming`: maps the time of every keyframe the layer itself holds.
+fn retime(e: &mut SceneElement, f: &dyn Fn(f32) -> f32) {
+    fn k<T>(k: &mut Keyable<T>, f: &dyn Fn(f32) -> f32) {
+        if k.keyed {
+            for kf in &mut k.keyframes {
+                kf.t = f(kf.t);
+            }
+        }
+    }
+    fn props(ps: &mut [Property], f: &dyn Fn(f32) -> f32) {
+        for p in ps {
+            match &mut p.value {
+                PropValue::Float(v) => k(v, f),
+                PropValue::Color(v) => k(v, f),
+                PropValue::Vec2(v) => k(v, f),
+                PropValue::Vec3(v) => k(v, f),
+                PropValue::Vec4(v) | PropValue::Quat(v) => k(v, f),
+                PropValue::Int(_) | PropValue::Bool(_) | PropValue::Uri(_) | PropValue::String(_) => {}
+            }
+        }
+    }
+    let t = &mut e.transform;
+    k(&mut t.location, f);
+    k(&mut t.pivot, f);
+    k(&mut t.scale, f);
+    k(&mut t.skew, f);
+    k(&mut t.rotation, f);
+    k(&mut t.opacity, f);
+    k(&mut e.fill_color, f);
+    k(&mut e.gain, f);
+    k(&mut e.speed_map, f);
+    for fx in &mut e.effects {
+        props(&mut fx.properties, f);
+    }
+    for d in e.borders.iter_mut().chain(e.stroke.as_mut()).chain(e.shadow.as_mut()) {
+        k(&mut d.color, f);
+        k(&mut d.opacity, f);
+        k(&mut d.size, f);
+        k(&mut d.hardness, f);
+        k(&mut d.offset, f);
+    }
+    match &mut e.kind {
+        ElementKind::Shape { properties, path, .. } => {
+            props(properties, f);
+            for knot in path.iter_mut().flat_map(|c| &mut c.knots) {
+                k(&mut knot.p, f);
+                knot.handle_in.as_mut().map(|h| k(h, f));
+                knot.handle_out.as_mut().map(|h| k(h, f));
+            }
+        }
+        ElementKind::Nested { properties, .. } => props(properties, f),
+        ElementKind::Camera(c) => {
+            for v in [&mut c.fov, &mut c.blur_strength, &mut c.depth_of_field, &mut c.focus_distance, &mut c.fog_near, &mut c.fog_far] {
+                k(v, f);
+            }
+            k(&mut c.fog_color, f);
+        }
+        ElementKind::Drawing(_) | ElementKind::Text(_) | ElementKind::Audio | ElementKind::NullObject => {}
+    }
 }
 
 /// The layer tree for the app's editor, top layer first in each list, with the editable values
@@ -549,6 +671,45 @@ mod tests {
         assert_eq!(o[1]["props"]["opacity"], json!({ "value": [1.0], "keyed": false, "keys": [] }));
         let at_end = outline(&p.scene, 2000.0);
         assert_eq!(at_end[0]["props"]["rotation"]["value"], json!([90.0]));
+    }
+
+    #[test]
+    fn trims_and_splits_keep_keyframes_on_the_timeline() {
+        let mut p = project();
+        // Layer 7 runs 0..2000 ms with opacity keyframes at 0 ms (0.0) and 2000 ms (1.0).
+        p.apply(&op(r#"{"op":"set_keyed","path":[7],"prop":"opacity","keyed":true,"at":0}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_value","path":[7],"prop":"opacity","value":[0],"at":0}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_value","path":[7],"prop":"opacity","value":[1],"at":1}"#)).unwrap();
+        let at = |p: &Project, i: usize, ms: f64| outline(&p.scene, ms)[i]["props"]["opacity"]["value"][0].as_f64().unwrap();
+        let before = at(&p, 0, 1500.0);
+
+        p.apply(&op(r#"{"op":"split","path":[7],"ms":1000}"#)).unwrap();
+        let ids: Vec<(i64, i32, i32)> = p.scene.elements.iter().map(|e| (e.id, e.start_time, e.end_time)).collect();
+        assert_eq!(ids, [(7, 0, 1000), (8, 1000, 2000)]);
+        // Top first in the outline: the copy, then the first half.
+        assert!((at(&p, 0, 1500.0) - before).abs() < 1e-5);
+        assert!((at(&p, 1, 500.0) - 0.25).abs() < 1e-5);
+
+        p.apply(&op(r#"{"op":"trim_start","path":[8],"ms":1500}"#)).unwrap();
+        p.apply(&op(r#"{"op":"trim_end","path":[8],"ms":1800}"#)).unwrap();
+        assert!((at(&p, 0, 1600.0) - 0.8).abs() < 1e-5);
+        let e = &p.scene.elements[1];
+        assert_eq!((e.start_time, e.end_time, e.in_time, e.out_time), (1500, 1800, 0, i32::MAX));
+
+        for bad in [r#"{"op":"split","path":[7],"ms":0}"#, r#"{"op":"trim_end","path":[7],"ms":1000}"#] {
+            assert!(p.apply(&op(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn trimming_media_moves_its_in_and_out_times() {
+        let mut e = new_layer(1, "clip", 4000);
+        e.fill_video = Some("content://v".into());
+        e.in_time = 200;
+        e.speed_map = Keyable::constant(2.0);
+        trim_start(&mut e, 1000).unwrap();
+        trim_end(&mut e, 3000).unwrap();
+        assert_eq!((e.in_time, e.out_time), (2200, 6200));
     }
 
     #[test]

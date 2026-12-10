@@ -243,4 +243,36 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 100)),
     );
   }, skip: skip != false);
+
+  testWidgets('splits the selected layer at the playhead', (t) async {
+    final kept = <String>[];
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect" />',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    await settle(t, () => tip('Next frame'));
+    // Trimming and splitting need the playhead inside the layer, not on its start.
+    await t.tap(find.byTooltip('Next frame'));
+    await settle(t, () => shows('00:00:01'));
+    await tapFirstBar(t);
+    await settle(t, () => tip('Split'));
+    await t.tap(find.byTooltip('Split'));
+    await settle(t, () => kept.isNotEmpty);
+    expect(
+      kept.last,
+      contains('id="1" label="box" startTime="0" endTime="100"'),
+    );
+    expect(
+      kept.last,
+      contains('id="2" label="box" startTime="100" endTime="1000"'),
+    );
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
 }

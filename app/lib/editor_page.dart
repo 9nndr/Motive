@@ -873,16 +873,19 @@ class _EditorPageState extends State<EditorPage>
                       _tab = 0;
                     }),
                     onTrimStart: () => _edit({
-                      'op': 'set_timing',
+                      'op': 'trim_start',
                       'path': selected.path,
-                      'start_ms': _ms,
-                      'end_ms': selected.endMs,
+                      'ms': _ms,
                     }),
                     onTrimEnd: () => _edit({
-                      'op': 'set_timing',
+                      'op': 'trim_end',
                       'path': selected.path,
-                      'start_ms': selected.startMs,
-                      'end_ms': _ms,
+                      'ms': _ms,
+                    }),
+                    onSplit: () => _edit({
+                      'op': 'split',
+                      'path': selected.path,
+                      'ms': _ms,
                     }),
                   )
                 : _toolPanel(selected, tool, v),

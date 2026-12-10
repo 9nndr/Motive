@@ -116,12 +116,14 @@ class _PanelButton extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onPressed,
+    this.tooltip,
     this.iconSize = 32,
     this.radius = const BorderRadius.all(Radius.circular(4)),
   });
 
   final String icon;
   final String? label;
+  final String? tooltip;
   final VoidCallback? onPressed;
   final double iconSize;
   final BorderRadius radius;
@@ -130,7 +132,7 @@ class _PanelButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
     return Tooltip(
-      message: label ?? icon,
+      message: tooltip ?? label ?? icon,
       child: Material(
         color: AmColors.s8,
         borderRadius: radius,
@@ -180,6 +182,7 @@ class AmElementPanel extends StatelessWidget {
     required this.onTool,
     required this.onTrimStart,
     required this.onTrimEnd,
+    required this.onSplit,
   });
 
   final Layer layer;
@@ -187,7 +190,7 @@ class AmElementPanel extends StatelessWidget {
   /// Whether the playhead is inside the layer, where AM offers trimming.
   final bool inRange;
   final ValueChanged<AmTool> onTool;
-  final VoidCallback onTrimStart, onTrimEnd;
+  final VoidCallback onTrimStart, onTrimEnd, onSplit;
 
   @override
   Widget build(BuildContext context) {
@@ -217,7 +220,7 @@ class AmElementPanel extends StatelessWidget {
             height: 38,
             child: Row(
               children: [
-                // shortcut: speed, split and the audio panel have no op in core yet.
+                // shortcut: speed and the audio panel have no op in core yet.
                 const Expanded(
                   child: _PanelButton(
                     icon: 'ac_ic_speed',
@@ -230,6 +233,7 @@ class AmElementPanel extends StatelessWidget {
                   child: _PanelButton(
                     icon: 'ac_ic_trimleft',
                     label: null,
+                    tooltip: 'Trim Start',
                     iconSize: 23,
                     onPressed: inRange ? onTrimStart : null,
                     radius: const BorderRadius.horizontal(
@@ -238,11 +242,12 @@ class AmElementPanel extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 1),
-                const Expanded(
+                Expanded(
                   child: _PanelButton(
                     icon: 'ac_ic_split',
                     label: null,
-                    onPressed: null,
+                    tooltip: 'Split',
+                    onPressed: inRange ? onSplit : null,
                     radius: BorderRadius.zero,
                   ),
                 ),
@@ -251,6 +256,7 @@ class AmElementPanel extends StatelessWidget {
                   child: _PanelButton(
                     icon: 'ac_ic_trimright',
                     label: null,
+                    tooltip: 'Trim End',
                     iconSize: 23,
                     onPressed: inRange ? onTrimEnd : null,
                     radius: const BorderRadius.horizontal(
