@@ -14,6 +14,7 @@ import 'am_editor_bars.dart';
 import 'am_panels.dart';
 import 'am_timeline.dart';
 import 'am_ui.dart';
+import 'export_page.dart';
 import 'core/am_render.dart';
 import 'core/project_source.dart';
 
@@ -250,7 +251,7 @@ class _EditorPageState extends State<EditorPage>
         if (_playing) _adapt(watch.elapsedMilliseconds);
         final layers = _playing ? _layers : await _call((v) => v.layers(at));
         if (_disposed) break;
-        final image = await _toImage(frame);
+        final image = await frame.toImage();
         if (_disposed) {
           image.dispose();
           break;
@@ -297,18 +298,6 @@ class _EditorPageState extends State<EditorPage>
       _avgMs *= 2;
       _frames = 0;
     }
-  }
-
-  static Future<ui.Image> _toImage(Frame f) {
-    final done = Completer<ui.Image>();
-    ui.decodeImageFromPixels(
-      f.rgba,
-      f.width,
-      f.height,
-      ui.PixelFormat.rgba8888,
-      done.complete,
-    );
-    return done.future;
   }
 
   Layer? _find(List<int> path, [List<Layer>? list]) {
@@ -375,27 +364,9 @@ class _EditorPageState extends State<EditorPage>
 
   /// AM's Export & Share: the project as video or as XML.
   Future<void> _share() async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (c) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.movie_outlined),
-              title: const Text('Video'),
-              subtitle: const Text('MP4 1080p, saved to Movies/Motive'),
-              enabled: Platform.isAndroid,
-              onTap: () => Navigator.pop(c, 'video'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.code),
-              title: const Text('XML'),
-              subtitle: const Text('Opens in Alight Motion'),
-              onTap: () => Navigator.pop(c, 'xml'),
-            ),
-          ],
-        ),
+    final choice = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => ExportPage(canVideo: Platform.isAndroid),
       ),
     );
     if (choice == 'video') await _exportVideo();

@@ -34,3 +34,6 @@ cp "$src/fonts"/*.ttf "$dst/fonts/"
 [ -d "$root/re/res-out/res" ] || apktool d -s -f "$(ls "$root"/re/apk/*/base.apk | tail -1)" -o "$root/re/res-out"
 names=$(grep -rhoE "'((ic|ac)_[a-z0-9_]+|add_layer_button)'" "$root/app/lib" | tr -d "'" | sort -u | paste -sd, -)
 python3 "$root/tools/am_icons.py" --only "$names" "$root/re/res-out/res" "$dst/icons"
+# Space Grotesk, the face of AM's project list, for the app's own start screen (pubspec fonts).
+mkdir -p "$dst/ui-fonts"
+cp "$root"/re/res-out/res/font/spacegrotesk_*.ttf "$dst/ui-fonts/"

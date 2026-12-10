@@ -153,6 +153,8 @@ void main() {
     await t.tap(find.byTooltip('Export & Share'));
     await t.pumpAndSettle();
     await t.tap(find.text('XML'));
+    await t.pump();
+    await t.tap(find.text('Export'));
     await settle(t, () => saved != null);
     expect(saved, contains('<opacity value="0.250000" />'));
     expect(saved, contains('e="cubicBezier 0.0 0.0 0.58 1.0"'));

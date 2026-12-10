@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,21 +54,25 @@ void main() {
       FakeSource(() async => PickedProject('a.xml', bytes)),
       (_) async => sample(),
     );
-    expect(find.textContaining('only read, never changed'), findsOneWidget);
-    await t.tap(find.text('Open project XML'));
+    expect(
+      find.textContaining('only reads it, never changes it'),
+      findsOneWidget,
+    );
+    await t.tap(find.text('Upload'));
     await t.pumpAndSettle();
-    expect(find.text('demo'), findsOneWidget);
-    expect(find.text('box'), findsOneWidget);
-    expect(find.textContaining('animated: transform/location'), findsOneWidget);
+    // AM's project card: title, ratio, resolution, file size, frame rate, duration.
+    for (final text in ['demo', '9:16', '1080p', '1b', '60fps', '00:00:02']) {
+      expect(find.text(text), findsOneWidget, reason: text);
+    }
     expect(find.textContaining('mystery ×2'), findsOneWidget);
-    expect(find.text('Open another'), findsOneWidget);
+    expect(find.byType(RawImage), findsNothing);
   });
 
   testWidgets('cancel keeps the empty state', (t) async {
     await pump(t, FakeSource(() async => null), (_) async => sample());
-    await t.tap(find.text('Open project XML'));
+    await t.tap(find.text('Upload'));
     await t.pumpAndSettle();
-    expect(find.text('Open project XML'), findsOneWidget);
+    expect(find.text('Upload'), findsOneWidget);
   });
 
   testWidgets('parse failure shows the reason and a retry', (t) async {
@@ -76,13 +81,13 @@ void main() {
       FakeSource(() async => PickedProject('bad.xml', bytes)),
       (_) async => throw InspectFailure('DOCTYPE declarations are not allowed'),
     );
-    await t.tap(find.text('Open project XML'));
+    await t.tap(find.text('Upload'));
     await t.pumpAndSettle();
     expect(
       find.textContaining('DOCTYPE declarations are not allowed'),
       findsOneWidget,
     );
-    expect(find.text('Try another file'), findsOneWidget);
+    expect(find.text('Upload'), findsOneWidget);
   });
 
   testWidgets('too large file is refused before parsing', (t) async {
@@ -91,7 +96,7 @@ void main() {
       FakeSource(() async => throw ProjectTooLarge(maxProjectBytes + 1)),
       (_) async => fail('must not parse'),
     );
-    await t.tap(find.text('Open project XML'));
+    await t.tap(find.text('Upload'));
     await t.pumpAndSettle();
     expect(find.textContaining('the limit is'), findsOneWidget);
   });
@@ -102,12 +107,30 @@ void main() {
       FakeSource(() async => PickedProject('slow.xml', bytes)),
       (_) => Future.delayed(const Duration(seconds: 1), sample),
     );
-    await t.tap(find.text('Open project XML'));
+    await t.tap(find.text('Upload'));
     await t.pump();
     expect(find.text('Reading slow.xml…'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     await t.pumpAndSettle();
     expect(find.text('demo'), findsOneWidget);
+  });
+
+  testWidgets('the card shows the thumbnail once it is drawn', (t) async {
+    final image = await t.runAsync(() async {
+      final r = ui.PictureRecorder();
+      Canvas(r).drawColor(const Color(0xff00ff00), BlendMode.src);
+      return r.endRecording().toImage(4, 4);
+    });
+    await t.pumpWidget(
+      MotiveApp(
+        source: FakeSource(() async => PickedProject('a.xml', bytes)),
+        inspector: (_) async => sample(),
+        thumbnailer: (_, _) async => image!,
+      ),
+    );
+    await t.tap(find.text('Upload'));
+    await t.pumpAndSettle();
+    expect(find.byType(RawImage), findsOneWidget);
   });
 
   testWidgets('editor shows loading, then the failure', (t) async {
@@ -119,9 +142,9 @@ void main() {
         opener: (_, _) => opened.future,
       ),
     );
-    await t.tap(find.text('Open project XML'));
+    await t.tap(find.text('Upload'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Edit'));
+    await t.tap(find.text('demo'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 300));
     expect(find.text('a'), findsOneWidget);

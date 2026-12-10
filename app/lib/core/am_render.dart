@@ -1,9 +1,11 @@
 // Dart side of the am_render C ABI (render/src/ffi.rs): opens a project and renders frames.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart' show AssetManifest, rootBundle;
@@ -152,6 +154,18 @@ class Frame {
 
   /// What the renderer left out of this frame.
   final List<String> skipped;
+
+  Future<ui.Image> toImage() {
+    final done = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      rgba,
+      width,
+      height,
+      ui.PixelFormat.rgba8888,
+      done.complete,
+    );
+    return done.future;
+  }
 }
 
 /// A live shape for the add menu: [path] is its default outline as SVG path data.

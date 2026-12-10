@@ -34,3 +34,14 @@ flutter:
     - assets/am/fonts/
     # AM's own icons, converted by tools/am_icons.py (git-ignored).
     - assets/am/icons/
+  # Space Grotesk from AM's APK, for the start screen (copied by tools/build_android_core.sh).
+  fonts:
+    - family: SpaceGrotesk
+      fonts:
+        - asset: assets/am/ui-fonts/spacegrotesk_regular.ttf
+        - asset: assets/am/ui-fonts/spacegrotesk_medium.ttf
+          weight: 500
+        - asset: assets/am/ui-fonts/spacegrotesk_semibold.ttf
+          weight: 600
+        - asset: assets/am/ui-fonts/spacegrotesk_bold.ttf
+          weight: 700
