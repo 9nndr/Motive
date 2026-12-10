@@ -2,12 +2,14 @@ package com.coflyn.motive
 
 import android.Manifest
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.StatFs
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import java.io.File
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -34,6 +36,9 @@ class MainActivity : FlutterActivity() {
                     .onSuccess { result.success(it) }
                     .onFailure { result.error("save", it.message, null) }
                 "freeSpace" -> result.success(StatFs(filesDir.path).availableBytes)
+                "share" -> runCatching { share(call.argument<String>("path")!!, call.argument<String>("mime")!!) }
+                    .onSuccess { result.success(null) }
+                    .onFailure { result.error("share", it.message, null) }
                 else -> result.notImplemented()
             }
         }
@@ -61,6 +66,17 @@ class MainActivity : FlutterActivity() {
             throw e
         }
         return uri.toString()
+    }
+
+    /// Opens the system share sheet for an exported file in cache/export.
+    private fun share(path: String, mime: String) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", File(path))
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(send, null))
     }
 
     /// Each URI that opens, mapped to a path the renderer can read; the rest are left out.

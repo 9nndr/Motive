@@ -1,0 +1,406 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:video_player/video_player.dart';
+
+import 'am_ui.dart';
+
+abstract final class _C {
+  static const ht = Color(0xff1e2239);
+  static const s5 = Color(0xff53565e);
+}
+
+/// AM's export preview (activity_export_preview.xml): the exported file, played or shown, with
+/// Save, Share and Close. Nothing reaches the gallery until Save is tapped.
+class ExportResultPage extends StatefulWidget {
+  const ExportResultPage({
+    super.key,
+    required this.file,
+    required this.video,
+    required this.onSave,
+    required this.onShare,
+  });
+
+  final File file;
+
+  /// A video plays; otherwise the file is shown as an image.
+  final bool video;
+
+  /// Stores the file in the gallery and returns where, for the message.
+  final Future<String> Function() onSave;
+  final Future<void> Function() onShare;
+
+  @override
+  State<ExportResultPage> createState() => _ExportResultPageState();
+}
+
+class _ExportResultPageState extends State<ExportResultPage> {
+  VideoPlayerController? _player;
+  String? _playError;
+  bool _saving = false, _saved = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.video) {
+      final p = VideoPlayerController.file(widget.file);
+      _player = p;
+      p.initialize().then(
+        (_) {
+          if (mounted) setState(() {});
+        },
+        onError: (Object e) {
+          if (mounted) setState(() => _playError = 'Cannot play the video: $e');
+        },
+      );
+      p.addListener(() {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _player?.dispose();
+    super.dispose();
+  }
+
+  void _message(String text) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text)));
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    try {
+      final where = await widget.onSave();
+      if (mounted) setState(() => _saved = true);
+      _message('Saved to $where');
+    } catch (e) {
+      _message('Could not save: $e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _share() async {
+    try {
+      await widget.onShare();
+    } catch (e) {
+      _message('Could not share: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: _C.ht,
+        body: SafeArea(
+          child: Column(
+            children: [
+              SizedBox(
+                height: 42,
+                child: Center(
+                  child: Text(
+                    widget.video ? 'Share Video' : 'Share Image',
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      color: AmColors.w1,
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: ColoredBox(
+                  color: AmColors.a11,
+                  child: widget.video ? _videoPreview() : _imagePreview(),
+                ),
+              ),
+              // AM gives this 30% of the height; its own height keeps short screens from clipping.
+              Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _Button(
+                            icon: _saving
+                                ? const SizedBox.square(
+                                    dimension: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: AmColors.w1,
+                                    ),
+                                  )
+                                : const AmIcon(
+                                    'ic_share_download_wh',
+                                    width: 20,
+                                    height: 20,
+                                    color: AmColors.w1,
+                                  ),
+                            label: _saved ? 'Saved' : 'Save',
+                            onTap: _saving || _saved ? null : _save,
+                          ),
+                        ),
+                        const SizedBox(width: 18),
+                        Expanded(
+                          child: _Button(
+                            icon: const AmIcon(
+                              'ic_share',
+                              width: 20,
+                              height: 20,
+                              color: AmColors.w1,
+                            ),
+                            label: 'Share',
+                            onTap: _share,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 15),
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AmColors.w1,
+                        minimumSize: const Size(120, 57),
+                      ),
+                      child: const Text('CLOSE'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _imagePreview() => Padding(
+    padding: const EdgeInsets.all(20),
+    child: Center(child: Image.file(widget.file, fit: BoxFit.contain)),
+  );
+
+  Widget _videoPreview() {
+    final p = _player!;
+    final v = p.value;
+    final ms = v.duration.inMilliseconds;
+    return Column(
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 20),
+            child: Center(
+              child: _playError != null
+                  ? Text(
+                      _playError!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: AmColors.w1),
+                    )
+                  : v.isInitialized
+                  ? AspectRatio(
+                      aspectRatio: v.aspectRatio,
+                      child: VideoPlayer(p),
+                    )
+                  : const CircularProgressIndicator(color: AmColors.y1),
+            ),
+          ),
+        ),
+        SizedBox(
+          height: 62,
+          child: Row(
+            children: [
+              SizedBox(
+                width: 62,
+                child: IconButton(
+                  tooltip: v.isPlaying ? 'Pause' : 'Play',
+                  onPressed: v.isInitialized
+                      ? () async {
+                          if (v.isPlaying) return p.pause();
+                          // Play again from the start once it has ended.
+                          if (v.isCompleted || v.position >= v.duration) {
+                            await p.seekTo(Duration.zero);
+                          }
+                          await p.play();
+                        }
+                      : null,
+                  icon: AmIcon(
+                    v.isPlaying ? 'ic_pause_white_24dp' : 'ac_ic_play',
+                    color: AmColors.w1,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Slider(
+                  value: ms > 0
+                      ? v.position.inMilliseconds.clamp(0, ms).toDouble()
+                      : 0,
+                  max: ms > 0 ? ms.toDouble() : 1,
+                  activeColor: AmColors.y1,
+                  inactiveColor: _C.s5,
+                  onChanged: ms > 0
+                      ? (x) => p.seekTo(Duration(milliseconds: x.round()))
+                      : null,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// AM's round_rect5dp_s9 button: an icon and a 17 sp label.
+class _Button extends StatelessWidget {
+  const _Button({required this.icon, required this.label, required this.onTap});
+
+  final Widget icon;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: AmColors.s9,
+    borderRadius: BorderRadius.circular(5),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(5),
+      onTap: onTap,
+      child: Opacity(
+        opacity: onTap == null ? 0.6 : 1,
+        child: SizedBox(
+          height: 57,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              icon,
+              const SizedBox(width: 15),
+              Text(
+                label,
+                style: const TextStyle(fontSize: 17, color: AmColors.w1),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// AM's export progress (export_progress_dialog.xml): the frame being exported, a Y1 bar with
+/// its percentage, Cancel, and a warning to keep the app open.
+class AmExportProgress extends StatelessWidget {
+  const AmExportProgress({
+    super.key,
+    required this.frame,
+    required this.progress,
+    required this.onCancel,
+  });
+
+  final ui.Image? frame;
+
+  /// Frames written and frames in all.
+  final ValueListenable<(int, int)> progress;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    type: MaterialType.transparency,
+    child: SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 30),
+        child: Column(
+          children: [
+            const Spacer(flex: 3),
+            if (frame != null)
+              Container(
+                constraints: const BoxConstraints(
+                  maxWidth: 220,
+                  maxHeight: 166,
+                ),
+                decoration: BoxDecoration(
+                  border: Border.all(color: AmColors.s9, width: 4),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Opacity(
+                  opacity: 0.4,
+                  child: RawImage(image: frame, fit: BoxFit.contain),
+                ),
+              ),
+            const SizedBox(height: 30),
+            const Text(
+              'Exporting Video',
+              style: TextStyle(fontSize: 18, color: AmColors.w1),
+            ),
+            const SizedBox(height: 15),
+            ValueListenableBuilder<(int, int)>(
+              valueListenable: progress,
+              builder: (_, p, _) {
+                final f = p.$2 > 0 ? p.$1 / p.$2 : 0.0;
+                return SizedBox(
+                  width: 220,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: f,
+                          minHeight: 7,
+                          color: AmColors.y1,
+                          backgroundColor: AmColors.s9,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        '${(f * 100).floor()}%',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: AmColors.w1,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+            const Spacer(flex: 4),
+            TextButton(
+              onPressed: onCancel,
+              style: TextButton.styleFrom(
+                foregroundColor: AmColors.y1,
+                minimumSize: const Size(96, 48),
+                textStyle: const TextStyle(fontSize: 17),
+              ),
+              child: const Text('Cancel'),
+            ),
+            const SizedBox(height: 20),
+            const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                AmIcon('ic_error'),
+                SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    'Please do not leave Motive or lock your screen while '
+                    'export is in progress.',
+                    style: TextStyle(fontSize: 12, color: AmColors.w1),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 30),
+          ],
+        ),
+      ),
+    ),
+  );
+}

@@ -15,6 +15,7 @@ import 'am_panels.dart';
 import 'am_timeline.dart';
 import 'am_ui.dart';
 import 'export_page.dart';
+import 'export_result_page.dart';
 import 'core/am_render.dart';
 import 'core/project_source.dart';
 
@@ -413,33 +414,62 @@ class _EditorPageState extends State<EditorPage>
       widget.name.replaceAll(RegExp(r'\.xml$', caseSensitive: false), '');
 
   /// The frame at the playhead, at the scene's size, into Pictures/Motive.
+  /// A fresh file in cache/export, which the share sheet may lend out, named after the project.
+  Future<File> _exportFile(String ext) async {
+    final dir = Directory('${(await getTemporaryDirectory()).path}/export');
+    if (dir.existsSync()) await dir.delete(recursive: true);
+    await dir.create(recursive: true);
+    return File('${dir.path}/${_baseName.replaceAll('/', '_')}.$ext');
+  }
+
+  /// AM's preview of the exported file; it reaches the gallery only through Save.
+  Future<void> _showResult(File file, {required bool video}) async {
+    final mime = video ? 'video/mp4' : 'image/png';
+    final name = file.uri.pathSegments.last;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ExportResultPage(
+          file: file,
+          video: video,
+          onSave: () async {
+            await _media.invokeMethod<String>('saveMedia', {
+              'path': file.path,
+              'name': name,
+              'mime': mime,
+            });
+            return video ? 'Movies/Motive' : 'Pictures/Motive';
+          },
+          onShare: () => _media.invokeMethod<void>('share', {
+            'path': file.path,
+            'mime': mime,
+          }),
+        ),
+      ),
+    );
+    if (file.existsSync()) file.deleteSync();
+  }
+
+  /// The frame at the playhead, at the scene's size, as PNG.
   Future<void> _exportFrame() async {
-    final file = File('${(await getTemporaryDirectory()).path}/frame.png');
-    final name = '$_baseName-${_ms}ms.png';
+    final File file;
     try {
+      file = await _exportFile('png');
       final frame = await _call((v) => v.render(_ms, w: v.width, h: v.height));
       final image = await frame.toImage();
       final png = await image.toByteData(format: ui.ImageByteFormat.png);
       image.dispose();
       await file.writeAsBytes(png!.buffer.asUint8List());
-      await _media.invokeMethod<String>('saveMedia', {
-        'path': file.path,
-        'name': name,
-        'mime': 'image/png',
-      });
-      _message('Saved $name to Pictures/Motive');
     } catch (e) {
-      _message('Could not save the frame: $e');
-    } finally {
-      if (file.existsSync()) file.deleteSync();
+      _message('Could not export the frame: $e');
+      return;
     }
+    if (mounted) await _showResult(file, video: false);
   }
 
   Future<void> _exportVideo(int short) async {
     if (_playing) _stopPlay();
     final viewer = _viewer!;
-    final base = _baseName;
-    final file = File('${(await getTemporaryDirectory()).path}/export.mp4');
+    final file = await _exportFile('mp4');
     if (!mounted) return;
     final progress = ValueNotifier<(int, int)>((0, 0));
     final timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
@@ -449,47 +479,35 @@ class _EditorPageState extends State<EditorPage>
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (c) => AlertDialog(
-        title: const Text('Exporting video'),
-        content: ValueListenableBuilder<(int, int)>(
-          valueListenable: progress,
-          builder: (_, p, _) => Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              LinearProgressIndicator(value: p.$2 > 0 ? p.$1 / p.$2 : null),
-              const SizedBox(height: 12),
-              Text(p.$2 > 0 ? 'Frame ${p.$1} of ${p.$2}' : 'Starting'),
-            ],
-          ),
+      barrierColor: const Color(0xe6000000),
+      useSafeArea: false,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: AmExportProgress(
+          frame: _image,
+          progress: progress,
+          onCancel: viewer.cancelExport,
         ),
-        actions: [
-          TextButton(
-            onPressed: viewer.cancelExport,
-            child: const Text('Cancel'),
-          ),
-        ],
       ),
     ).whenComplete(() => dialogOpen = false);
-    String result;
+    String? failure;
     try {
       await _call((v) => v.export(file.path, short: short));
-      await _media.invokeMethod<String>('saveMedia', {
-        'path': file.path,
-        'name': '$base.mp4',
-        'mime': 'video/mp4',
-      });
-      result = 'Saved $base.mp4 to Movies/Motive';
     } catch (e) {
-      result = e.toString() == 'cancelled'
+      failure = e.toString() == 'cancelled'
           ? 'Export cancelled'
           : 'Could not export: $e';
     } finally {
       timer.cancel();
-      if (file.existsSync()) file.deleteSync();
     }
     if (dialogOpen && mounted) Navigator.of(context).pop();
     progress.dispose();
-    _message(result);
+    if (failure != null || !mounted) {
+      if (file.existsSync()) file.deleteSync();
+      if (failure != null) _message(failure);
+      return;
+    }
+    await _showResult(file, video: true);
   }
 
   Future<void> _openAdd() async {
