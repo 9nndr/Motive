@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motive/core/am_render.dart';
 import 'package:motive/editor_page.dart';
+import 'package:motive/media_import.dart';
 
 void main() {
   const assets = '../re/extracted/assets';
@@ -29,6 +30,8 @@ void main() {
     Uint8List xml, {
     ProjectSaver? saver,
     Future<void> Function(Uint8List)? onChanged,
+    String? mediaDir,
+    MediaPicker? mediaPicker,
   }) async {
     t.view.physicalSize = const Size(400, 860);
     t.view.devicePixelRatio = 1;
@@ -41,6 +44,8 @@ void main() {
           opener: (b, _) => Viewer.open(b, assets),
           saver: saver ?? (_, _) async => true,
           onChanged: onChanged ?? (_) async {},
+          mediaDir: mediaDir,
+          mediaPicker: mediaPicker ?? (_) async => null,
         ),
       ),
     );
@@ -580,6 +585,39 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('Leave group'));
     await settle(t, () => shows('Edit Group'));
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
+
+  testWidgets('adds a picked image as a media layer', (t) async {
+    final kept = <String>[];
+    final dir = Directory.systemTemp.createTempSync('media');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    // A 1 × 1 PNG.
+    final png = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    );
+    await open(
+      t,
+      scene(''),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+      mediaDir: '${dir.path}/media',
+      mediaPicker: (sound) async =>
+          sound ? null : (name: 'dot.png', data: Stream.value(png)),
+    );
+    await settle(t, () => tip('Add layer'));
+    await t.tap(find.byTooltip('Add layer'));
+    await settle(t, () => tip('Media'));
+    await t.tap(find.byTooltip('Media'));
+    await settle(t, () => kept.isNotEmpty);
+    expect(File('${dir.path}/media/dot.png').readAsBytesSync(), png);
+    // As large as fits the 40 × 20 scene: 20 × 20, so half sizes of 10.
+    expect(kept.last, contains('fillType="media" fillImage="amproj:dot.png"'));
+    expect(kept.last, contains('value="10.000000,10.000000"'));
+    expect(kept.last, contains('<media uri="amproj:dot.png"'));
 
     await t.pumpWidget(const SizedBox());
     await t.runAsync(

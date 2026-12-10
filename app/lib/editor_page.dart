@@ -18,6 +18,7 @@ import 'am_timeline.dart';
 import 'am_ui.dart';
 import 'new_project.dart';
 import 'export_page.dart';
+import 'media_import.dart';
 import 'export_result_page.dart';
 import 'core/am_render.dart';
 import 'core/project_source.dart';
@@ -119,6 +120,7 @@ class EditorPage extends StatefulWidget {
     this.mediaDir,
     required this.onChanged,
     this.saver = saveProject,
+    this.mediaPicker = pickMedia,
   });
 
   final String name;
@@ -126,6 +128,7 @@ class EditorPage extends StatefulWidget {
   final String? mediaDir;
   final EditorOpener opener;
   final ProjectSaver saver;
+  final MediaPicker mediaPicker;
 
   /// Keeps the project after each change, undo and redo, as its new XML.
   final Future<void> Function(Uint8List xml) onChanged;
@@ -921,6 +924,56 @@ class _EditorPageState extends State<EditorPage>
     return [ch(16), ch(8), ch(0), ch(24)];
   }
 
+  /// Copies a picked file into the project's media as `amproj:<name>`, the way a project
+  /// package names its media, and adds a layer for it.
+  Future<void> _addMedia({required bool sound}) async {
+    final dir = widget.mediaDir;
+    if (dir == null) {
+      _message('This project has no media folder');
+      return;
+    }
+    final picked = await widget.mediaPicker(sound);
+    if (picked == null) return;
+    final mime = mediaMime(picked.name);
+    if (mime == null || mime.startsWith('audio/') != sound) {
+      _message('Not added: ${picked.name} is not a file Motive can use here');
+      return;
+    }
+    try {
+      await Directory(dir).create(recursive: true);
+      // A name not used yet: clip.mp4, clip-1.mp4, ...
+      final dot = picked.name.lastIndexOf('.');
+      final stem = picked.name
+          .substring(0, dot)
+          .replaceAll(RegExp(r'[/\\:]'), '_');
+      final ext = picked.name.substring(dot);
+      var name = '$stem$ext';
+      for (var i = 1; File('$dir/$name').existsSync(); i++) {
+        name = '$stem-$i$ext';
+      }
+      final file = File('$dir/$name');
+      final sink = file.openWrite();
+      await sink.addStream(picked.data);
+      await sink.close();
+      final info = await probeMedia(file.path, mime);
+      final uri = 'amproj:$name';
+      _viewer?.mediaFile(uri, file.path);
+      await _edit({
+        'op': 'add_media',
+        'parent': _scope,
+        'uri': uri,
+        'filename': name,
+        'mime': mime,
+        'width': info.width,
+        'height': info.height,
+        'duration_ms': info.ms,
+        'size': await file.length(),
+      });
+    } catch (e) {
+      _message('Not added: $e');
+    }
+  }
+
   /// AM's text editor for the text layer [l], or for a new one when [l] is null.
   Future<void> _editText(Layer? l) async {
     final t = l?.text;
@@ -1234,6 +1287,14 @@ class _EditorPageState extends State<EditorPage>
               onText: () {
                 setState(() => _addOpen = false);
                 _editText(null);
+              },
+              onMedia: () {
+                setState(() => _addOpen = false);
+                _addMedia(sound: false);
+              },
+              onSound: () {
+                setState(() => _addOpen = false);
+                _addMedia(sound: true);
               },
               onShape: (s) {
                 setState(() => _addOpen = false);

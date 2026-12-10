@@ -50,10 +50,9 @@ class DiskProjectStore implements ProjectStore {
   Directory _dir(StoredProject p) => Directory('${root.path}/${p.id}');
   File _xml(String id) => File('${root.path}/$id/project.xml');
 
-  StoredProject _project(String id) {
-    final media = Directory('${root.path}/$id/media');
-    return StoredProject(id, mediaDir: media.existsSync() ? media.path : null);
-  }
+  // The folder may not exist yet: it is made when media is first added.
+  StoredProject _project(String id) =>
+      StoredProject(id, mediaDir: '${root.path}/$id/media');
 
   @override
   Future<List<StoredProject>> list() async {

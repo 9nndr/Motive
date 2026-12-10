@@ -14,13 +14,15 @@ class AmAddPopup extends StatelessWidget {
     required this.shapes,
     required this.onShape,
     required this.onText,
+    required this.onMedia,
+    required this.onSound,
     required this.onClose,
   });
 
   /// Null while the list loads.
   final List<MenuShape>? shapes;
   final ValueChanged<MenuShape> onShape;
-  final VoidCallback onText;
+  final VoidCallback onText, onMedia, onSound;
   final VoidCallback onClose;
 
   @override
@@ -89,8 +91,16 @@ class AmAddPopup extends StatelessWidget {
                         Expanded(
                           child: item('ic_add_object', 'Shape', active: true),
                         ),
-                        Expanded(child: item('ic_add_imagevideo', 'Media')),
-                        Expanded(child: item('ic_add_audio', 'Audio')),
+                        Expanded(
+                          child: item(
+                            'ic_add_imagevideo',
+                            'Media',
+                            onTap: onMedia,
+                          ),
+                        ),
+                        Expanded(
+                          child: item('ic_add_audio', 'Audio', onTap: onSound),
+                        ),
                         Expanded(
                           child: item(
                             'ic_add_object_element',

@@ -19,7 +19,7 @@ void main() {
     final b = await store.add(PickedProject('b.xml', Uint8List.fromList([2])));
     expect(media.existsSync(), isFalse);
     expect(File('${a.mediaDir}/clip.mp4').readAsBytesSync(), [7]);
-    expect(b.mediaDir, isNull);
+    expect(Directory(b.mediaDir!).existsSync(), isFalse);
 
     // Rewriting a makes it the last changed.
     // File times can be whole seconds.

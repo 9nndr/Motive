@@ -140,6 +140,19 @@ pub enum Op {
     /// A live shape such as `rect` or `ellipse`, on top of the layers in `parent` (group ids;
     /// empty for the main scene). It is centered and lasts as long as the longest layer there.
     AddShape { parent: Vec<i64>, shape: String, label: String },
+    /// An image, video or sound (by the `mime` type) from `uri`, listed in the project's media.
+    /// Images and videos are rects that fill with the media, as large as fits the scene, as in
+    /// AM's 02-image fixture; video and sound last `duration_ms`.
+    AddMedia {
+        parent: Vec<i64>,
+        uri: String,
+        filename: String,
+        mime: String,
+        width: i32,
+        height: i32,
+        duration_ms: Option<i32>,
+        size: i64,
+    },
     /// A text layer as AM adds one: 18 pt Roboto, left aligned, wrapping at 512, white and
     /// centered, timed as [`Op::AddShape`] times a shape; `size`, `align` and `color`
     /// (`[r, g, b, a]`) change those.
@@ -514,6 +527,66 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
                 properties: Vec::new(),
                 path: Vec::new(),
             };
+            target.elements.push(e);
+        }
+        Op::AddMedia { parent, uri, filename, mime, width, height, duration_ms, size } => {
+            let kind = mime.split('/').next().unwrap_or("");
+            if !matches!(kind, "image" | "video" | "audio") {
+                return Err(format!("unknown media type `{mime}`"));
+            }
+            let duration = match (kind, duration_ms) {
+                ("image", _) => None,
+                (_, Some(d)) if *d > 0 => Some(*d),
+                _ => return Err("video and sound need their duration".into()),
+            };
+            if kind != "audio" && (*width <= 0 || *height <= 0) {
+                return Err("images and videos need their size".into());
+            }
+            if !scene.media.iter().any(|m| m.uri == *uri) {
+                scene.media.push(Media {
+                    uri: uri.clone(),
+                    filename: Some(filename.clone()),
+                    title: Some(filename.clone()),
+                    mime: Some(mime.clone()),
+                    duration_us: duration.map_or(-1, |d| d as i64 * 1000),
+                    size: *size,
+                    fphs: -1,
+                    sig: None,
+                    orientation: 0,
+                    info_updated: 0,
+                    width: *width,
+                    height: *height,
+                });
+            }
+            let id = max_id(scene) + 1;
+            let target = layers(scene, parent)?;
+            let end_time = duration
+                .or(target.elements.iter().map(|e| e.end_time).max().filter(|t| *t > 0))
+                .unwrap_or(5000);
+            let mut e = new_layer(id, filename, end_time);
+            if kind == "audio" {
+                e.kind = ElementKind::Audio;
+                e.src = Some(uri.clone());
+            } else {
+                let (sw, sh) = (target.width as f32, target.height as f32);
+                let k = (sw / *width as f32).min(sh / *height as f32);
+                let half = [(*width as f32 * k / 2.0).round(), (*height as f32 * k / 2.0).round()];
+                e.transform.location = Keyable::constant([sw / 2.0, sh / 2.0, 0.0]);
+                e.fill_type = FillType::Media;
+                if kind == "image" {
+                    e.fill_image = Some(uri.clone());
+                } else {
+                    e.fill_video = Some(uri.clone());
+                }
+                e.kind = ElementKind::Shape {
+                    live: Some("com.alightcreative.shapes.rect".into()),
+                    properties: vec![Property { name: "size".into(), value: PropValue::Vec2(Keyable::constant(half)) }],
+                    path: Vec::new(),
+                };
+            }
+            if let Some(d) = duration {
+                e.out_time = d;
+            }
             target.elements.push(e);
         }
         Op::AddText { parent, content, size, align, color } => {
@@ -1340,6 +1413,26 @@ mod tests {
         assert!(p.apply(&op(r#"{"op":"set_text","path":[8],"content":"x"}"#)).is_err(), "a shape");
         assert!(p.apply(&op(r#"{"op":"set_text","path":[9],"size":0}"#)).is_err());
         p.apply(&op(r#"{"op":"remove","path":[9]}"#)).unwrap();
+
+        // AM's 02-image fixture: a 735 × 587 image in a 1080 × 1920 scene gets size 540, 431.
+        let mut q = project();
+        q.apply(&op(r#"{"op":"set_scene","width":1080,"height":1920}"#)).unwrap();
+        let add = |mime: &str, d: &str| {
+            op(&format!(
+                r#"{{"op":"add_media","parent":[],"uri":"amproj:a","filename":"a","mime":"{mime}","width":735,"height":587,"duration_ms":{d},"size":1}}"#
+            ))
+        };
+        q.apply(&add("image/jpeg", "null")).unwrap();
+        let xml = write::write_project(&q.scene);
+        assert!(xml.contains(r#"fillType="media" fillImage="amproj:a""#), "{xml}");
+        assert!(xml.contains(r#"value="540.000000,431.000000""#), "{xml}");
+        q.apply(&add("video/mp4", "2000")).unwrap();
+        q.apply(&add("audio/mpeg", "1500")).unwrap();
+        assert_eq!(q.scene.media.len(), 1, "one entry per file");
+        let sound = q.scene.elements.last().unwrap();
+        assert_eq!((sound.end_time, sound.src.as_deref()), (1500, Some("amproj:a")));
+        assert!(q.apply(&add("video/mp4", "null")).is_err());
+        assert!(q.apply(&add("text/plain", "1")).is_err());
 
         p.apply(&op(r#"{"op":"move_effect","path":[8],"index":1,"to":0}"#)).unwrap();
         assert_eq!(p.scene.elements.last().unwrap().effects[0].id, "com.alightcreative.effects.curl");
