@@ -100,6 +100,20 @@ final _stop = _lib
     .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
       'am_viewer_stop',
     );
+final _export = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Uint32),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int)
+    >('am_viewer_export');
+final _exportProgress = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>),
+      Pointer<Utf8> Function(Pointer<Void>)
+    >('am_viewer_export_progress');
+final _exportCancel = _lib
+    .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
+      'am_viewer_export_cancel',
+    );
 final _close = _lib
     .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
       'am_viewer_close',
@@ -378,6 +392,28 @@ class Viewer {
   }
 
   void stop() => _stop(Pointer.fromAddress(_address));
+
+  /// Writes the project to [path] as MP4 with AM's export settings, the shorter side [short] px,
+  /// on a background isolate. Throws [RenderFailure] (`cancelled` after [cancelExport]).
+  Future<void> export(String path, {int short = 1080}) {
+    final address = _address;
+    return Isolate.run(() {
+      final p = path.toNativeUtf8();
+      try {
+        _take(_export(Pointer.fromAddress(address), p, short));
+      } finally {
+        malloc.free(p);
+      }
+    });
+  }
+
+  /// Frames written and frames in all, of the running export.
+  (int, int) get exportProgress {
+    final j = _take(_exportProgress(Pointer.fromAddress(_address)));
+    return (j['done'] as int, j['total'] as int);
+  }
+
+  void cancelExport() => _exportCancel(Pointer.fromAddress(_address));
 
   void close() => _close(Pointer.fromAddress(_address));
 }

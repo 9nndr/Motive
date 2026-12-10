@@ -1,0 +1,186 @@
+//! A project as an MP4 file, with AM's export settings: H.264 at the bitrate AM picks for its
+//! default quality, a key frame every 2 s, BT.709 limited range, and the mix as 48 kHz stereo AAC.
+
+use crate::Renderer;
+use crate::audio::{Mixer, RATE};
+use crate::shapes::Assets;
+use am_core::model::Scene;
+use am_core::model::eval::{frame_number, frame_time_ms};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+#[cfg(target_os = "android")]
+#[path = "export/android.rs"]
+mod platform;
+#[cfg(not(target_os = "android"))]
+mod platform {
+    // shortcut: video export only runs on Android; add an ffmpeg pipe here for desktop exports.
+    pub struct Encoder;
+    impl Encoder {
+        pub fn new(_: &std::path::Path, _: &super::Settings) -> Result<Encoder, String> {
+            Err("video export needs Android for now".into())
+        }
+        pub fn video(&mut self, _: &[u8], _: i64) -> Result<(), String> {
+            Ok(())
+        }
+        pub fn audio(&mut self, _: &[i16], _: i64) -> Result<(), String> {
+            Ok(())
+        }
+        pub fn finish(self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+}
+
+/// How far an export got, for another thread to show, and a way to stop it.
+#[derive(Default)]
+pub struct Progress {
+    pub done: AtomicU32,
+    pub total: AtomicU32,
+    pub cancel: AtomicBool,
+}
+
+pub struct Settings {
+    pub width: u32,
+    pub height: u32,
+    pub fphs: i32,
+    pub video_bitrate: i32,
+    pub audio_bitrate: i32,
+}
+
+/// `QR.Tuh.wgr` at AM's default export quality (50): the Mbps of the first row whose 16:9 frame,
+/// less 5%, `pixels` reaches, scaled by frame rate, in units of 2^20 bit/s.
+pub fn video_bitrate(pixels: i64, fps: i32) -> i32 {
+    const ROWS: [(i64, f64); 10] =
+        [(2160, 40.0), (1440, 16.0), (1080, 8.0), (720, 5.0), (540, 3.5), (480, 2.5), (360, 1.0), (270, 0.75), (180, 0.5), (0, 0.5)];
+    let mbps = ROWS.iter().find(|&&(r, _)| pixels >= r * (r * 16 / 9) * 95 / 100).map_or(0.5, |r| r.1);
+    let per_fps = if fps >= 40 {
+        1.5
+    } else if fps < 10 {
+        0.5
+    } else if fps <= 15 {
+        0.75
+    } else {
+        1.0
+    };
+    (mbps * per_fps * 1_048_576.0).round() as i32
+}
+
+/// `exportParamsVideo$default`: AM's AAC bitrate for the frame size.
+pub fn audio_bitrate(pixels: i64) -> i32 {
+    match pixels {
+        p if p >= 840_000 => 196_608,
+        p if p >= 144_000 => 131_072,
+        _ => 24_576,
+    }
+}
+
+/// The export size for AM's resolution setting `short` (1080 for "1080p"): the shorter side at
+/// `short`, the other scaled to the scene's shape, both even as encoders need.
+pub fn size(scene: &Scene, short: u32) -> (u32, u32) {
+    let (w, h) = (scene.width.max(1) as f64, scene.height.max(1) as f64);
+    let k = short as f64 / w.min(h);
+    let even = |v: f64| ((v / 2.0).round() as u32 * 2).max(2);
+    (even(w * k), even(h * k))
+}
+
+/// Writes `scene` to `path` as MP4. `files` maps the scene's media URIs to files, for its sound.
+pub fn export(renderer: &Renderer, scene: &Scene, assets: &Assets, files: &HashMap<String, PathBuf>, path: &Path, short: u32, progress: &Progress) -> Result<(), String> {
+    let (width, height) = size(scene, short);
+    let fphs = scene.fphs.max(1);
+    let pixels = width as i64 * height as i64;
+    let settings = Settings { width, height, fphs, video_bitrate: video_bitrate(pixels, fphs / 100), audio_bitrate: audio_bitrate(pixels) };
+    // `exportParamsVideo$default`: frames 0 to frameNumberFromTime(totalTime) - 1.
+    let total_ms = scene.elements.iter().map(|e| e.end_time).max().unwrap_or(0).max(0);
+    let frames = frame_number(total_ms, fphs).max(1) as i64;
+    progress.total.store(frames as u32, Ordering::Relaxed);
+    progress.done.store(0, Ordering::Relaxed);
+    let mixer = Mixer::new(scene, |u| files.get(u).cloned());
+    let mut enc = platform::Encoder::new(path, &settings)?;
+    let mut sound_at = 0i64;
+    for i in 0..frames {
+        if progress.cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let ms = frame_time_ms(i, fphs);
+        let mut frame = renderer.render_sized(scene, assets, ms, width, height)?;
+        if !renderer.premultiplied {
+            // An opaque export: whatever is see-through shows black, as premultiplied colour does.
+            for p in frame.rgba.chunks_exact_mut(4) {
+                for c in 0..3 {
+                    p[c] = (p[c] as u32 * p[3] as u32 / 255) as u8;
+                }
+            }
+        }
+        enc.video(&frame.rgba, ms * 1000)?;
+        // The sound up to this frame's end, so the file interleaves the two.
+        let until = frame_time_ms(i + 1, fphs) * RATE as i64 / 1000;
+        enc.audio(&mixer.render(sound_at, (until - sound_at) as usize), sound_at * 1_000_000 / RATE as i64)?;
+        sound_at = until;
+        progress.done.store(i as u32 + 1, Ordering::Relaxed);
+    }
+    enc.finish()
+}
+
+/// Straight RGBA (black where see-through, as premultiplied) to BT.709 limited-range YUV 4:2:0,
+/// the colour AM's exports are tagged with: the Y plane, then U and V interleaved (NV12) or as two
+/// planes (I420). Each chroma sample averages a 2x2 block.
+pub fn yuv420(rgba: &[u8], w: usize, h: usize, interleaved: bool, out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve(w * h * 3 / 2);
+    let px = |x: usize, y: usize| {
+        let i = (y * w + x) * 4;
+        [rgba[i] as f32, rgba[i + 1] as f32, rgba[i + 2] as f32]
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let [r, g, b] = px(x, y);
+            out.push((16.0 + (0.2126 * r + 0.7152 * g + 0.0722 * b) * 219.0 / 255.0 + 0.5) as u8);
+        }
+    }
+    let (cw, ch) = (w / 2, h / 2);
+    let mut u = Vec::with_capacity(cw * ch);
+    let mut v = Vec::with_capacity(cw * ch);
+    for y in 0..ch {
+        for x in 0..cw {
+            let q = [px(2 * x, 2 * y), px(2 * x + 1, 2 * y), px(2 * x, 2 * y + 1), px(2 * x + 1, 2 * y + 1)];
+            let [r, g, b] = [0, 1, 2].map(|c| q.iter().map(|p| p[c]).sum::<f32>() / 4.0);
+            u.push((128.0 + (-0.1146 * r - 0.3854 * g + 0.5 * b) * 224.0 / 255.0 + 0.5) as u8);
+            v.push((128.0 + (0.5 * r - 0.4542 * g - 0.0458 * b) * 224.0 / 255.0 + 0.5) as u8);
+        }
+    }
+    if interleaved {
+        out.extend(u.iter().zip(&v).flat_map(|(&a, &b)| [a, b]));
+    } else {
+        out.extend(u);
+        out.extend(v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yuv_is_bt709_limited_range() {
+        // A 2x2 frame: white, black, pure red, pure blue.
+        let rgba = [255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 255];
+        let mut out = Vec::new();
+        yuv420(&rgba, 2, 2, true, &mut out);
+        assert_eq!(&out[..4], &[235, 16, 63, 32]);
+        // Chroma of the average colour (127.5, 63.75, 127.5).
+        assert_eq!(out.len(), 6);
+        assert_eq!(&out[4..], &[150, 153]);
+    }
+
+    #[test]
+    fn bitrates_follow_ams_table() {
+        // 1080x1080 is under 95% of 1920x1080, so it takes the 720 row: 5 Mbps at 30 fps.
+        assert_eq!(video_bitrate(1080 * 1080, 30), 5 * 1_048_576);
+        assert_eq!(video_bitrate(1080 * 1920, 60), 12 * 1_048_576);
+        assert_eq!(video_bitrate(360 * 640, 12), 786_432);
+        assert_eq!(audio_bitrate(1080 * 1080), 196_608);
+        assert_eq!(audio_bitrate(320 * 180), 24_576);
+    }
+}

@@ -4,7 +4,7 @@
 use am_core::Document;
 use am_core::model::eval::Env;
 use am_core::model::{Contour, PropValue, Property, Vec2};
-use rquickjs::{Context, Function, Object, Runtime, Value};
+use rquickjs::{CatchResultExt, Context, Function, Object, Runtime, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -142,8 +142,8 @@ impl Assets {
         if !contexts.contains_key(id) {
             let ctx = Context::full(&self.runtime).map_err(|e| e.to_string())?;
             ctx.with(|ctx| {
-                ctx.eval::<(), _>("var AM = { log: function () {} };")?;
-                ctx.eval::<(), _>(def.script.as_str())
+                ctx.eval::<(), _>("var AM = { log: function () {} };").catch(&ctx).map_err(|e| e.to_string())?;
+                ctx.eval::<(), _>(def.script.as_str()).catch(&ctx).map_err(|e| e.to_string())
             })
             .map_err(|e| format!("{id}: script failed: {e}"))?;
             contexts.insert(id.to_owned(), ctx);

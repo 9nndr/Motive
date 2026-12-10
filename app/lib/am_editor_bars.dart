@@ -90,7 +90,7 @@ class AmNavBar extends StatelessWidget {
         ),
         AmIconButton(
           icon: 'ac_ic_share',
-          tooltip: 'Save as XML',
+          tooltip: 'Export & Share',
           onPressed: onShare,
           width: 40,
         ),

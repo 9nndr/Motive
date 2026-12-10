@@ -1,15 +1,19 @@
 package com.coflyn.motive
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
+import java.io.File
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-/// Opens the phone media an AM project names (`content://media/...`) for the renderer.
+/// Opens the phone media an AM project names (`content://media/...`) for the renderer, and saves
+/// exported videos to the gallery.
 class MainActivity : FlutterActivity() {
     // File descriptors of the open project's media; closed when the next project opens them.
     private val open = mutableListOf<Int>()
@@ -23,9 +27,34 @@ class MainActivity : FlutterActivity() {
                     val uris = call.arguments as List<*>
                     withPermission { result.success(openAll(uris.filterIsInstance<String>())) }
                 }
+                "saveVideo" -> runCatching { saveVideo(call.argument<String>("path")!!, call.argument<String>("name")!!) }
+                    .onSuccess { result.success(it) }
+                    .onFailure { result.error("save", it.message, null) }
                 else -> result.notImplemented()
             }
         }
+    }
+
+    /// Copies an exported video into Movies/Motive and returns its content URI.
+    // shortcut: needs Android 10 (RELATIVE_PATH); older phones would need WRITE_EXTERNAL_STORAGE.
+    private fun saveVideo(path: String, name: String): String {
+        check(Build.VERSION.SDK_INT >= 29) { "saving videos needs Android 10" }
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Motive")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("the gallery refused the video")
+        try {
+            contentResolver.openOutputStream(uri)!!.use { out -> File(path).inputStream().use { it.copyTo(out) } }
+            contentResolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            contentResolver.delete(uri, null, null)
+            throw e
+        }
+        return uri.toString()
     }
 
     /// Each URI that opens, mapped to a path the renderer can read; the rest are left out.

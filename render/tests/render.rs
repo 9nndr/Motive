@@ -1051,3 +1051,13 @@ fn am_audio_export_matches_when_present() {
         assert!(snr > 43.0, "channel {c}: {snr:.1} dB");
     }
 }
+
+/// The FFI hands one viewer to whichever Dart isolate thread calls next, so its scripts must run on
+/// a thread other than the one that loaded them. Without rquickjs's `parallel` QuickJS kept the
+/// loading thread's stack top and, on a thread whose stack lies lower (as here on macOS), failed
+/// with "Maximum call stack size exceeded".
+#[test]
+fn shape_scripts_run_on_another_thread() {
+    let Some(assets) = std::thread::spawn(assets).join().unwrap() else { return };
+    assert!(!assets.menu_shapes().unwrap().is_empty());
+}

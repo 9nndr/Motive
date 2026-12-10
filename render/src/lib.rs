@@ -6,6 +6,7 @@
 
 pub mod audio;
 pub mod effects;
+pub mod export;
 mod nanovg;
 pub mod ffi;
 pub mod package;

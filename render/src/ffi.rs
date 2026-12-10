@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard};
 
 /// An opened project, ready to render frames and take edits. Its sound has a lock of its own,
 /// so the playback clock can be read while a frame renders.
-pub struct Viewer(Mutex<Inner>, Mutex<Option<crate::audio::Playback>>);
+pub struct Viewer(Mutex<Inner>, Mutex<Option<crate::audio::Playback>>, crate::export::Progress);
 
 struct Inner {
     project: Project,
@@ -50,7 +50,7 @@ fn open(bytes: &[u8], assets: PathBuf, media: Option<PathBuf>) -> Result<(Viewer
         // Media on the device the project was made on, for the app to open (am_viewer_media_file).
         "device_media": scene.media.iter().map(|m| &m.uri).filter(|u| u.starts_with("content://")).collect::<Vec<_>>(),
     });
-    Ok((Viewer(Mutex::new(Inner { project: Project::new(scene), assets, renderer }), Mutex::new(None)), info))
+    Ok((Viewer(Mutex::new(Inner { project: Project::new(scene), assets, renderer }), Mutex::new(None), Default::default()), info))
 }
 
 fn duration_ms(scene: &Scene) -> i32 {
@@ -238,15 +238,72 @@ pub unsafe extern "C" fn am_viewer_play(viewer: *mut Viewer, t_ms: i64) -> *mut 
     // SAFETY: guaranteed by the caller.
     let (scene, files) = {
         let v = unsafe { lock(viewer) };
-        let scene = v.project.scene.clone();
-        let uris = scene.elements.iter().flat_map(|e| [e.src.as_deref(), e.fill_video.as_deref()]).flatten();
-        let files = uris.filter_map(|u| Some((u.to_owned(), v.renderer.media_file(u)?))).collect();
-        (scene, files)
+        (v.project.scene.clone(), sound_files(&v))
     };
     // SAFETY: guaranteed by the caller.
     let mut sound = unsafe { &*viewer }.1.lock().unwrap_or_else(|e| e.into_inner());
     *sound = Some(crate::audio::Playback::start(scene, files, t_ms));
     to_c(json!({ "ok": true }))
+}
+
+/// The files of the media URIs whose sound the mix plays.
+fn sound_files(v: &Inner) -> std::collections::HashMap<String, PathBuf> {
+    let uris = v.project.scene.elements.iter().flat_map(|e| [e.src.as_deref(), e.fill_video.as_deref()]).flatten();
+    uris.filter_map(|u| Some((u.to_owned(), v.renderer.media_file(u)?))).collect()
+}
+
+/// Writes the project to `path` as MP4 with AM's export settings, the shorter side `short` px
+/// (1080 for AM's "1080p"). Blocks until done; other calls on the viewer wait. Follow it with
+/// `am_viewer_export_progress` and stop it with `am_viewer_export_cancel`.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `path` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_export(viewer: *mut Viewer, path: *const c_char, short: u32) -> *mut c_char {
+    // SAFETY: guaranteed by the caller.
+    let Some(path) = (unsafe { self::path(path) }) else { return to_c(error("null argument")) };
+    if viewer.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let progress = &unsafe { &*viewer }.2;
+    progress.cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+    // SAFETY: guaranteed by the caller.
+    let v = unsafe { lock(viewer) };
+    let files = sound_files(&v);
+    let run = || crate::export::export(&v.renderer, &v.project.scene, &v.assets, &files, &path, short, progress);
+    to_c(match catch_unwind(AssertUnwindSafe(run)) {
+        Ok(Ok(())) => json!({ "ok": true }),
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    })
+}
+
+/// How far the running export is: `{"ok": true, "done": frames, "total": frames}`.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_export_progress(viewer: *mut Viewer) -> *mut c_char {
+    if viewer.is_null() {
+        return to_c(error("null argument"));
+    }
+    use std::sync::atomic::Ordering::Relaxed;
+    // SAFETY: guaranteed by the caller.
+    let p = &unsafe { &*viewer }.2;
+    to_c(json!({ "ok": true, "done": p.done.load(Relaxed), "total": p.total.load(Relaxed) }))
+}
+
+/// Stops the running export, which then fails with "cancelled".
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_export_cancel(viewer: *mut Viewer) {
+    if !viewer.is_null() {
+        // SAFETY: guaranteed by the caller.
+        unsafe { &*viewer }.2.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// Where the sound is on the timeline in ms, or -1 when nothing plays and the app keeps time.

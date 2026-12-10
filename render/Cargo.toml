@@ -17,7 +17,9 @@ lyon_tessellation = "1.0.23"
 naga = { version = "31.0.1", features = ["glsl-in"] }
 png = "0.18.1"
 pollster = "1.0.3"
-rquickjs = "0.15.0"
+# parallel: the runtime is used from several threads (Dart isolates), so QuickJS must re-read the
+# stack top on each entry or it reports a stack overflow.
+rquickjs = { version = "0.15.0", features = ["parallel"] }
 rustybuzz = "0.20.1"
 serde_json = "1.0.157"
 wgpu = { version = "31.0.1", features = ["naga-ir"] }

@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'am_add_popup.dart';
 import 'am_editor_bars.dart';
@@ -372,6 +373,94 @@ class _EditorPageState extends State<EditorPage>
     }
   }
 
+  /// AM's Export & Share: the project as video or as XML.
+  Future<void> _share() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (c) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.movie_outlined),
+              title: const Text('Video'),
+              subtitle: const Text('MP4 1080p, saved to Movies/Motive'),
+              enabled: Platform.isAndroid,
+              onTap: () => Navigator.pop(c, 'video'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.code),
+              title: const Text('XML'),
+              subtitle: const Text('Opens in Alight Motion'),
+              onTap: () => Navigator.pop(c, 'xml'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == 'video') await _exportVideo();
+    if (choice == 'xml') await _save();
+  }
+
+  Future<void> _exportVideo() async {
+    if (_playing) _stopPlay();
+    final viewer = _viewer!;
+    final base = widget.name.replaceAll(
+      RegExp(r'\.xml$', caseSensitive: false),
+      '',
+    );
+    final file = File('${(await getTemporaryDirectory()).path}/export.mp4');
+    if (!mounted) return;
+    final progress = ValueNotifier<(int, int)>((0, 0));
+    final timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      progress.value = viewer.exportProgress;
+    });
+    var dialogOpen = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => AlertDialog(
+        title: const Text('Exporting video'),
+        content: ValueListenableBuilder<(int, int)>(
+          valueListenable: progress,
+          builder: (_, p, _) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              LinearProgressIndicator(value: p.$2 > 0 ? p.$1 / p.$2 : null),
+              const SizedBox(height: 12),
+              Text(p.$2 > 0 ? 'Frame ${p.$1} of ${p.$2}' : 'Starting'),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: viewer.cancelExport,
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    ).whenComplete(() => dialogOpen = false);
+    String result;
+    try {
+      await _call((v) => v.export(file.path));
+      await const MethodChannel('motive/media').invokeMethod<String>(
+        'saveVideo',
+        {'path': file.path, 'name': '$base.mp4'},
+      );
+      result = 'Saved $base.mp4 to Movies/Motive';
+    } catch (e) {
+      result = e.toString() == 'cancelled'
+          ? 'Export cancelled'
+          : 'Could not export: $e';
+    } finally {
+      timer.cancel();
+      if (file.existsSync()) file.deleteSync();
+    }
+    if (dialogOpen && mounted) Navigator.of(context).pop();
+    progress.dispose();
+    _message(result);
+  }
+
   Future<void> _openAdd() async {
     setState(() => _addOpen = true);
     if (_menuShapes != null) return;
@@ -580,7 +669,7 @@ class _EditorPageState extends State<EditorPage>
       '',
     ),
     onExit: () => Navigator.of(context).maybePop(),
-    onShare: _viewer == null ? null : _save,
+    onShare: _viewer == null ? null : _share,
   );
 
   Widget _editor(Viewer v) {
