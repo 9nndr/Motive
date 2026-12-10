@@ -53,9 +53,10 @@ class AmNavBar extends StatelessWidget {
     required this.onExit,
     required this.onSettings,
     required this.onShare,
+    this.exitTooltip = 'Back to projects',
   });
 
-  final String title;
+  final String title, exitTooltip;
   final VoidCallback onExit;
   final VoidCallback? onSettings, onShare;
 
@@ -66,7 +67,7 @@ class AmNavBar extends StatelessWidget {
       children: [
         AmIconButton(
           icon: 'ic_exitproject',
-          tooltip: 'Back to projects',
+          tooltip: exitTooltip,
           onPressed: onExit,
           width: 40,
         ),

@@ -159,6 +159,9 @@ class _EditorPageState extends State<EditorPage>
 
   /// The title set in Project settings.
   String? _title;
+
+  /// The group opened with Edit Group (its path), or empty for the main timeline.
+  List<int> _scope = const [];
   double _zoom = 1;
   bool _addOpen = false;
   List<MenuShape>? _menuShapes;
@@ -322,6 +325,7 @@ class _EditorPageState extends State<EditorPage>
           _skipped = frame.skipped;
           _layers = layers;
           if (_selected != null && _find(_selected!) == null) _deselect();
+          if (_scope.isNotEmpty && _find(_scope) == null) _scope = const [];
           _error = null;
         });
       } catch (e) {
@@ -607,9 +611,22 @@ class _EditorPageState extends State<EditorPage>
 
   // ---- Values of the selected layer ----
 
+  /// Where the timeline of the group at [group] (its path; empty for the scene) starts on the
+  /// scene's: a group's layers are timed from the group's start.
+  int _base(List<int> group) {
+    var ms = 0;
+    for (var i = 1; i <= group.length; i++) {
+      ms += _find(group.sublist(0, i))?.startMs ?? 0;
+    }
+    return ms;
+  }
+
+  /// The playhead on the timeline [l] is timed in.
+  int _msIn(Layer l) => _ms - _base(l.path.sublist(0, l.path.length - 1));
+
   /// Where the playhead falls in [l], as a fraction of its duration.
   double _t(Layer l) =>
-      (_ms - l.startMs) / (l.endMs - l.startMs).clamp(1, 1 << 31);
+      (_msIn(l) - l.startMs) / (l.endMs - l.startMs).clamp(1, 1 << 31);
 
   /// The keyframe of [state] within half a frame of the playhead, or -1.
   int _keyHere(Layer l, PropState state) {
@@ -924,7 +941,7 @@ class _EditorPageState extends State<EditorPage>
       if (picked.content.isEmpty) return;
       _edit({
         'op': 'add_text',
-        'parent': <int>[],
+        'parent': _scope,
         'content': picked.content,
         'size': picked.size,
         'align': picked.align,
@@ -980,12 +997,14 @@ class _EditorPageState extends State<EditorPage>
     final viewer = _viewer;
     // Back steps out as AM's does: the tool, the layer, the add menu, then the editor.
     return PopScope(
-      canPop: _selected == null && !_addOpen && _keeping == null,
+      canPop:
+          _selected == null && !_addOpen && _scope.isEmpty && _keeping == null,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
         if (_tool != null) return setState(() => _tool = null);
         if (_selected != null) return setState(_deselect);
         if (_addOpen) return setState(() => _addOpen = false);
+        if (_scope.isNotEmpty) return setState(_leaveGroup);
         // Leaves once the last edits are kept.
         while (_keeping != null) {
           await _keeping;
@@ -1049,17 +1068,30 @@ class _EditorPageState extends State<EditorPage>
     );
   }
 
+  void _leaveGroup() {
+    _selected = _scope;
+    _scope = _scope.sublist(0, _scope.length - 1);
+  }
+
   Widget _navBar() => AmNavBar(
-    title:
-        _title ??
-        widget.name.replaceFirst(RegExp(r'\.xml$', caseSensitive: false), ''),
-    onExit: () => Navigator.of(context).maybePop(),
+    title: _scope.isNotEmpty
+        ? (_find(_scope)?.label ?? 'Group')
+        : _title ??
+              widget.name.replaceFirst(
+                RegExp(r'\.xml$', caseSensitive: false),
+                '',
+              ),
+    exitTooltip: _scope.isEmpty ? 'Back to projects' : 'Leave group',
+    onExit: () => _scope.isEmpty
+        ? Navigator.of(context).maybePop()
+        : setState(_leaveGroup),
     onSettings: _viewer == null ? null : _settings,
     onShare: _viewer == null ? null : _share,
   );
 
   Widget _editor(Viewer v) {
     final selected = _selected == null ? null : _find(_selected!);
+    final base = _base(_scope);
     final tool = selected == null ? null : _tool;
     final Widget topBar = switch ((selected, tool)) {
       (null, _) => _navBar(),
@@ -1103,12 +1135,14 @@ class _EditorPageState extends State<EditorPage>
             SizedBox(
               height: 280,
               child: AmTimeline(
-                layers: _layers,
-                ms: _ms,
-                durationMs: v.durationMs,
+                layers: _scope.isEmpty
+                    ? _layers
+                    : _find(_scope)?.children ?? const [],
+                ms: _ms - base,
+                durationMs: math.max(1, v.durationMs - base),
                 fphs: v.fphs,
                 selected: selected,
-                onSeek: _seek,
+                onSeek: (ms) => _seek(ms + base),
                 onSelect: (l) => setState(() {
                   _selected = l.path;
                   _tool = null;
@@ -1145,10 +1179,19 @@ class _EditorPageState extends State<EditorPage>
             child: tool == null
                 ? AmElementPanel(
                     layer: selected,
-                    inRange: _ms > selected.startMs && _ms < selected.endMs,
+                    inRange:
+                        _msIn(selected) > selected.startMs &&
+                        _msIn(selected) < selected.endMs,
                     onTool: (t) {
                       if (t == AmTool.editText) {
                         _editText(selected);
+                        return;
+                      }
+                      if (t == AmTool.editGroup) {
+                        setState(() {
+                          _scope = selected.path;
+                          _selected = null;
+                        });
                         return;
                       }
                       setState(() {
@@ -1164,17 +1207,17 @@ class _EditorPageState extends State<EditorPage>
                     onTrimStart: () => _edit({
                       'op': 'trim_start',
                       'path': selected.path,
-                      'ms': _ms,
+                      'ms': _msIn(selected),
                     }),
                     onTrimEnd: () => _edit({
                       'op': 'trim_end',
                       'path': selected.path,
-                      'ms': _ms,
+                      'ms': _msIn(selected),
                     }),
                     onSplit: () => _edit({
                       'op': 'split',
                       'path': selected.path,
-                      'ms': _ms,
+                      'ms': _msIn(selected),
                     }),
                     onNoAudio: () => _message('This layer has no sound'),
                   )
@@ -1196,7 +1239,7 @@ class _EditorPageState extends State<EditorPage>
                 setState(() => _addOpen = false);
                 _edit({
                   'op': 'add_shape',
-                  'parent': <int>[],
+                  'parent': _scope,
                   'shape': s.id,
                   'label': '',
                 });
@@ -1437,7 +1480,7 @@ class _EditorPageState extends State<EditorPage>
         (AmTool.effects, _) => _effectsTab(l),
         (AmTool.editShape, _) => _shapeTab(l),
         // Opens its own page instead (_editText).
-        (AmTool.editText, _) => const SizedBox(),
+        (AmTool.editText || AmTool.editGroup, _) => const SizedBox(),
         (AmTool.volume, _) => _scalarTab(
           l,
           'gain',

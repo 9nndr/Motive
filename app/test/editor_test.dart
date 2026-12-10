@@ -538,4 +538,52 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 100)),
     );
   }, skip: skip != false);
+
+  testWidgets('opens a group, adds a layer in it and leaves it', (t) async {
+    final kept = <String>[];
+    await open(
+      t,
+      scene(
+        '<embedScene id="1" label="grp" startTime="0" endTime="1000">'
+        '<scene width="40" height="20" fps="10">'
+        '<shape id="2" label="inner" startTime="0" endTime="1000" s=".rect" />'
+        '</scene></embedScene>',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    await settle(t, () => tip('Hide'));
+    await tapFirstBar(t);
+    await settle(t, () => shows('Edit Group'));
+    await t.tap(find.text('Edit Group'));
+    await settle(t, () => tip('Leave group'));
+    // The timeline now holds the group's rect.
+    await tapFirstBar(t);
+    await settle(t, () => shows('Edit Shape'));
+    await t.tap(find.byTooltip('Back to layers'));
+    await settle(t, () => tip('Add layer'));
+
+    await t.tap(find.byTooltip('Add layer'));
+    await settle(t, () => tip('Text'));
+    await t.tap(find.byTooltip('Text'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'In');
+    await t.tap(find.byTooltip('OK'));
+    await settle(t, () => kept.isNotEmpty);
+    expect(
+      kept.last,
+      matches(
+        RegExp(r'<embedScene[\s\S]*<content>In</content>[\s\S]*</embedScene>'),
+      ),
+    );
+
+    // Leaving selects the group again.
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Leave group'));
+    await settle(t, () => shows('Edit Group'));
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
 }

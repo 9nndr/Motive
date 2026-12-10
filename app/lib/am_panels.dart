@@ -22,6 +22,7 @@ enum AmTool {
   effects,
   editShape,
   editText,
+  editGroup,
 }
 
 /// The 42 dp bar that replaces the project bar while a layer is selected
@@ -394,6 +395,7 @@ class AmElementPanel extends StatelessWidget {
                             AmTool.editShape,
                           ),
                           'text' => () => onTool(AmTool.editText),
+                          'group' => () => onTool(AmTool.editGroup),
                           _ => null,
                         },
                       ),
