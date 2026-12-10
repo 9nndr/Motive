@@ -177,7 +177,9 @@ pub enum Op {
     Split { path: Vec<i64>, ms: i32 },
     /// Switches the stroke, shadow or a border on or off, or changes its direction (`inside`,
     /// `centered`, `outside`; borders only), cap (`butt`, `round`, `square`) or join (`miter`,
-    /// `round`, `bevel`; both stroke only). A missing stroke or shadow starts from AM's defaults.
+    /// `round`, `bevel`; both stroke only), start and end shapes (StrokeEnd ids such as `arrow`)
+    /// and their size, a share of the stroke width (stroke only). A missing stroke or shadow
+    /// starts from AM's defaults.
     SetEdge {
         path: Vec<i64>,
         edge: Edge,
@@ -185,10 +187,15 @@ pub enum Op {
         direction: Option<String>,
         cap: Option<String>,
         join: Option<String>,
+        start: Option<String>,
+        end: Option<String>,
+        end_size: Option<f32>,
     },
     /// A new border after the others: AM's white 6 px inside border, switched on.
     AddBorder { path: Vec<i64> },
     RemoveBorder { path: Vec<i64>, index: usize },
+    /// Takes border `index` out and puts it back at `to`, as AM's border list drag does.
+    MoveBorder { path: Vec<i64>, index: usize, to: usize },
     /// Color & Fill's tabs: `none`, `color`, `gradient`, `media` or `intrinsic`.
     SetFillType { path: Vec<i64>, fill: String },
     /// The gradient fill's type (`linear`, `radial`, `sweep`), colors (`[r, g, b, a]`) and end
@@ -690,7 +697,7 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             trim_end(&mut list[i], *ms)?;
             list.insert(i + 1, second);
         }
-        Op::SetEdge { path, edge, enabled, direction, cap, join } => {
+        Op::SetEdge { path, edge, enabled, direction, cap, join, start, end, end_size } => {
             let d = edge_mut(element(scene, path)?, *edge)?;
             if let Some(on) = enabled {
                 d.enabled = *on;
@@ -706,13 +713,21 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
                     _ => return Err(format!("unknown direction `{dir}`")),
                 };
             }
-            for (value, allowed, field) in [(cap, CAPS, &mut d.cap), (join, JOINS, &mut d.join)] {
+            for (value, allowed, field) in
+                [(cap, CAPS, &mut d.cap), (join, JOINS, &mut d.join), (start, STROKE_ENDS, &mut d.start), (end, STROKE_ENDS, &mut d.end)]
+            {
                 if let Some(v) = value {
                     if *edge != Edge::Stroke || !allowed.contains(&v.as_str()) {
                         return Err(format!("{edge:?} cannot take `{v}`"));
                     }
                     *field = v.clone();
                 }
+            }
+            if let Some(size) = end_size {
+                if *edge != Edge::Stroke || !size.is_finite() || *size < 0.0 {
+                    return Err(format!("{edge:?} cannot take end size {size}"));
+                }
+                d.end_size = *size;
             }
         }
         Op::AddBorder { path } => {
@@ -730,6 +745,14 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
                 return Err(format!("no border {index}"));
             }
             e.borders.remove(*index);
+        }
+        Op::MoveBorder { path, index, to } => {
+            let e = element(scene, path)?;
+            if *index >= e.borders.len() || *to >= e.borders.len() {
+                return Err(format!("no border {index} or {to}"));
+            }
+            let b = e.borders.remove(*index);
+            e.borders.insert(*to, b);
         }
         Op::AddEffect { path, id, params } => {
             let e = element(scene, path)?;
@@ -1226,7 +1249,10 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     let d = e.stroke.clone().unwrap_or_else(|| EdgeDecoration::default_for(EdgeKind::PathStroke, Direction::Centered));
                     props.insert("stroke.color".into(), prop(&d.color, t));
                     props.insert("stroke.size".into(), prop(&d.size, t));
-                    edges.insert("stroke".into(), json!({ "enabled": d.enabled, "cap": d.cap, "join": d.join }));
+                    edges.insert(
+                        "stroke".into(),
+                        json!({ "enabled": d.enabled, "cap": d.cap, "join": d.join, "start": d.start, "end": d.end, "end_size": d.end_size }),
+                    );
                 }
                 if visual {
                     let d = e.shadow.clone().unwrap_or_else(|| EdgeDecoration::default_for(EdgeKind::Shadow, Direction::Outside));
@@ -1495,19 +1521,26 @@ mod tests {
         // Layer 7 is a group: no stroke. A rect, id 8, has one.
         assert_eq!(outline(&p.scene, 0.0)[0]["edges"].get("stroke"), None);
         p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"r"}"#)).unwrap();
-        assert_eq!(outline(&p.scene, 0.0)[0]["edges"]["stroke"], json!({"enabled": false, "cap": "round", "join": "bevel"}));
+        assert_eq!(outline(&p.scene, 0.0)[0]["edges"]["stroke"], json!({"enabled": false, "cap": "round", "join": "bevel", "start": "none", "end": "none", "end_size": 1.5}));
 
         p.apply(&op(r#"{"op":"set_edge","path":[7],"edge":"shadow","enabled":true}"#)).unwrap();
         p.apply(&op(r#"{"op":"set_value","path":[7],"prop":"shadow.opacity","value":[0.5]}"#)).unwrap();
         p.apply(&op(r#"{"op":"set_edge","path":[8],"edge":"stroke","enabled":true,"cap":"square"}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_edge","path":[8],"edge":"stroke","end":"arrow","end_size":3}"#)).unwrap();
+        assert!(p.apply(&op(r#"{"op":"set_edge","path":[8],"edge":"stroke","start":"x"}"#)).is_err());
+        assert!(p.apply(&op(r#"{"op":"set_edge","path":[7],"edge":"shadow","end":"arrow"}"#)).is_err());
         p.apply(&op(r#"{"op":"add_border","path":[7]}"#)).unwrap();
         p.apply(&op(r#"{"op":"add_border","path":[7]}"#)).unwrap();
         p.apply(&op(r#"{"op":"set_edge","path":[7],"edge":"border.1","direction":"outside"}"#)).unwrap();
         p.apply(&op(r#"{"op":"set_keyed","path":[7],"prop":"border.1.size","keyed":true,"at":0}"#)).unwrap();
         p.apply(&op(r#"{"op":"set_value","path":[7],"prop":"border.1.size","value":[10],"at":1}"#)).unwrap();
+        p.apply(&op(r#"{"op":"move_border","path":[7],"index":1,"to":0}"#)).unwrap();
+        assert!(p.apply(&op(r#"{"op":"move_border","path":[7],"index":0,"to":2}"#)).is_err());
+        p.apply(&op(r#"{"op":"move_border","path":[7],"index":0,"to":1}"#)).unwrap();
         p.apply(&op(r#"{"op":"remove_border","path":[7],"index":0}"#)).unwrap();
 
         assert_eq!(p.scene.elements[1].stroke.as_ref().unwrap().cap, "square");
+        assert_eq!((p.scene.elements[1].stroke.as_ref().unwrap().end.as_str(), p.scene.elements[1].stroke.as_ref().unwrap().end_size), ("arrow", 3.0));
         let e = &p.scene.elements[0];
         let shadow = e.shadow.as_ref().unwrap();
         assert!(shadow.enabled && shadow.opacity.keyframes[0].value == 0.5);

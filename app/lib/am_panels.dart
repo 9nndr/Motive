@@ -520,13 +520,17 @@ class AmSettingsFrame extends StatelessWidget {
               tooltip: 'Back',
               onPressed: onBack,
             ),
-            AmIconButton(
-              icon: keyframeHere
-                  ? 'ac_ic_delete_keyframe'
-                  : 'ac_ic_add_keyframe',
-              tooltip: keyframeHere ? 'Remove keyframe' : 'Add keyframe',
-              onPressed: onKeyframe,
-              color: AmColors.w1,
+            // lOk.IpL: with nothing keyable both buttons go to alpha 0.15.
+            Opacity(
+              opacity: onKeyframe == null ? 0.5 : 1,
+              child: AmIconButton(
+                icon: keyframeHere
+                    ? 'ac_ic_delete_keyframe'
+                    : 'ac_ic_add_keyframe',
+                tooltip: keyframeHere ? 'Remove keyframe' : 'Add keyframe',
+                onPressed: onKeyframe,
+                color: AmColors.w1,
+              ),
             ),
             PopupMenuButton<String>(
               tooltip: 'Easing',
@@ -546,7 +550,11 @@ class AmSettingsFrame extends StatelessWidget {
                   ),
               ],
               child: Opacity(
-                opacity: easing != null ? 1 : 0.3,
+                opacity: onKeyframe == null
+                    ? 0.15
+                    : easing != null
+                    ? 1
+                    : 0.3,
                 child: const Center(
                   child: AmIcon('ac_ic_anim_curve', color: AmColors.w1),
                 ),
@@ -581,30 +589,37 @@ class AmSettingsFrame extends StatelessWidget {
           ),
           // mP.KX: one tab fills the panel (singleTabContentView), with no tab column.
           if (tabs.length > 1) Container(width: 0.7, color: AmColors.a11),
+          // settingsTab1-4 chain over the full height, so fewer tabs are taller; the activated
+          // background (round_rect5dp_act_a11) is inset 4 dp.
           if (tabs.length > 1)
-            column([
-              for (var i = 0; i < tabs.length; i++)
-                Padding(
-                  padding: const EdgeInsets.all(2),
-                  child: Tooltip(
-                    message: tabs[i].tooltip,
-                    child: Material(
-                      color: i == tab ? AmColors.a11 : Colors.transparent,
-                      borderRadius: BorderRadius.circular(5),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(5),
-                        onTap: () => onTab(i),
-                        child: Center(
-                          child: AmIcon(
-                            tabs[i].icon,
-                            color: i == tab ? AmColors.y1 : AmColors.w1,
+            SizedBox(
+              width: 60,
+              child: Column(
+                children: [
+                  for (var i = 0; i < tabs.length; i++)
+                    Expanded(
+                      child: Tooltip(
+                        message: tabs[i].tooltip,
+                        child: InkWell(
+                          onTap: () => onTab(i),
+                          child: Container(
+                            margin: const EdgeInsets.all(4),
+                            decoration: BoxDecoration(
+                              color: i == tab ? AmColors.a11 : null,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            alignment: Alignment.center,
+                            child: AmIcon(
+                              tabs[i].icon,
+                              color: i == tab ? AmColors.y1 : AmColors.w1,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-            ]),
+                ],
+              ),
+            ),
         ],
       ),
     );
@@ -921,7 +936,7 @@ class AmFillPanel extends StatelessWidget {
                     Positioned(
                       left: 5,
                       child: Builder(
-                        builder: (context) => _ColorView(
+                        builder: (context) => AmColorView(
                           color: start,
                           label: 'Start color',
                           onTap: () => onGradientColor(false, context),
@@ -931,7 +946,7 @@ class AmFillPanel extends StatelessWidget {
                     Positioned(
                       right: 5,
                       child: Builder(
-                        builder: (context) => _ColorView(
+                        builder: (context) => AmColorView(
                           color: end,
                           label: 'End color',
                           onTap: () => onGradientColor(true, context),
@@ -1067,8 +1082,9 @@ class _Choice extends StatelessWidget {
 
 /// AM's ColorView: a 20.5 dp white rounded square with the color 1 dp inside it, a checker
 /// under see-through colors, and AM's swatch overlay on top.
-class _ColorView extends StatelessWidget {
-  const _ColorView({
+class AmColorView extends StatelessWidget {
+  const AmColorView({
+    super.key,
     required this.color,
     required this.label,
     required this.onTap,

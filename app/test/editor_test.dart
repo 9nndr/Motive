@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:motive/am_settings.dart';
 import 'package:motive/core/am_render.dart';
 import 'package:motive/editor_page.dart';
 import 'package:motive/media_import.dart';
@@ -297,33 +298,36 @@ void main() {
       await settle(t, () => tip('Border & Shadow'));
       await t.tap(find.byTooltip('Border & Shadow'));
       await t.pump();
+      final semantics = t.ensureSemantics();
       // A shape gets AM's three tabs, the stroke first.
       expect(find.text('Stroke'), findsOneWidget);
-      await t.tap(find.byTooltip('Cap: square'));
+      await t.tap(find.bySemanticsLabel('Cap square'));
       await settle(t, () => kept.isNotEmpty);
       expect(kept.last, contains('cap="square"'));
 
       await t.tap(find.byTooltip('Shadow'));
       await t.pump();
-      await t.tap(find.byType(Switch));
+      await t.tap(find.byType(AmSwitch));
       await settle(t, () => kept.length == 2);
       expect(kept.last, contains('<shadow direction="outside" />'));
 
       await t.tap(find.byTooltip('Borders'));
       await t.pump();
-      await t.tap(find.byTooltip('Add Border'));
+      await t.tap(find.text('Add Border'));
       await settle(t, () => kept.length == 3 && tip('Delete border'));
       expect(kept.last, contains('<border direction="inside" id="1" />'));
-      await t.tap(find.byTooltip('Border OUTSIDE'));
+      await t.tap(find.text('OUTSIDE'));
       await settle(t, () => kept.length == 4);
-      await t.tap(find.byTooltip('Edit Size'));
+      // A new border is 6 px; its value box asks for another.
+      await t.tap(find.text('6'));
       await answer(t, '9');
       await settle(t, () => kept.length == 5);
       expect(kept.last, contains('<border direction="outside" id="1">'));
       expect(kept.last, contains('<size value="9.000000" />'));
       await t.tap(find.byTooltip('Delete border'));
-      await settle(t, () => kept.length == 6 && tip('Add Border'));
+      await settle(t, () => kept.length == 6 && shows('Add Border'));
       expect(kept.last, isNot(contains('<border')));
+      semantics.dispose();
 
       await t.pumpWidget(const SizedBox());
       await t.runAsync(

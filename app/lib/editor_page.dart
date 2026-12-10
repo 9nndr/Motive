@@ -14,6 +14,7 @@ import 'am_color_picker.dart';
 import 'am_effect_browser.dart';
 import 'am_editor_bars.dart';
 import 'am_panels.dart';
+import 'am_settings.dart';
 import 'am_text_editor.dart';
 import 'am_timeline.dart';
 import 'am_ui.dart';
@@ -165,6 +166,16 @@ class _EditorPageState extends State<EditorPage>
 
   /// The border opened in the Borders tab, or null for the list.
   int? _border;
+
+  // Border & Shadow: the row the keyframe and graph buttons take (AM's paramName, null for the
+  // first), the end-style picker (null closed, true opened by Start), whether it is opening or
+  // closing and has finished opening, the end size while dragged, and the Position box lit
+  // (null before one is tapped: X, with AM's C1 needle).
+  String? _edgeParam;
+  bool? _endPicker;
+  bool _endOpen = false, _endShown = false;
+  double? _endSize;
+  bool? _posAxis;
 
   /// The effect opened in the Effects panel, or null for the list.
   int? _effect;
@@ -1092,20 +1103,13 @@ class _EditorPageState extends State<EditorPage>
               l.props.containsKey('effect.$fx.${p['id']}'))
             'effect.$fx.${p['id']}',
       ],
-      'Stroke' => ['stroke.color', 'stroke.size'],
-      'Shadow' => [
-        'shadow.color',
-        'shadow.size',
-        'shadow.opacity',
-        'shadow.offset',
+      // AM keys one value at a time: the width, or the row last tapped (gy:4111-4324).
+      'Stroke' => ['stroke.size'],
+      'Shadow' => ['shadow.${_edgeKey(_shadowRows)}'],
+      _ when (_border ?? borders) < borders => [
+        'border.$_border.${_edgeKey(_borderRows)}',
       ],
-      _ => [
-        for (var i = 0; i < borders; i++)
-          if (_border == null || _border == i) ...[
-            'border.$i.color',
-            'border.$i.size',
-          ],
-      ],
+      _ => const [],
     };
   }
 
@@ -1421,7 +1425,7 @@ class _EditorPageState extends State<EditorPage>
     if (x != null) _setValue(l, prop, [...value]..[index] = x / scale);
   }
 
-  void _setEdge(Layer l, String edge, Map<String, Object> change) =>
+  Future<void> _setEdge(Layer l, String edge, Map<String, Object> change) =>
       _edit({'op': 'set_edge', 'path': l.path, 'edge': edge, ...change});
 
   // ---- Layout ----
@@ -1563,7 +1567,10 @@ class _EditorPageState extends State<EditorPage>
       (_, final t?) => AmSettingBar(
         title: _toolTitles[t]!,
         titleScaler: _titleScaler,
-        onBack: () => setState(() => _tool = null),
+        onBack: () => setState(() {
+          _tool = null;
+          _endPicker = null;
+        }),
       ),
     };
     return Stack(
@@ -1879,6 +1886,8 @@ class _EditorPageState extends State<EditorPage>
                             ? _spoidLayer(_frameView())
                             : _gradientShown != null
                             ? _gradientLayer(_frameView(), _gradientShown!, v)
+                            : _shadowDragged != null
+                            ? _shadowDragLayer(_frameView(), _shadowDragged!)
                             : _frameView(),
                       ),
               ),
@@ -1987,16 +1996,22 @@ class _EditorPageState extends State<EditorPage>
       onTab: (i) => setState(() {
         _tab = i;
         _border = null;
+        _endPicker = null;
       }),
-      onBack: () => setState(() => _tool = null),
+      onBack: () => setState(() {
+        _tool = null;
+        _endPicker = null;
+      }),
       keyframeHere: here >= 0,
       onKeyframe: tool == AmTool.colorFill && l.fill['type'] != 'color'
+          ? null
+          : props.isEmpty && tool == AmTool.borderShadow
           ? null
           : props.isEmpty
           ? () => _message(switch (tool) {
               AmTool.effects => 'Open an effect first',
               AmTool.editShape => 'This shape has no settings',
-              _ => 'Add a border first',
+              _ => '',
             })
           : () => _toggleKeyframes(l, props),
       easing:
@@ -2059,11 +2074,15 @@ class _EditorPageState extends State<EditorPage>
           0.5,
         ),
         (AmTool.colorFill, _) => _colorTab(l),
-        (AmTool.borderShadow, _) => switch (tabs[tab].tooltip) {
-          'Stroke' => _strokeTab(l),
-          'Borders' => _bordersTab(l),
-          _ => _shadowTab(l),
-        },
+        // fragment_border_and_shadow's root is A9 over the frame's sub-panel color.
+        (AmTool.borderShadow, _) => ColoredBox(
+          color: AmColors.a9,
+          child: switch (tabs[tab].tooltip) {
+            'Stroke' => _strokeTab(l),
+            'Borders' => _bordersTab(l),
+            _ => _shadowTab(l),
+          },
+        ),
         (AmTool.blendingOpacity, 0) => _opacityTab(l),
         (AmTool.blendingOpacity, _) => _blendTab(l),
         (AmTool.speed, _) => _scalarTab(
@@ -2239,33 +2258,60 @@ class _EditorPageState extends State<EditorPage>
     ],
   );
 
-  // ---- Border & Shadow (fragment_border_and_shadow.xml) ----
+  // ---- Border & Shadow (fragment_border_and_shadow.xml; re/notes/border-shadow-spec.md) ----
 
-  /// The title row: a color swatch, the edge's name and its on switch.
-  Widget _edgeHeader(Layer l, String title, String colorProp, String edge) {
+  /// The tab Border & Shadow shows, by its tooltip, or null when the tool is not open.
+  String? _edgeTabOf(Layer l) {
+    if (_tool != AmTool.borderShadow) return null;
+    var tabs = _toolTabs[AmTool.borderShadow]!;
+    if (!l.edges.containsKey('stroke')) tabs = tabs.sublist(1);
+    return tabs[_tab.clamp(0, tabs.length - 1)].tooltip;
+  }
+
+  /// The row whose value the keyframe and graph buttons take (AM's paramName): the one last
+  /// tapped, or the first keyable one, Color.
+  String _edgeKey(Set<String> rows) =>
+      rows.contains(_edgeParam) ? _edgeParam! : 'color';
+
+  void _selectEdgeRow(String name) => setState(() => _edgeParam = name);
+
+  /// color_switch_holder: 37.5 dp; the stroke's color view (Stroke only), the title, the switch.
+  Widget _edgeHeader(Layer l, String title, String edge) {
     final on = (l.edges[edge] as Map<String, dynamic>?)?['enabled'] == true;
     return SizedBox(
-      height: 44,
-      child: Row(
-        children: [
-          _Swatch(
-            color: _color(_value(l, colorProp)),
-            tooltip: '$title color',
-            onTap: () => _askColor(l, colorProp),
-          ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Text(
-              title,
-              style: const TextStyle(fontSize: 15, color: AmColors.w1),
+      height: 37.5,
+      child: Padding(
+        padding: const EdgeInsetsDirectional.only(start: 4, end: 13),
+        child: Row(
+          children: [
+            if (edge == 'stroke') ...[
+              const SizedBox(width: 9),
+              Builder(
+                builder: (anchor) => AmColorView(
+                  color: _color(_value(l, 'stroke.color')),
+                  label: 'Stroke color',
+                  onTap: () => _edgeColor(anchor, l, 'stroke.color'),
+                ),
+              ),
+            ],
+            const SizedBox(width: 9),
+            // feature_title is 15 sp, so it follows the system font size.
+            Expanded(
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: _titleScaler.scale(15),
+                  color: AmColors.w1,
+                ),
+              ),
             ),
-          ),
-          Switch(
-            value: on,
-            activeTrackColor: AmColors.y1,
-            onChanged: (v) => _setEdge(l, edge, {'enabled': v}),
-          ),
-        ],
+            AmSwitch(
+              value: on,
+              label: title,
+              onChanged: (v) => _setEdge(l, edge, {'enabled': v}),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2275,188 +2321,886 @@ class _EditorPageState extends State<EditorPage>
     children: rows,
   );
 
+  /// AM's color popup on [anchor] for [prop]; each pick is one edit, as each is one update.
+  void _edgeColor(BuildContext anchor, Layer l, String prop) =>
+      showAmColorPopup(anchor, _value(l, prop), (c) => _setValue(l, prop, c));
+
+  /// Asks for a number between [min] and [max] in the keypad's place.
+  // shortcut: AM opens its Compose numeric keypad (dA4.TQ) over the preview; this is the
+  // app's number dialog, with AM's range applied.
+  Future<double?> _askIn(
+    String label,
+    double value,
+    double min,
+    double max,
+  ) async => (await _askNumber(label, value))?.clamp(min, max);
+
   Widget _strokeTab(Layer l) {
     final stroke = l.edges['stroke'] as Map<String, dynamic>;
-    Widget pick(String field, List<(String, String, String)> options) =>
+    final size = _value(l, 'stroke.size').firstOrNull ?? 0;
+    final picker = _endPicker;
+    Widget card(String field, List<(String, String, String)> options) =>
         Expanded(
-          child: Row(
-            children: [
-              for (final (id, icon, picked) in options)
-                Expanded(
-                  child: _Choice(
-                    tooltip: '${field == 'cap' ? 'Cap' : 'Join'}: $id',
-                    selected: stroke[field] == id,
-                    onTap: () => _setEdge(l, 'stroke', {field: id}),
-                    child: AmIcon(stroke[field] == id ? picked : icon),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(5),
+            child: Row(
+              children: [
+                for (final (id, icon, picked) in options)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsetsDirectional.only(end: 1),
+                      child: Semantics(
+                        button: true,
+                        selected: stroke[field] == id,
+                        label: '${field == 'cap' ? 'Cap' : 'Join'} $id',
+                        child: GestureDetector(
+                          onTap: () => _setEdge(l, 'stroke', {field: id}),
+                          child: ColoredBox(
+                            color: stroke[field] == id ? AmColors.s9 : amS10,
+                            child: Center(
+                              child: AmIcon(
+                                stroke[field] == id ? picked : icon,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         );
-    return _edgeList([
-      _edgeHeader(l, 'Stroke', 'stroke.color', 'stroke'),
-      _EdgeRow(
-        caption: 'Width',
-        value: _number(_value(l, 'stroke.size').firstOrNull ?? 0, 1),
-        onTap: () => _askValue(l, 'stroke.size', 'Width'),
+    Widget end(bool start) {
+      final style =
+          (start ? stroke['start'] : stroke['end']) as String? ?? 'none';
+      final active = picker == start;
+      final hidden = picker != null && !active;
+      return Expanded(
+        child: Visibility.maintain(
+          visible: !hidden,
+          child: Semantics(
+            button: true,
+            label: start ? 'Start' : 'End',
+            child: GestureDetector(
+              onTap: () => _toggleEndPicker(start),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: active ? AmColors.s9 : amS10,
+                  borderRadius: active
+                      ? const BorderRadius.vertical(bottom: Radius.circular(4))
+                      : BorderRadius.circular(4),
+                ),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Positioned(
+                      top: 3,
+                      left: start ? null : 5,
+                      right: start ? 5 : null,
+                      child: Transform.rotate(
+                        angle:
+                            (start
+                                ? (active ? -270 : -90)
+                                : (active ? 0 : 180)) *
+                            math.pi /
+                            180,
+                        child: AmIcon(
+                          'ac_cue_expand',
+                          color: active ? AmColors.y1 : AmColors.w1,
+                        ),
+                      ),
+                    ),
+                    Center(
+                      child: style == 'none'
+                          ? Text(
+                              start ? 'Start' : 'End',
+                              style: TextStyle(
+                                fontSize: _titleScaler.scale(14),
+                                color: active ? AmColors.y1 : AmColors.w1,
+                              ),
+                            )
+                          : Transform.flip(
+                              flipX: !start,
+                              child: AmIcon(
+                                _endLong[style] ?? 'ic_stroke_none',
+                                color: active ? AmColors.y1 : AmColors.w1,
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, box) => Stack(
+        children: [
+          Column(
+            children: [
+              _edgeHeader(l, 'Stroke', 'stroke'),
+              const SizedBox(height: 5),
+              SizedBox(
+                height: 57,
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      right: 45,
+                      top: 0,
+                      bottom: 0.5,
+                      child: AmValueSpinner(
+                        value: (size * 2).truncate(),
+                        min: 0,
+                        max: 600,
+                        onChanged: (i) =>
+                            setState(() => _drag = ('stroke.size', [i / 2])),
+                        onEnd: () => _dragEnd(l),
+                      ),
+                    ),
+                    PositionedDirectional(
+                      end: 8,
+                      top: 6,
+                      child: AmValueBox(
+                        width: 55,
+                        label: 'Stroke width',
+                        text: size.toStringAsFixed(1),
+                        onTap: () async {
+                          final v = await _askIn('Width', size, 0, 300);
+                          if (v != null) _setValue(l, 'stroke.size', [v]);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8.5),
+              SizedBox(
+                height: 30,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    children: [
+                      card('cap', const [
+                        // AM's own names: `cap_but`, but `cap_butt_select`.
+                        ('butt', 'cap_but', 'cap_butt_select'),
+                        ('round', 'cap_round', 'cap_round_select'),
+                        ('square', 'cap_square', 'cap_square_select'),
+                      ]),
+                      const SizedBox(width: 8),
+                      card('join', const [
+                        ('bevel', 'join_bevel', 'join_bevel_select'),
+                        ('round', 'join_round', 'join_round_select'),
+                        ('miter', 'join_miter', 'join_miter_select'),
+                      ]),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 30,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    children: [end(true), const SizedBox(width: 8), end(false)],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          // endStyleSettingHolder: from the spinner's top down to the Start/End row.
+          if (picker != null)
+            Positioned(
+              left: 8,
+              right: 8,
+              top: 42.5,
+              height: 103.5,
+              child: _endStylePopup(l, stroke, picker),
+            ),
+        ],
       ),
-      const SizedBox(height: 8),
-      // shortcut: AM's start and end arrow styles are left out; the core reads and keeps them.
-      SizedBox(
-        height: 30,
-        child: Row(
+    );
+  }
+
+  /// The button icons of the end shapes, in AM's picker order (endStyleMapLong); the picker
+  /// shows [_endShort] in the same order.
+  static const _endLong = {
+    'none': 'ic_stroke_none',
+    'arrow': 'ic_startend_long_arrow',
+    't-line': 'ic_startend_long_tline',
+    'square': 'ic_startend_long_square',
+    'square-filled': 'ic_startend_long_fillsquare',
+    'diamond': 'ic_startend_long_diamond',
+    'diamond-filled': 'ic_startend_long_filldia',
+    'circle-hollow': 'ic_startend_long_circle',
+    'circle-filled': 'ic_startend_long_fillcircle',
+    'arrow-hollow': 'ic_startend_long_holarrow',
+    'arrow-filled': 'ic_startend_long_fillarrow',
+    'teardrop-hollow': 'ic_startend_long_holteardrop',
+    'teardrop-filled': 'ic_startend_long_fillteardrop',
+  };
+  static const _endShort = {
+    'none': 'ic_stroke_none',
+    'arrow': 'ic_startend_arrow',
+    't-line': 'ic_startend_tline',
+    'square': 'ic_startend_square',
+    'square-filled': 'ic_startend_fillsquare',
+    'diamond': 'ic_startend_diamond',
+    'diamond-filled': 'ic_startend_filldiamond',
+    'circle-hollow': 'ic_startend_hollowcircle',
+    'circle-filled': 'ic_startend_fillcircle',
+    'arrow-hollow': 'ic_startend_hollowarrow',
+    'arrow-filled': 'ic_startend_fillarrow',
+    'teardrop-hollow': 'ic_startend_hollowteardrop',
+    'teardrop-filled': 'ic_startend_fillteardrop',
+  };
+
+  /// Start or End opens the picker; either closes it once it has finished opening.
+  void _toggleEndPicker(bool start) {
+    if (_endPicker == null) {
+      setState(() {
+        _endPicker = start;
+        _endOpen = true;
+        _endShown = false;
+      });
+    } else if (_endShown) {
+      setState(() => _endOpen = false);
+    }
+  }
+
+  /// The end-style picker: the end size spinner over the 13 shapes, revealed in 200 ms from
+  /// the bottom corner of the button that opened it.
+  Widget _endStylePopup(Layer l, Map<String, dynamic> stroke, bool start) {
+    final endSize = _endSize ?? (stroke['end_size'] as num? ?? 1.5).toDouble();
+    final picked =
+        (start ? stroke['start'] : stroke['end']) as String? ?? 'none';
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(start),
+      tween: Tween(begin: 0, end: _endOpen ? 1 : 0),
+      duration: const Duration(milliseconds: 200),
+      onEnd: () {
+        if (!mounted) return;
+        if (_endOpen) {
+          _endShown = true;
+        } else {
+          setState(() => _endPicker = null);
+        }
+      },
+      builder: (context, t, child) => ClipRect(
+        clipper: _RevealClip(t, fromLeft: start),
+        child: child,
+      ),
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          color: AmColors.s9,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(2.5)),
+        ),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final half = (box.maxHeight - 6) / 2;
+            final valueBottom = 3 + half / 2 + 22.5;
+            return Stack(
+              children: [
+                Positioned(
+                  left: 0,
+                  right: 45,
+                  top: 3,
+                  height: half,
+                  child: AmValueSpinner(
+                    value: (endSize * 100).round(),
+                    min: 0,
+                    max: 999,
+                    onChanged: (i) => setState(() => _endSize = i / 100),
+                    onEnd: () {
+                      final v = _endSize;
+                      if (v != null) {
+                        _setEdge(l, 'stroke', {'end_size': v}).whenComplete(() {
+                          if (mounted) setState(() => _endSize = null);
+                        });
+                      }
+                    },
+                  ),
+                ),
+                PositionedDirectional(
+                  end: 4,
+                  top: 3 + half / 2 - 22.5,
+                  child: AmValueBox(
+                    label: 'End size',
+                    text: '${(endSize * 100).round()}%',
+                    onTap: () async {
+                      final v = await _askIn('Size (%)', endSize * 100, 0, 999);
+                      if (v != null) {
+                        _setEdge(l, 'stroke', {'end_size': v / 100});
+                      }
+                    },
+                  ),
+                ),
+                // The divider sits between the size box (+19 dp) and the shapes, centred.
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: (valueBottom + 19 + half + 6) / 2,
+                  height: 1,
+                  child: const ColoredBox(color: Color(0xff2c3e50)),
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: half,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      for (final MapEntry(key: id, value: icon)
+                          in _endShort.entries)
+                        Semantics(
+                          button: true,
+                          selected: id == picked,
+                          label: id,
+                          child: GestureDetector(
+                            onTap: () {
+                              _setEdge(l, 'stroke', {
+                                start ? 'start' : 'end': id,
+                              });
+                              if (id == picked) {
+                                setState(() => _endOpen = false);
+                              }
+                            },
+                            child: Container(
+                              width: 30,
+                              margin: const EdgeInsets.symmetric(horizontal: 5),
+                              alignment: Alignment.center,
+                              child: Transform.flip(
+                                flipX: !start,
+                                child: AmIcon(
+                                  icon,
+                                  color: id == picked
+                                      ? AmColors.y1
+                                      : AmColors.w1,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// effect_setting_color: the label, "R G B" in P6 and the color view.
+  Widget _colorRow(
+    Layer l,
+    String prop,
+    Set<String> rows, {
+    Color label = amS10,
+  }) => SizedBox(
+    height: 38,
+    child: Row(
+      children: [
+        AmSettingLabel(
+          text: 'Color',
+          height: 32,
+          normal: label,
+          selected: _edgeKey(rows) == 'color',
+          keyed: l.props[prop]?.keyed ?? false,
+          onTap: () => _selectEdgeRow('color'),
+        ),
+        const Spacer(),
+        Text(
+          _value(l, prop).take(3).map((c) => (c * 255).truncate()).join(' '),
+          style: const TextStyle(fontSize: 10, color: amP6),
+        ),
+        const SizedBox(width: 8),
+        Builder(
+          builder: (anchor) => AmColorView(
+            color: _color(_value(l, prop)),
+            label: 'Color',
+            onTap: () {
+              _selectEdgeRow('color');
+              _edgeColor(anchor, l, prop);
+            },
+          ),
+        ),
+        const SizedBox(width: 13),
+      ],
+    ),
+  );
+
+  /// effect_setting_spinner for a value of [prop] counted in [step]s, shown by [text].
+  Widget _spinnerRow(
+    Layer l, {
+    required String name,
+    required String caption,
+    required String prop,
+    required Set<String> rows,
+    required double step,
+    required double max,
+    required String Function(double) text,
+    Color label = amS10,
+  }) {
+    final v = _value(l, prop).firstOrNull ?? 0;
+    return SizedBox(
+      height: 57,
+      child: Stack(
+        children: [
+          Row(
+            children: [
+              AmSettingLabel(
+                text: caption,
+                normal: label,
+                selected: _edgeKey(rows) == name,
+                keyed: l.props[prop]?.keyed ?? false,
+                onTap: () => _selectEdgeRow(name),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(
+                    right: 45,
+                    top: 0.5,
+                    bottom: 0.5,
+                  ),
+                  child: AmValueSpinner(
+                    value: (v / step).round(),
+                    min: 0,
+                    max: (max / step).round(),
+                    onStart: () => _selectEdgeRow(name),
+                    onChanged: (i) => setState(
+                      () => _drag = (prop, [(i * step).clamp(0, max)]),
+                    ),
+                    onEnd: () => _dragEnd(l),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          PositionedDirectional(
+            end: 2,
+            top: 6,
+            child: AmValueBox(
+              label: caption,
+              text: text(v),
+              onTap: () async {
+                _selectEdgeRow(name);
+                final scale = step < 1 ? 100.0 : 1.0;
+                final x = await _askIn(caption, v * scale, 0, max * scale);
+                if (x != null) _setValue(l, prop, [x / scale]);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// effect_setting_pos: the spinner edits the X or Y box that is lit; tapping a lit box asks
+  /// for its number.
+  Widget _posRow(Layer l, String prop, Set<String> rows) {
+    final o = _value(l, prop);
+    if (o.length < 2) return const SizedBox.shrink();
+    final y = _posAxis == true;
+    final i = y ? 1 : 0;
+    Widget axis(bool isY) {
+      final lit = y == isY;
+      return Expanded(
+        child: Semantics(
+          button: true,
+          selected: lit,
+          label: 'Position ${isY ? 'Y' : 'X'}',
+          child: GestureDetector(
+            onTap: () async {
+              if (!lit) return setState(() => _posAxis = isY);
+              _selectEdgeRow('offset');
+              final n = isY ? 1 : 0;
+              final x = await _askIn(isY ? 'Y' : 'X', o[n], -9999, 9999);
+              if (x != null) _setValue(l, prop, [...o]..[n] = x);
+            },
+            child: Container(
+              width: 55,
+              margin: EdgeInsets.only(top: isY ? 1 : 7, bottom: isY ? 7 : 1),
+              padding: const EdgeInsetsDirectional.only(start: 2, end: 5.5),
+              alignment: AlignmentDirectional.centerEnd,
+              decoration: BoxDecoration(
+                color: lit ? AmColors.a11 : amS10,
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  '${o[isY ? 1 : 0].round()}',
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: isY ? AmColors.w1 : amC1,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: 57,
+      child: Row(
+        children: [
+          AmSettingLabel(
+            text: 'Position',
+            selected: _edgeKey(rows) == 'offset',
+            keyed: l.props[prop]?.keyed ?? false,
+            onTap: () => _selectEdgeRow('offset'),
+          ),
+          Expanded(
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: AmValueSpinner(
+                    value: o[i].round(),
+                    zeroLine: true,
+                    // pointSpinner's needle is C1 until a box is tapped, then Y1 for X, white for Y.
+                    needle: switch (_posAxis) {
+                      null => amC1,
+                      false => AmColors.y1,
+                      true => AmColors.w1,
+                    },
+                    onStart: () => _selectEdgeRow('offset'),
+                    onChanged: (n) => setState(
+                      () => _drag = (prop, [...o]..[i] = n.toDouble()),
+                    ),
+                    onEnd: () => _dragEnd(l),
+                  ),
+                ),
+                // The X: and Y: captions lie over the spinner's end, 5 dp left of the boxes.
+                for (final isY in [false, true])
+                  PositionedDirectional(
+                    end: 5,
+                    top: isY ? 31 : 7,
+                    child: IgnorePointer(
+                      child: Text(
+                        isY ? 'Y:' : 'X:',
+                        style: const TextStyle(fontSize: 10, color: amP3),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          SizedBox(
+            width: 55,
+            child: Column(children: [axis(false), axis(true)]),
+          ),
+          const SizedBox(width: 2),
+        ],
+      ),
+    );
+  }
+
+  static const _shadowRows = {'color', 'size', 'opacity', 'offset'};
+
+  Widget _shadowTab(Layer l) => Column(
+    children: [
+      _edgeHeader(l, 'Shadow', 'shadow'),
+      Expanded(
+        child: ListView(
+          padding: EdgeInsets.zero,
           children: [
-            pick('cap', [
-              // AM's own names: `cap_but`, but `cap_butt_select`.
-              ('butt', 'cap_but', 'cap_butt_select'),
-              ('round', 'cap_round', 'cap_round_select'),
-              ('square', 'cap_square', 'cap_square_select'),
-            ]),
-            const SizedBox(width: 8),
-            pick('join', [
-              ('bevel', 'join_bevel', 'join_bevel_select'),
-              ('round', 'join_round', 'join_round_select'),
-              ('miter', 'join_miter', 'join_miter_select'),
-            ]),
+            _colorRow(l, 'shadow.color', _shadowRows),
+            _spinnerRow(
+              l,
+              name: 'size',
+              caption: 'Size',
+              prop: 'shadow.size',
+              rows: _shadowRows,
+              step: 1,
+              max: 300,
+              text: (v) => '${v.round()}',
+            ),
+            _spinnerRow(
+              l,
+              name: 'opacity',
+              caption: 'Alpha',
+              prop: 'shadow.opacity',
+              rows: _shadowRows,
+              step: 0.01,
+              max: 1,
+              text: (v) => '${(v * 100).round()}%',
+            ),
+            _posRow(l, 'shadow.offset', _shadowRows),
           ],
         ),
       ),
-    ]);
+    ],
+  );
+
+  /// On the Shadow tab a drag on the preview moves the shadow by screen pixels, not scaled by
+  /// zoom, as AM's does.
+  Widget _shadowDragLayer(Widget frame, Layer l) => Listener(
+    behavior: HitTestBehavior.opaque,
+    onPointerMove: (e) {
+      final o = _value(l, 'shadow.offset');
+      if (o.length < 2) return;
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final d = e.localDelta * _zoom * dpr;
+      setState(
+        () => _drag = (
+          'shadow.offset',
+          [(o[0] + d.dx).clamp(-9999, 9999), (o[1] + d.dy).clamp(-9999, 9999)],
+        ),
+      );
+    },
+    onPointerUp: (_) => _dragEnd(l),
+    onPointerCancel: (_) => _dragEnd(l),
+    child: frame,
+  );
+
+  /// The selected layer while its Shadow tab is open and nothing plays.
+  Layer? get _shadowDragged {
+    final sel = _selected;
+    final l = sel == null || _playing ? null : _find(sel);
+    return l != null && _edgeTabOf(l) == 'Shadow' ? l : null;
   }
 
-  Widget _shadowTab(Layer l) {
-    final offset = _value(l, 'shadow.offset');
-    String at(int i) => i < offset.length ? _number(offset[i], 1) : '';
-    return _edgeList([
-      _edgeHeader(l, 'Shadow', 'shadow.color', 'shadow'),
-      _EdgeRow(
-        caption: 'Size',
-        value: _number(_value(l, 'shadow.size').firstOrNull ?? 0, 1),
-        onTap: () => _askValue(l, 'shadow.size', 'Size'),
-      ),
-      _EdgeRow(
-        caption: 'Alpha',
-        value:
-            '${_number((_value(l, 'shadow.opacity').firstOrNull ?? 0) * 100, 0)}%',
-        onTap: () => _askValue(l, 'shadow.opacity', 'Alpha (%)', scale: 100),
-      ),
-      _EdgeRow(
-        caption: 'Position X',
-        value: at(0),
-        onTap: () => _askValue(l, 'shadow.offset', 'Position X'),
-      ),
-      _EdgeRow(
-        caption: 'Position Y',
-        value: at(1),
-        onTap: () => _askValue(l, 'shadow.offset', 'Position Y', index: 1),
-      ),
-    ]);
-  }
+  static const _borderRows = {'color', 'size'};
+  static const _p11a30 = Color(0x4d3d4260);
 
   Widget _bordersTab(Layer l) {
     final borders = (l.edges['borders'] as List?) ?? const [];
-    String size(int i) =>
-        '${_number(_value(l, 'border.$i.size').firstOrNull ?? 0, 1)}px';
+    final open = _border;
+    if (open != null && open < borders.length) {
+      return _borderSettings(l, borders, open);
+    }
     String side(int i) => switch ((borders[i] as Map)['direction']) {
       'outside' => 'Outside',
       'centered' => 'Center',
       _ => 'Inside',
     };
-    final open = _border;
-    if (open == null || open >= borders.length) {
-      return _edgeList([
-        for (var i = 0; i < borders.length; i++)
-          _ListItem(
-            tooltip: 'Border ${i + 1}',
-            onTap: () => setState(() => _border = i),
-            children: [
-              const AmIcon('ac_ic_expandable', color: AmColors.w1),
-              const SizedBox(width: 10),
-              Text(size(i), style: const TextStyle(color: AmColors.w1)),
-              const SizedBox(width: 10),
-              _Dot(_color(_value(l, 'border.$i.color'))),
-              const SizedBox(width: 10),
-              Text(side(i), style: const TextStyle(color: AmColors.w1)),
-            ],
-          ),
-        _ListItem(
-          tooltip: 'Add Border',
-          onTap: () {
-            setState(() => _border = borders.length);
-            _edit({'op': 'add_border', 'path': l.path});
-          },
-          children: const [
-            Expanded(
-              child: Text(
-                '+  Add Border',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 15, color: AmColors.w1),
+    final full = borders.length >= 8;
+    // shortcut: AM grows a border's settings out of its row in 200 ms; these switch at once.
+    return ReorderableListView.builder(
+      buildDefaultDragHandles: false,
+      padding: EdgeInsets.zero,
+      itemCount: borders.length,
+      onReorderItem: (from, to) {
+        if (to != from) {
+          _edit({'op': 'move_border', 'path': l.path, 'index': from, 'to': to});
+        }
+      },
+      itemBuilder: (context, i) => ReorderableDelayedDragStartListener(
+        key: ValueKey('border-$i-${borders.length}'),
+        index: i,
+        child: Dismissible(
+          key: ValueKey('swipe-$i-${borders.length}'),
+          direction: DismissDirection.endToStart,
+          onDismissed: (_) =>
+              _edit({'op': 'remove_border', 'path': l.path, 'index': i}),
+          child: Semantics(
+            button: true,
+            label: 'Border ${i + 1}',
+            child: GestureDetector(
+              onTap: () => setState(() {
+                _border = i;
+                _edgeParam = null;
+              }),
+              child: Container(
+                height: 37,
+                margin: const EdgeInsets.fromLTRB(6.5, 6.5, 6.5, 0),
+                padding: const EdgeInsets.only(left: 3, right: 4),
+                decoration: BoxDecoration(
+                  color: AmColors.s9,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Row(
+                  children: [
+                    const SizedBox(width: 10),
+                    const AmIcon('ac_ic_expandable', color: AmColors.w1),
+                    const SizedBox(width: 10),
+                    Text(
+                      '${(_value(l, 'border.$i.size').firstOrNull ?? 0).truncate()}px',
+                      style: const TextStyle(fontSize: 17, color: AmColors.w1),
+                    ),
+                    const SizedBox(width: 10),
+                    _Dot(_color(_value(l, 'border.$i.color'))),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Text(
+                          side(i),
+                          maxLines: 1,
+                          style: const TextStyle(
+                            fontSize: 17,
+                            color: AmColors.w1,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    const AmIcon('ac_grip'),
+                    const SizedBox(width: 10),
+                  ],
+                ),
               ),
             ),
-          ],
-        ),
-      ]);
-    }
-    final direction = (borders[open] as Map)['direction'];
-    return _edgeList([
-      _ListItem(
-        tooltip: 'Close border',
-        onTap: () => setState(() => _border = null),
-        children: [
-          const AmIcon('ac_ic_expanded', color: AmColors.w1),
-          const SizedBox(width: 10),
-          const Expanded(
-            child: Text('Border', style: TextStyle(color: AmColors.w1)),
           ),
-          AmIconButton(
-            icon: 'ac_ic_delete',
-            tooltip: 'Delete border',
-            color: AmColors.w1,
-            width: 36,
-            onPressed: () {
-              setState(() => _border = null);
-              _edit({'op': 'remove_border', 'path': l.path, 'index': open});
-            },
+        ),
+      ),
+      footer: Semantics(
+        button: true,
+        enabled: !full,
+        label: 'Add Border',
+        child: GestureDetector(
+          onTap: full
+              ? null
+              : () {
+                  setState(() {
+                    _border = borders.length;
+                    _edgeParam = null;
+                  });
+                  _edit({'op': 'add_border', 'path': l.path});
+                },
+          child: Container(
+            height: 37,
+            margin: const EdgeInsets.all(6.5),
+            decoration: BoxDecoration(
+              color: amS10,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                AmIcon(
+                  'ic_ac_add_mini',
+                  color: full ? const Color(0xffa6a6a6) : AmColors.w1,
+                ),
+                const SizedBox(width: 6.5),
+                Text(
+                  'Add Border',
+                  style: TextStyle(
+                    fontSize: _titleScaler.scale(14),
+                    color: full ? const Color(0xffa6a6a6) : AmColors.w1,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// borderSettingsHolder: the header closes it or deletes the border; the rows below.
+  Widget _borderSettings(Layer l, List<dynamic> borders, int open) {
+    const directions = ['inside', 'centered', 'outside'];
+    final direction = directions.indexOf(
+      (borders[open] as Map)['direction'] as String? ?? 'inside',
+    );
+    return Padding(
+      padding: const EdgeInsets.all(6.5),
+      child: Column(
+        children: [
+          GestureDetector(
+            onTap: () => setState(() => _border = null),
+            child: Container(
+              height: 37,
+              padding: const EdgeInsets.only(left: 3, right: 4),
+              decoration: const BoxDecoration(
+                color: AmColors.s9,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(5)),
+              ),
+              child: Row(
+                children: [
+                  const SizedBox(width: 8),
+                  const Opacity(
+                    opacity: 0.9,
+                    child: AmIcon('ac_ic_expanded', color: AmColors.w1),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Border',
+                      style: TextStyle(
+                        fontSize: _titleScaler.scale(14),
+                        color: AmColors.w1,
+                      ),
+                    ),
+                  ),
+                  AmIconButton(
+                    icon: 'ac_ic_delete',
+                    tooltip: 'Delete border',
+                    color: const Color(0xffeaebed),
+                    width: 36,
+                    onPressed: () {
+                      setState(() => _border = null);
+                      _edit({
+                        'op': 'remove_border',
+                        'path': l.path,
+                        'index': open,
+                      });
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: Container(
+              decoration: const BoxDecoration(
+                color: AmColors.s9,
+                borderRadius: BorderRadius.vertical(bottom: Radius.circular(5)),
+              ),
+              child: ListView(
+                padding: EdgeInsets.zero,
+                children: [
+                  SizedBox(
+                    height: 38,
+                    child: Center(
+                      child: AmSelector(
+                        options: const ['Inside', 'Center', 'Outside'],
+                        selected: direction,
+                        onSelect: (i) {
+                          if (i != direction) {
+                            _setEdge(l, 'border.$open', {
+                              'direction': directions[i],
+                            });
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+                  _colorRow(
+                    l,
+                    'border.$open.color',
+                    _borderRows,
+                    label: _p11a30,
+                  ),
+                  _spinnerRow(
+                    l,
+                    name: 'size',
+                    caption: 'Size',
+                    prop: 'border.$open.size',
+                    rows: _borderRows,
+                    step: 1,
+                    max: 300,
+                    text: (v) => '${v.round()}',
+                    label: _p11a30,
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
       ),
-      SizedBox(
-        height: 34,
-        child: Row(
-          children: [
-            for (final (id, label) in [
-              ('inside', 'INSIDE'),
-              ('centered', 'CENTER'),
-              ('outside', 'OUTSIDE'),
-            ])
-              Expanded(
-                child: _Choice(
-                  tooltip: 'Border $label',
-                  selected: direction == id,
-                  onTap: () => _setEdge(l, 'border.$open', {'direction': id}),
-                  child: Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: direction == id ? AmColors.y1 : AmColors.w1,
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-      _EdgeRow(
-        caption: 'Color',
-        value: _hex(_value(l, 'border.$open.color')),
-        onTap: () => _askColor(l, 'border.$open.color'),
-      ),
-      _EdgeRow(
-        caption: 'Size',
-        value: _number(_value(l, 'border.$open.size').firstOrNull ?? 0, 1),
-        onTap: () => _askValue(l, 'border.$open.size', 'Size'),
-      ),
-    ]);
+    );
   }
 
   // ---- Effects (fragment_effects.xml) ----
@@ -2979,66 +3723,6 @@ class _AskDialogState extends State<_AskDialog> {
   );
 }
 
-/// A caption on the left and its value in an S9 box on the right; tapping asks for a new one.
-class _EdgeRow extends StatelessWidget {
-  const _EdgeRow({
-    required this.caption,
-    required this.value,
-    required this.onTap,
-  });
-
-  final String caption, value;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 6),
-    child: Tooltip(
-      message: 'Edit $caption',
-      child: Material(
-        color: AmColors.s8,
-        borderRadius: BorderRadius.circular(5),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(5),
-          onTap: onTap,
-          child: SizedBox(
-            height: 44,
-            child: Row(
-              children: [
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    caption,
-                    style: const TextStyle(fontSize: 14, color: AmColors.w1),
-                  ),
-                ),
-                Container(
-                  width: 120,
-                  height: 36,
-                  margin: const EdgeInsets.only(right: 4),
-                  alignment: Alignment.centerRight,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  decoration: BoxDecoration(
-                    color: AmColors.a11,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    value,
-                    maxLines: 1,
-                    softWrap: false,
-                    style: const TextStyle(fontSize: 14, color: AmColors.w1),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
-/// One of a row of joined options (cap, join, border side).
 class _Choice extends StatelessWidget {
   const _Choice({
     required this.tooltip,
@@ -3236,6 +3920,25 @@ class _GradientEnds extends CustomPainter {
       old.startColor != startColor ||
       old.endColor != endColor ||
       old.dp != dp;
+}
+
+/// The end-style picker's reveal: a rectangle growing from the bottom-left (Start) or
+/// bottom-right (End) corner, as wide as [t] of the width and as tall as [t] of the height.
+class _RevealClip extends CustomClipper<Rect> {
+  const _RevealClip(this.t, {required this.fromLeft});
+  final double t;
+  final bool fromLeft;
+
+  @override
+  Rect getClip(Size size) {
+    final w = size.width * t, top = size.height * (1 - t);
+    return fromLeft
+        ? Rect.fromLTRB(0, top, w, size.height)
+        : Rect.fromLTRB(size.width - w, top, size.width, size.height);
+  }
+
+  @override
+  bool shouldReclip(_RevealClip old) => old.t != t || old.fromLeft != fromLeft;
 }
 
 class _ThirdsGrid extends CustomPainter {
