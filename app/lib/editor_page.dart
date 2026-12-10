@@ -15,11 +15,13 @@ import 'am_ui.dart';
 import 'core/am_render.dart';
 import 'core/project_source.dart';
 
-/// Opens a project for editing: the default extracts the bundled AM assets and opens a [Viewer].
-typedef EditorOpener = Future<Viewer> Function(Uint8List bytes);
+/// Opens a project for editing, with its media folder if it has one: the default extracts the
+/// bundled AM assets and opens a [Viewer].
+typedef EditorOpener =
+    Future<Viewer> Function(Uint8List bytes, String? mediaDir);
 
-Future<Viewer> openEditor(Uint8List bytes) async =>
-    Viewer.open(bytes, await extractAmAssets());
+Future<Viewer> openEditor(Uint8List bytes, String? mediaDir) async =>
+    Viewer.open(bytes, await extractAmAssets(), mediaDir: mediaDir);
 
 /// Lets the user store a file; false if they cancel.
 typedef ProjectSaver = Future<bool> Function(String name, Uint8List bytes);
@@ -62,11 +64,13 @@ class EditorPage extends StatefulWidget {
     required this.name,
     required this.bytes,
     required this.opener,
+    this.mediaDir,
     this.saver = saveProject,
   });
 
   final String name;
   final Uint8List bytes;
+  final String? mediaDir;
   final EditorOpener opener;
   final ProjectSaver saver;
 
@@ -118,7 +122,7 @@ class _EditorPageState extends State<EditorPage>
     super.initState();
     _ticker = createTicker(_tick);
     widget
-        .opener(widget.bytes)
+        .opener(widget.bytes, widget.mediaDir)
         .then(
           (v) {
             if (_disposed) {

@@ -52,7 +52,7 @@ void main() {
         home: EditorPage(
           name: '37-shader-effects.xml',
           bytes: File('$fixtures/37-shader-effects.xml').readAsBytesSync(),
-          opener: (b) => Viewer.open(b, assets),
+          opener: (b, _) => Viewer.open(b, assets),
         ),
       ),
     );

@@ -1,6 +1,7 @@
-//! am-render <project.xml> --assets <apk assets dir> [--media <dir>] [--ms N | --frame N] --out <frame.png>
+//! am-render <project.xml | package.amproj> --assets <apk assets dir> [--media <dir>] [--ms N | --frame N] --out <frame.png>
 //!
-//! `--media` is the folder holding the project's `am:` and `amproj:` media files.
+//! `--media` is the folder holding the project's `am:` and `amproj:` media files. A package's
+//! media are unpacked there, or into a temporary folder when `--media` is not given.
 
 use am_core::Document;
 use am_core::model::{eval::frame_time_ms, read_project};
@@ -29,9 +30,14 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("unknown argument {a}")),
         }
     }
-    let usage = "usage: am-render <project.xml> --assets <dir> [--media <dir>] [--ms N | --frame N] --out <frame.png>";
+    let usage = "usage: am-render <project.xml | package.amproj> --assets <dir> [--media <dir>] [--ms N | --frame N] --out <frame.png>";
     let (input, assets, out) = (input.ok_or(usage)?, assets.ok_or(usage)?, out.ok_or(usage)?);
-    let bytes = std::fs::read(&input).map_err(|e| format!("{}: {e}", input.display()))?;
+    let bytes = if input.extension().is_some_and(|e| e.eq_ignore_ascii_case("amproj")) {
+        let dir = media.get_or_insert_with(|| std::env::temp_dir().join(format!("am-render-{}", std::process::id())));
+        am_render::package::unpack(&input, dir)?
+    } else {
+        std::fs::read(&input).map_err(|e| format!("{}: {e}", input.display()))?
+    };
     let doc = Document::parse(&bytes).map_err(|e| e.to_string())?;
     let (scene, unread) = read_project(&doc).map_err(|e| e.to_string())?;
     for u in unread {

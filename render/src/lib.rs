@@ -7,6 +7,7 @@
 pub mod effects;
 mod nanovg;
 pub mod ffi;
+pub mod package;
 pub mod repeat;
 pub mod scripts;
 pub mod shapes;

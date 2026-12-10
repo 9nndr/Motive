@@ -52,9 +52,10 @@ class _Failed extends _State {
 }
 
 class _Loaded extends _State {
-  _Loaded(this.name, this.bytes, this.inspection);
+  _Loaded(this.name, this.bytes, this.inspection, this.mediaDir);
   final String name;
   final Uint8List bytes;
+  final String? mediaDir;
   final Inspection inspection;
 }
 
@@ -84,7 +85,14 @@ class _InspectorPageState extends State<InspectorPage> {
       setState(() => _state = _Loading(picked.name));
       final inspection = await widget.inspector(picked.bytes);
       if (mounted) {
-        setState(() => _state = _Loaded(picked.name, picked.bytes, inspection));
+        setState(
+          () => _state = _Loaded(
+            picked.name,
+            picked.bytes,
+            inspection,
+            picked.mediaDir,
+          ),
+        );
       }
     } on InspectFailure catch (e) {
       if (mounted) {
@@ -139,7 +147,12 @@ class _InspectorPageState extends State<InspectorPage> {
               label: const Text('Try another file'),
             ),
           ),
-          _Loaded(:final name, :final bytes, :final inspection) =>
+          _Loaded(
+            :final name,
+            :final bytes,
+            :final inspection,
+            :final mediaDir,
+          ) =>
             _InspectionView(
               name,
               inspection,
@@ -148,6 +161,7 @@ class _InspectorPageState extends State<InspectorPage> {
                   builder: (_) => EditorPage(
                     name: name,
                     bytes: bytes,
+                    mediaDir: mediaDir,
                     opener: widget.opener,
                   ),
                 ),

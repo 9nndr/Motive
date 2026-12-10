@@ -116,7 +116,7 @@ void main() {
       MotiveApp(
         source: FakeSource(() async => PickedProject('a.xml', bytes)),
         inspector: (_) async => sample(),
-        opener: (_) => opened.future,
+        opener: (_, _) => opened.future,
       ),
     );
     await t.tap(find.text('Open project XML'));

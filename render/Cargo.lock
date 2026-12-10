@@ -38,6 +38,7 @@ version = "0.1.0"
 dependencies = [
  "am_core",
  "bytemuck",
+ "flate2",
  "image",
  "lyon_tessellation",
  "naga",

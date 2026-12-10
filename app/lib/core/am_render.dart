@@ -40,6 +40,11 @@ final _openViewer = _lib
         Pointer<Pointer<Void>>,
       )
     >('am_viewer_open');
+final _unpack = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)
+    >('am_package_unpack');
 final _render = _lib
     .lookupFunction<
       Pointer<Utf8> Function(
@@ -203,28 +208,33 @@ class Viewer {
   int durationMs;
 
   /// Opens an XML export on a background isolate. [assetsDir] holds AM's `effects/`, `shapes/`
-  /// and `fonts/`.
-  static Future<Viewer> open(Uint8List bytes, String assetsDir) =>
-      Isolate.run(() {
-        final buf = malloc<Uint8>(bytes.isEmpty ? 1 : bytes.length);
-        final dir = assetsDir.toNativeUtf8();
-        final out = malloc<Pointer<Void>>();
-        try {
-          buf.asTypedList(bytes.length).setAll(0, bytes);
-          final j = _take(_openViewer(buf, bytes.length, dir, nullptr, out));
-          return Viewer._(
-            out.value.address,
-            j['width'] as int,
-            j['height'] as int,
-            j['duration_ms'] as int,
-            j['fphs'] as int,
-          );
-        } finally {
-          malloc.free(buf);
-          malloc.free(dir);
-          malloc.free(out);
-        }
-      });
+  /// and `fonts/`; [mediaDir], if given, the project's media files.
+  static Future<Viewer> open(
+    Uint8List bytes,
+    String assetsDir, {
+    String? mediaDir,
+  }) => Isolate.run(() {
+    final buf = malloc<Uint8>(bytes.isEmpty ? 1 : bytes.length);
+    final dir = assetsDir.toNativeUtf8();
+    final media = mediaDir?.toNativeUtf8() ?? nullptr;
+    final out = malloc<Pointer<Void>>();
+    try {
+      buf.asTypedList(bytes.length).setAll(0, bytes);
+      final j = _take(_openViewer(buf, bytes.length, dir, media, out));
+      return Viewer._(
+        out.value.address,
+        j['width'] as int,
+        j['height'] as int,
+        j['duration_ms'] as int,
+        j['fphs'] as int,
+      );
+    } finally {
+      malloc.free(buf);
+      malloc.free(dir);
+      if (media != nullptr) malloc.free(media);
+      malloc.free(out);
+    }
+  });
 
   /// Renders the frame at [ms] on a background isolate, [w] x [h] pixels (the scene's size by
   /// default).
@@ -315,6 +325,20 @@ class Viewer {
 
   void close() => _close(Pointer.fromAddress(_address));
 }
+
+/// Unpacks the AM project package [package] on a background isolate: its media go into
+/// [mediaDir], and its project XML is returned.
+Future<Uint8List> unpackPackage(String package, String mediaDir) =>
+    Isolate.run(() {
+      final p = package.toNativeUtf8();
+      final m = mediaDir.toNativeUtf8();
+      try {
+        return utf8.encode(_take(_unpack(p, m))['xml'] as String);
+      } finally {
+        malloc.free(p);
+        malloc.free(m);
+      }
+    });
 
 /// Copies the bundled AM effect and shape XML and text fonts to a folder the renderer can read,
 /// once per set of files, and returns that folder.

@@ -37,7 +37,7 @@ void main() {
         home: EditorPage(
           name: 't.xml',
           bytes: xml,
-          opener: (b) => Viewer.open(b, assets),
+          opener: (b, _) => Viewer.open(b, assets),
           saver: saver ?? (_, _) async => true,
         ),
       ),

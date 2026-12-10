@@ -114,6 +114,25 @@ pub unsafe extern "C" fn am_viewer_open(
     to_c(value)
 }
 
+/// Unpacks the AM project package at `package`: writes its media into the folder `media`, to pass
+/// to `am_viewer_open`, and returns its project XML as the JSON's `xml`.
+///
+/// # Safety
+/// `package` and `media` are null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_package_unpack(package: *const c_char, media: *const c_char) -> *mut c_char {
+    // SAFETY: guaranteed by the caller.
+    let (Some(package), Some(media)) = (unsafe { path(package) }, unsafe { path(media) }) else {
+        return to_c(error("null argument"));
+    };
+    let value = match catch_unwind(|| crate::package::unpack(&package, &media)) {
+        Ok(Ok(xml)) => json!({ "ok": true, "xml": String::from_utf8_lossy(&xml) }),
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    };
+    to_c(value)
+}
+
 /// Renders the frame at `t_ms` at `w` x `h` pixels into `rgba`: w × h × 4 bytes, premultiplied alpha,
 /// rows from the top. A size below the scene's draws a smaller preview, as AM does. The JSON
 /// lists in `skipped` what was not drawn.
