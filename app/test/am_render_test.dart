@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motive/core/am_render.dart';
+import 'package:motive/new_project.dart';
 
 void main() {
   const assets = '../re/extracted/assets';
@@ -63,5 +64,37 @@ void main() {
       [true, false, true, 500],
     );
     v.close();
+  }, skip: skip);
+
+  test('a new project opens, takes a shape and saves its settings', () async {
+    expect(newProjectSize((9, 16), 1080), (1080, 1920));
+    expect(newProjectSize((4, 3), 270), (360, 270));
+    final xml = newProjectXml(
+      title: 'A & "B"',
+      width: 1080,
+      height: 1350,
+      fps: 24,
+      background: newProjectBackgrounds['Green']!,
+    );
+    final v = await Viewer.open(Uint8List.fromList(xml.codeUnits), assets);
+    expect([v.width, v.height, v.durationMs, v.fphs], [1080, 1350, 0, 2400]);
+    await v.apply({
+      'op': 'add_shape',
+      'parent': <int>[],
+      'shape': (await v.shapes()).first.id,
+      'label': '',
+    });
+    expect(v.durationMs, 5000);
+    final saved = await v.save();
+    v.close();
+    for (final a in [
+      'title="A &amp; &quot;B&quot;"',
+      'width="1080"',
+      'height="1350"',
+      'fps="24"',
+      'bgcolor="#ff00b140"',
+    ]) {
+      expect(saved, contains(a));
+    }
   }, skip: skip);
 }

@@ -85,6 +85,15 @@ pub fn size(scene: &Scene, short: u32) -> (u32, u32) {
     (even(w * k), even(h * k))
 }
 
+/// The MP4's size in bytes at `short`: its video and audio bitrates over the scene's duration.
+pub fn estimate(scene: &Scene, short: u32) -> u64 {
+    let (width, height) = size(scene, short);
+    let pixels = width as i64 * height as i64;
+    let bits = video_bitrate(pixels, scene.fphs.max(1) / 100) as u64 + audio_bitrate(pixels) as u64;
+    let ms = scene.elements.iter().map(|e| e.end_time).max().unwrap_or(0).max(0) as u64;
+    bits * ms / 8000
+}
+
 /// Writes `scene` to `path` as MP4. `files` maps the scene's media URIs to files, for its sound.
 pub fn export(renderer: &Renderer, scene: &Scene, assets: &Assets, files: &HashMap<String, PathBuf>, path: &Path, short: u32, progress: &Progress) -> Result<(), String> {
     let (width, height) = size(scene, short);
@@ -172,6 +181,15 @@ mod tests {
         // Chroma of the average colour (127.5, 63.75, 127.5).
         assert_eq!(out.len(), 6);
         assert_eq!(&out[4..], &[150, 153]);
+    }
+
+    #[test]
+    fn estimate_is_bitrate_times_duration() {
+        let xml = r#"<scene width="1080" height="1080" fps="30"><shape id="1" startTime="0" endTime="2000" s=".rect" /></scene>"#;
+        let doc = am_core::Document::parse(xml.as_bytes()).unwrap();
+        let scene = am_core::model::read_project(&doc).unwrap().0;
+        assert_eq!(estimate(&scene, 1080), (5 * 1_048_576 + 196_608) * 2 / 8);
+        assert!(estimate(&scene, 540) < estimate(&scene, 1080));
     }
 
     #[test]

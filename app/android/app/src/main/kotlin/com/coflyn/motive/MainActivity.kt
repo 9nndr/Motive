@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import java.io.File
@@ -13,7 +14,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 /// Opens the phone media an AM project names (`content://media/...`) for the renderer, and saves
-/// exported videos to the gallery.
+/// exported videos and frames to the gallery.
 class MainActivity : FlutterActivity() {
     // File descriptors of the open project's media; closed when the next project opens them.
     private val open = mutableListOf<Int>()
@@ -27,29 +28,34 @@ class MainActivity : FlutterActivity() {
                     val uris = call.arguments as List<*>
                     withPermission { result.success(openAll(uris.filterIsInstance<String>())) }
                 }
-                "saveVideo" -> runCatching { saveVideo(call.argument<String>("path")!!, call.argument<String>("name")!!) }
+                "saveMedia" -> runCatching {
+                    saveMedia(call.argument<String>("path")!!, call.argument<String>("name")!!, call.argument<String>("mime")!!)
+                }
                     .onSuccess { result.success(it) }
                     .onFailure { result.error("save", it.message, null) }
+                "freeSpace" -> result.success(StatFs(filesDir.path).availableBytes)
                 else -> result.notImplemented()
             }
         }
     }
 
-    /// Copies an exported video into Movies/Motive and returns its content URI.
+    /// Copies an exported video into Movies/Motive, or an image into Pictures/Motive, and returns
+    /// its content URI.
     // shortcut: needs Android 10 (RELATIVE_PATH); older phones would need WRITE_EXTERNAL_STORAGE.
-    private fun saveVideo(path: String, name: String): String {
-        check(Build.VERSION.SDK_INT >= 29) { "saving videos needs Android 10" }
+    private fun saveMedia(path: String, name: String, mime: String): String {
+        check(Build.VERSION.SDK_INT >= 29) { "saving to the gallery needs Android 10" }
+        val image = mime.startsWith("image/")
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, name)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Motive")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, if (image) "Pictures/Motive" else "Movies/Motive")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-            ?: error("the gallery refused the video")
+        val collection = if (image) MediaStore.Images.Media.EXTERNAL_CONTENT_URI else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        val uri = contentResolver.insert(collection, values) ?: error("the gallery refused the file")
         try {
             contentResolver.openOutputStream(uri)!!.use { out -> File(path).inputStream().use { it.copyTo(out) } }
-            contentResolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+            contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
         } catch (e: Exception) {
             contentResolver.delete(uri, null, null)
             throw e

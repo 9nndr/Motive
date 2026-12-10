@@ -151,6 +151,8 @@ void main() {
     await t.tap(find.byTooltip('Back to layers'));
     await t.pump();
     await t.tap(find.byTooltip('Export & Share'));
+    // The page opens once the project's XML size is known.
+    await settle(t, () => find.text('XML').evaluate().isNotEmpty);
     await t.pumpAndSettle();
     await t.tap(find.text('XML'));
     await t.pump();
@@ -199,4 +201,44 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 100)),
     );
   }, skip: skip != false);
+
+  testWidgets(
+    'back closes the tool, then the layer, then asks before losing edits',
+    (t) async {
+      await open(
+        t,
+        scene(
+          '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect">'
+          '<transform><location value="20.0,10.0,0.0" /></transform></shape>',
+        ),
+      );
+      await settle(t, () => tip('Hide'));
+      await tapFirstBar(t);
+      await settle(t, () => tip('Move & Transform'));
+      await t.tap(find.byTooltip('Move & Transform'));
+      await t.pump();
+      expect(tip('Add keyframe'), isTrue);
+
+      await t.binding.handlePopRoute();
+      await t.pump();
+      expect(tip('Add keyframe'), isFalse);
+      expect(tip('Back to layers'), isTrue);
+
+      await t.tap(find.byTooltip('Delete'));
+      await settle(t, () => !tip('Back to layers'));
+
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(shows('Discard changes?'), isTrue);
+      await t.tap(find.text('Keep editing'));
+      await t.pumpAndSettle();
+      expect(find.byType(EditorPage), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox());
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+    },
+    skip: skip != false,
+  );
 }

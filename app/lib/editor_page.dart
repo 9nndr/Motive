@@ -107,6 +107,9 @@ class _EditorPageState extends State<EditorPage>
   bool _addOpen = false;
   List<MenuShape>? _menuShapes;
   bool _canUndo = false, _canRedo = false;
+
+  /// Edited since opening or the last XML save; Motive keeps nothing else.
+  bool _dirty = false;
   int _ms = 0;
 
   // A value being dragged on a trackpad: shown at once, applied as one edit when the drag ends.
@@ -327,6 +330,7 @@ class _EditorPageState extends State<EditorPage>
   }
 
   void _setUndo(EditState s) => setState(() {
+    _dirty = true;
     _canUndo = s.canUndo;
     _canRedo = s.canRedo;
   });
@@ -356,30 +360,85 @@ class _EditorPageState extends State<EditorPage>
           ? widget.name
           : '${widget.name}.xml';
       final saved = await widget.saver(name, utf8.encode(xml));
+      if (saved && mounted) setState(() => _dirty = false);
       _message(saved ? 'Saved $name' : 'Not saved');
     } catch (e) {
       _message('Could not save: $e');
     }
   }
 
-  /// AM's Export & Share: the project as video or as XML.
+  /// AM's Export & Share: the project as video or XML, or the frame at the playhead as PNG.
   Future<void> _share() async {
-    final choice = await Navigator.of(context).push<String>(
+    if (_playing) _stopPlay();
+    final v = _viewer!;
+    final int xmlBytes;
+    int? free;
+    try {
+      xmlBytes = utf8.encode(await _call((v) => v.save())).length;
+      if (Platform.isAndroid) {
+        free = await _media.invokeMethod<int>('freeSpace');
+      }
+    } catch (e) {
+      _message('Could not prepare the export: $e');
+      return;
+    }
+    if (!mounted) return;
+    final choice = await Navigator.of(context).push<ExportChoice>(
       MaterialPageRoute(
-        builder: (_) => ExportPage(canVideo: Platform.isAndroid),
+        builder: (_) => ExportPage(
+          canVideo: Platform.isAndroid,
+          sceneShort: math.min(v.width, v.height),
+          fps: v.fphs / 100,
+          videoEstimate: v.exportEstimate,
+          xmlBytes: xmlBytes,
+          freeSpace: free,
+        ),
       ),
     );
-    if (choice == 'video') await _exportVideo();
-    if (choice == 'xml') await _save();
+    switch (choice) {
+      case ExportVideo(:final short):
+        await _exportVideo(short);
+      case ExportXml():
+        await _save();
+      case ExportFrame():
+        await _exportFrame();
+      case null:
+    }
   }
 
-  Future<void> _exportVideo() async {
+  static const _media = MethodChannel('motive/media');
+
+  /// Base name for exported files: the project's name without `.xml`.
+  String get _baseName =>
+      widget.name.replaceAll(RegExp(r'\.xml$', caseSensitive: false), '');
+
+  /// The frame at the playhead, at the scene's size, into Pictures/Motive.
+  Future<void> _exportFrame() async {
+    final file = File('${(await getTemporaryDirectory()).path}/frame.png');
+    final name = '$_baseName-${_ms}ms.png';
+    try {
+      final frame = await _call((v) => v.render(_ms, w: v.width, h: v.height));
+      final image = await frame.toImage();
+      final png = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      await file.writeAsBytes(png!.buffer.asUint8List());
+      await _media.invokeMethod<String>('saveMedia', {
+        'path': file.path,
+        'name': name,
+        'mime': 'image/png',
+      });
+      _message('Saved $name to Pictures/Motive');
+    } catch (e) {
+      _message('Could not save the frame: $e');
+    } finally {
+      if (file.existsSync()) file.deleteSync();
+    }
+  }
+
+  Future<void> _exportVideo(int short) async {
     if (_playing) _stopPlay();
     final viewer = _viewer!;
-    final base = widget.name.replaceAll(
-      RegExp(r'\.xml$', caseSensitive: false),
-      '',
-    );
+    final base = _baseName;
     final file = File('${(await getTemporaryDirectory()).path}/export.mp4');
     if (!mounted) return;
     final progress = ValueNotifier<(int, int)>((0, 0));
@@ -413,11 +472,12 @@ class _EditorPageState extends State<EditorPage>
     ).whenComplete(() => dialogOpen = false);
     String result;
     try {
-      await _call((v) => v.export(file.path));
-      await const MethodChannel('motive/media').invokeMethod<String>(
-        'saveVideo',
-        {'path': file.path, 'name': '$base.mp4'},
-      );
+      await _call((v) => v.export(file.path, short: short));
+      await _media.invokeMethod<String>('saveMedia', {
+        'path': file.path,
+        'name': '$base.mp4',
+        'mime': 'video/mp4',
+      });
       result = 'Saved $base.mp4 to Movies/Motive';
     } catch (e) {
       result = e.toString() == 'cancelled'
@@ -580,55 +640,101 @@ class _EditorPageState extends State<EditorPage>
   @override
   Widget build(BuildContext context) {
     final viewer = _viewer;
-    return Theme(
-      data: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: AmColors.a10,
-        colorScheme: const ColorScheme.dark(
-          primary: AmColors.y1,
-          surface: AmColors.a9,
-        ),
-      ),
-      child: Scaffold(
-        backgroundColor: AmColors.a10,
-        body: SafeArea(
-          child: viewer == null
-              ? Column(
-                  children: [
-                    _navBar(),
-                    Expanded(
-                      child: Center(
-                        child: _error != null
-                            ? Padding(
-                                padding: const EdgeInsets.all(24),
-                                child: Text(
-                                  _error!,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(color: AmColors.w1),
-                                ),
-                              )
-                            : const Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  CircularProgressIndicator(color: AmColors.y1),
-                                  SizedBox(height: 16),
-                                  Text(
-                                    'Preparing the renderer…',
-                                    style: TextStyle(color: AmColors.w1),
-                                  ),
-                                ],
-                              ),
-                      ),
-                    ),
-                  ],
-                )
-              : CallbackShortcuts(
-                  bindings: {
-                    const SingleActivator(LogicalKeyboardKey.space):
-                        _togglePlay,
-                  },
-                  child: Focus(autofocus: true, child: _editor(viewer)),
+    // Back steps out as AM's does: the tool, the layer, the add menu, then the editor.
+    return PopScope(
+      canPop: _selected == null && !_addOpen && !_dirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (_tool != null) return setState(() => _tool = null);
+        if (_selected != null) return setState(_deselect);
+        if (_addOpen) return setState(() => _addOpen = false);
+        final leave = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            backgroundColor: AmColors.s8,
+            title: const Text(
+              'Discard changes?',
+              style: TextStyle(color: AmColors.w1),
+            ),
+            content: const Text(
+              'Motive keeps your edits only when you export the project as XML.',
+              style: TextStyle(color: AmColors.w1),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(c).pop(false),
+                child: const Text(
+                  'Keep editing',
+                  style: TextStyle(color: AmColors.w1),
                 ),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(c).pop(true),
+                child: const Text(
+                  'Discard',
+                  style: TextStyle(color: AmColors.y1),
+                ),
+              ),
+            ],
+          ),
+        );
+        if (leave == true && mounted) {
+          setState(() => _dirty = false);
+          Navigator.of(this.context).pop();
+        }
+      },
+      child: Theme(
+        data: ThemeData(
+          brightness: Brightness.dark,
+          scaffoldBackgroundColor: AmColors.a10,
+          colorScheme: const ColorScheme.dark(
+            primary: AmColors.y1,
+            surface: AmColors.a9,
+          ),
+        ),
+        child: Scaffold(
+          backgroundColor: AmColors.a10,
+          body: SafeArea(
+            child: viewer == null
+                ? Column(
+                    children: [
+                      _navBar(),
+                      Expanded(
+                        child: Center(
+                          child: _error != null
+                              ? Padding(
+                                  padding: const EdgeInsets.all(24),
+                                  child: Text(
+                                    _error!,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(color: AmColors.w1),
+                                  ),
+                                )
+                              : const Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    CircularProgressIndicator(
+                                      color: AmColors.y1,
+                                    ),
+                                    SizedBox(height: 16),
+                                    Text(
+                                      'Preparing the renderer…',
+                                      style: TextStyle(color: AmColors.w1),
+                                    ),
+                                  ],
+                                ),
+                        ),
+                      ),
+                    ],
+                  )
+                : CallbackShortcuts(
+                    bindings: {
+                      const SingleActivator(LogicalKeyboardKey.space):
+                          _togglePlay,
+                    },
+                    child: Focus(autofocus: true, child: _editor(viewer)),
+                  ),
+          ),
         ),
       ),
     );

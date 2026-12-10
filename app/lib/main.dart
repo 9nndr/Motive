@@ -9,6 +9,7 @@ import 'core/am_core.dart';
 import 'core/am_render.dart';
 import 'core/project_source.dart';
 import 'editor_page.dart';
+import 'new_project.dart';
 
 void main() {
   runApp(
@@ -160,13 +161,22 @@ class _ProjectsPageState extends State<ProjectsPage> {
     super.dispose();
   }
 
-  Future<void> _open() async {
+  Future<void> _open() => _load(widget.source.pick);
+
+  /// AM's New Project: an empty project, opened in the editor at once as AM does.
+  Future<void> _create() async {
+    final loaded = await _load(() => showNewProjectSheet(context));
+    if (loaded != null && mounted) _edit(loaded);
+  }
+
+  /// Reads the project [pick] gives and shows its card; null if cancelled or failed.
+  Future<_Loaded?> _load(Future<PickedProject?> Function() pick) async {
     try {
-      final picked = await widget.source.pick();
-      if (picked == null) return; // Cancelled: keep what was shown.
+      final picked = await pick();
+      if (picked == null) return null; // Cancelled: keep what was shown.
       setState(() => _state = _Loading(picked.name));
       final inspection = await widget.inspector(picked.bytes);
-      if (!mounted) return;
+      if (!mounted) return null;
       final loaded = _Loaded(
         picked.name,
         picked.bytes,
@@ -179,6 +189,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
         _thumbnail = null;
       });
       _drawThumbnail(loaded);
+      return loaded;
     } on InspectFailure catch (e) {
       if (mounted) {
         setState(
@@ -192,6 +203,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
         setState(() => _state = _Failed('Could not open the file: $e'));
       }
     }
+    return null;
   }
 
   /// A thumbnail that fails to draw leaves the plain square.
@@ -228,9 +240,19 @@ class _ProjectsPageState extends State<ProjectsPage> {
       child: Theme(
         data: _Home.theme,
         child: Scaffold(
+          floatingActionButtonLocation:
+              FloatingActionButtonLocation.centerFloat,
+          floatingActionButton: FloatingActionButton(
+            tooltip: 'New project',
+            onPressed: _create,
+            backgroundColor: AmColors.y1,
+            foregroundColor: _Home.ink,
+            shape: const CircleBorder(),
+            child: const Icon(Icons.add, size: 36),
+          ),
           body: SafeArea(
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
               children: [
                 const SizedBox(
                   height: 50,
@@ -399,9 +421,9 @@ class _EmptyProjects extends StatelessWidget {
       child: Column(
         children: [
           Text(
-            'No project open yet. Upload an XML file exported from '
-            'Alight Motion (Export > XML). Motive only reads it, never '
-            'changes it.',
+            'No project open yet. Tap + to start a new one, or upload an '
+            'XML file exported from Alight Motion (Export > XML). Motive '
+            'only reads it, never changes it.',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 15,

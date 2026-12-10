@@ -154,4 +154,53 @@ void main() {
     await t.pump();
     expect(find.text('Could not open: no GPU adapter'), findsOneWidget);
   });
+
+  testWidgets('New project builds AM XML and opens the editor', (t) async {
+    Uint8List? inspected, opened;
+    await t.pumpWidget(
+      MotiveApp(
+        source: FakeSource(() async => null),
+        inspector: (b) async {
+          inspected = b;
+          return sample();
+        },
+        opener: (b, _) {
+          opened = b;
+          return Completer<Viewer>().future;
+        },
+      ),
+    );
+    await t.tap(find.byTooltip('New project'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'Clip');
+    await t.tap(find.bySemanticsLabel('Aspect ratio 9:16'));
+    await t.tap(find.byTooltip('Frame Rate'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('24 fps').last);
+    await t.pumpAndSettle();
+    await t.tap(find.text('CREATE PROJECT'));
+    // The editor's spinner never settles while the fake opener waits.
+    for (var i = 0; i < 5; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    final xml = String.fromCharCodes(inspected!);
+    for (final a in [
+      'title="Clip"',
+      'width="1080"',
+      'height="1920"',
+      'fps="24"',
+    ]) {
+      expect(xml, contains(a));
+    }
+    expect(opened, same(inspected));
+  });
+
+  testWidgets('closing New project changes nothing', (t) async {
+    await pump(t, FakeSource(() async => null), (_) async => sample());
+    await t.tap(find.byTooltip('New project'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Cancel'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Tap + to start'), findsOneWidget);
+  });
 }

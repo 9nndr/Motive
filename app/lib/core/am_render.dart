@@ -112,6 +112,11 @@ final _exportProgress = _lib
       Pointer<Utf8> Function(Pointer<Void>),
       Pointer<Utf8> Function(Pointer<Void>)
     >('am_viewer_export_progress');
+final _exportEstimate = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Uint32),
+      Pointer<Utf8> Function(Pointer<Void>, int)
+    >('am_viewer_export_estimate');
 final _exportCancel = _lib
     .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
       'am_viewer_export_cancel',
@@ -420,6 +425,11 @@ class Viewer {
       }
     });
   }
+
+  /// The size in bytes of the MP4 [export] would write at [short].
+  int exportEstimate(int short) =>
+      _take(_exportEstimate(Pointer.fromAddress(_address), short))['bytes']
+          as int;
 
   /// Frames written and frames in all, of the running export.
   (int, int) get exportProgress {

@@ -279,6 +279,20 @@ pub unsafe extern "C" fn am_viewer_export(viewer: *mut Viewer, path: *const c_ch
     })
 }
 
+/// The MP4 `am_viewer_export` would write at `short`, in bytes: `{"ok": true, "bytes": n}`.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_export_estimate(viewer: *mut Viewer, short: u32) -> *mut c_char {
+    if viewer.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let v = unsafe { lock(viewer) };
+    to_c(json!({ "ok": true, "bytes": crate::export::estimate(&v.project.scene, short) }))
+}
+
 /// How far the running export is: `{"ok": true, "done": frames, "total": frames}`.
 ///
 /// # Safety
