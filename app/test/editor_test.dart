@@ -1,136 +1,191 @@
 // Drives the editor against the real renderer through FFI. Needs `cargo build --release` in
-// render/ and AM's extracted assets in re/ (git-ignored); skipped without them.
+// render/, AM's extracted assets in re/ and the converted icons in assets/am/icons (all
+// git-ignored); skipped without them.
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motive/core/am_render.dart';
 import 'package:motive/editor_page.dart';
 
 void main() {
   const assets = '../re/extracted/assets';
-  final skip = Directory(assets).existsSync() ? false : 'no $assets';
+  final skip =
+      Directory(assets).existsSync() &&
+          File('assets/am/icons/ac_ic_play.svg').existsSync()
+      ? false
+      : 'no $assets or converted icons';
 
-  testWidgets('adds, edits, keyframes, undoes and saves a layer', (t) async {
-    final xml = Uint8List.fromList(
-      utf8.encode(
-        '<scene title="t" width="40" height="20" fps="10">'
-        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect">'
-        '<transform><location value="20.0,10.0,0.0" /></transform></shape></scene>',
-      ),
-    );
-    String? saved;
-    await t.binding.setSurfaceSize(const Size(500, 1400));
+  Uint8List scene(String body) => Uint8List.fromList(
+    utf8.encode(
+      '<scene title="t" width="40" height="20" fps="10">$body</scene>',
+    ),
+  );
+
+  Future<void> open(
+    WidgetTester t,
+    Uint8List xml, {
+    ProjectSaver? saver,
+  }) async {
+    t.view.physicalSize = const Size(400, 860);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
     await t.pumpWidget(
       MaterialApp(
         home: EditorPage(
           name: 't.xml',
           bytes: xml,
           opener: (b) => Viewer.open(b, assets),
-          saver: (name, bytes) async {
-            saved = utf8.decode(bytes);
-            return true;
-          },
+          saver: saver ?? (_, _) async => true,
         ),
       ),
     );
+  }
 
-    // Lets FFI calls on background isolates finish, then rebuilds, until `done` holds.
-    Future<void> settle(bool Function() done) async {
-      for (var i = 0; i < 100 && !done(); i++) {
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await t.pump();
-      }
-      expect(done(), isTrue);
+  // Lets FFI calls on background isolates finish, then rebuilds, until `done` holds.
+  Future<void> settle(WidgetTester t, bool Function() done) async {
+    for (var i = 0; i < 100 && !done(); i++) {
       await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
       await t.pump();
     }
-
-    bool shows(String text) => find.text(text).evaluate().isNotEmpty;
-
-    await settle(() => shows('box'));
-    expect(find.byIcon(Icons.undo), findsOneWidget);
-
-    await t.tap(find.byTooltip('Add shape'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Circle').last);
-    await settle(() => shows('Circle'));
-
-    await t.tap(find.text('box'));
+    expect(done(), isTrue);
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
     await t.pump();
-    expect(find.text('Opacity (0–1)'), findsOneWidget);
+  }
 
-    final opacity = find.descendant(
-      of: find
-          .ancestor(
-            of: find.text('Opacity (0–1)'),
-            matching: find.byType(Column),
-          )
-          .first,
-      matching: find.byType(TextField),
-    );
-    await t.enterText(opacity, '0.25');
+  bool shows(String text) => find.text(text).evaluate().isNotEmpty;
+  bool tip(String text) => find.byTooltip(text).evaluate().isNotEmpty;
+
+  // The first row's bar, just right of the playhead at time 0.
+  Future<void> tapFirstBar(WidgetTester t) async {
+    final page = t.getRect(find.byType(EditorPage));
+    await t.tapAt(Offset(page.center.dx + 5, page.bottom - 280 + 42 + 14));
+    await t.pump();
+  }
+
+  Future<void> answer(WidgetTester t, String text) async {
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField).last, text);
     await t.testTextInput.receiveAction(TextInputAction.done);
-    await settle(() => shows('0.25'));
+    await t.pumpAndSettle();
+  }
 
-    // Animate rotation: first keyframe at 0, then one at the last frame with 90°.
-    final rotation = find
-        .ancestor(of: find.text('Rotation (°)'), matching: find.byType(Column))
-        .first;
-    await t.tap(
-      find.descendant(
-        of: rotation,
-        matching: find.byIcon(Icons.diamond_outlined),
+  testWidgets('adds, edits, keyframes, undoes and saves a layer', (t) async {
+    String? saved;
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect">'
+        '<transform><location value="20.0,10.0,0.0" /></transform></shape>',
       ),
+      saver: (name, bytes) async {
+        saved = utf8.decode(bytes);
+        return true;
+      },
     );
-    await settle(
-      () => find
-          .descendant(of: rotation, matching: find.byIcon(Icons.diamond))
-          .evaluate()
-          .isNotEmpty,
-    );
+    await settle(t, () => tip('Add layer'));
+
+    await t.tap(find.byTooltip('Add layer'));
+    await settle(t, () => tip('Add circle'));
+    await t.tap(find.byTooltip('Add circle'));
+    await settle(t, () => find.byTooltip('Hide').evaluate().length == 2);
+
+    // The new circle is the top row; select it and drop it again.
+    await tapFirstBar(t);
+    expect(find.text('(Unnamed Layer)'), findsOneWidget);
+    await t.tap(find.byTooltip('Delete'));
+    await settle(t, () => find.byTooltip('Hide').evaluate().length == 1);
+
+    await tapFirstBar(t);
+    expect(find.text('box'), findsOneWidget);
+    await t.tap(find.byTooltip('Blending & Opacity'));
+    await t.pump();
+    await t.tap(find.byTooltip('Edit OPACITY'));
+    await answer(t, '25');
+    await settle(t, () => shows('25%'));
+
+    // Animate rotation: a keyframe at 0, then 90° one frame later with an easing.
+    await t.tap(find.byTooltip('Back').first);
+    await t.pump();
+    await t.tap(find.byTooltip('Move & Transform'));
+    await t.pump();
+    await t.tap(find.byTooltip('Rotate'));
+    await t.pump();
+    await t.tap(find.byTooltip('Add keyframe'));
+    await settle(t, () => tip('Remove keyframe'));
     await t.tap(find.byTooltip('Next frame'));
-    await settle(
-      () => find
-          .descendant(
-            of: rotation,
-            matching: find.byIcon(Icons.add_circle_outline),
-          )
-          .evaluate()
-          .isNotEmpty,
-    );
-    await t.enterText(
-      find.descendant(of: rotation, matching: find.byType(TextField)),
-      '90',
-    );
-    await t.testTextInput.receiveAction(TextInputAction.done);
-    await settle(() => find.byType(ActionChip).evaluate().length == 2);
-    await t.tap(find.descendant(of: rotation, matching: find.text('Linear')));
+    await settle(t, () => tip('Add keyframe'));
+    await t.tap(find.byTooltip('Edit ROTATION'));
+    await answer(t, '90');
+    await settle(t, () => shows('90°'));
+    expect(find.byTooltip('Remove keyframe'), findsOneWidget);
+    await t.tap(find.byTooltip('Easing'));
     await t.pumpAndSettle();
     await t.tap(find.text('Ease out').last);
-    await settle(() => shows('Ease out'));
+    await settle(t, () => tip('Undo'));
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 200)),
+    );
+    await t.pump();
 
     await t.tap(find.byTooltip('Undo'));
-    await settle(() => shows('Linear'));
+    await settle(t, () => tip('Redo'));
     await t.tap(find.byTooltip('Redo'));
-    await settle(() => shows('Ease out'));
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 200)),
+    );
+    await t.pump();
 
-    await t.tap(find.byTooltip('Save as XML'));
-    await settle(() => saved != null);
-    expect(saved, contains('<opacity value="0.250000" />'));
-    expect(saved, contains('e="cubicBezier 0.0 0.0 0.58 1.0"'));
-    expect(saved, contains('label="Circle"'));
-    expect(find.text('Saved t.xml'), findsOneWidget);
-
+    await t.tap(find.byTooltip('Back').first);
+    await t.pump();
     await t.tap(find.byTooltip('Back to layers'));
     await t.pump();
-    expect(find.text('Layers'), findsOneWidget);
+    await t.tap(find.byTooltip('Save as XML'));
+    await settle(t, () => saved != null);
+    expect(saved, contains('<opacity value="0.250000" />'));
+    expect(saved, contains('e="cubicBezier 0.0 0.0 0.58 1.0"'));
+    expect(saved, isNot(contains('.circle')));
+    expect(find.text('Saved t.xml'), findsOneWidget);
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
+
+  testWidgets('plays from the playhead, pauses, and stops at the end', (
+    t,
+  ) async {
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect" />',
+      ),
+    );
+    await settle(t, () => tip('Play (Space)'));
+
+    await t.tap(find.byTooltip('Play (Space)'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('00:00:04'), findsOneWidget);
+    await t.tap(find.byTooltip('Pause (Space)'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('00:00:04'), findsOneWidget);
+
+    // Space plays on from there, and playback stops on the last millisecond.
+    await t.sendKeyEvent(LogicalKeyboardKey.space);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 900));
+    expect(find.text('00:00:09'), findsOneWidget);
+    expect(find.byTooltip('Play (Space)'), findsOneWidget);
+
+    await settle(t, () => true);
     await t.pumpWidget(const SizedBox());
     await t.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 100)),

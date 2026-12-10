@@ -216,6 +216,56 @@ pub unsafe extern "C" fn am_viewer_layers(viewer: *mut Viewer, t_ms: i64) -> *mu
     })
 }
 
+/// The live shapes the add menu offers, in `shapes`: each with `id` (the short id `add_shape`
+/// takes), `closed` and `path`, its default outline as SVG path data in shape units.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_shapes(viewer: *mut Viewer) -> *mut c_char {
+    if viewer.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let v = unsafe { lock(viewer) };
+    to_c(match catch_unwind(AssertUnwindSafe(|| v.assets.menu_shapes())) {
+        Ok(Ok(shapes)) => {
+            let shapes: Vec<Value> = shapes
+                .iter()
+                .map(|(id, o)| json!({ "id": id, "closed": o.closed, "path": svg_path(o) }))
+                .collect();
+            json!({ "ok": true, "shapes": shapes })
+        }
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    })
+}
+
+/// SVG path data for an outline, with the curves `lib.rs` draws for it.
+fn svg_path(o: &crate::shapes::Outline) -> String {
+    let k = &o.knots;
+    let Some(first) = k.first() else { return String::new() };
+    let mut d = format!("M{} {}", first.p[0], first.p[1]);
+    for i in 0..k.len() {
+        let next = match k.get(i + 1) {
+            Some(n) => n,
+            None if o.closed => &k[0],
+            None => break,
+        };
+        match (k[i].handle_out, next.handle_in) {
+            (None, None) => d += &format!("L{} {}", next.p[0], next.p[1]),
+            (a, c) => {
+                let [a, c] = [a.unwrap_or(k[i].p), c.unwrap_or(next.p)];
+                d += &format!("C{} {} {} {} {} {}", a[0], a[1], c[0], c[1], next.p[0], next.p[1]);
+            }
+        }
+    }
+    if o.closed {
+        d.push('Z');
+    }
+    d
+}
+
 /// Releases a viewer. Null is ignored.
 ///
 /// # Safety

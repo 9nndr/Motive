@@ -908,3 +908,15 @@ fn passes_run_their_inner_effects() {
     assert!(soft[0] > plain[0], "{soft:?} vs {plain:?}");
     draw(r#"<effect id="com.alightcreative.effects.edgeglow" />"#);
 }
+
+#[test]
+fn add_menu_lists_live_shapes_in_am_order() {
+    let Some(assets) = assets() else { return };
+    let shapes = assets.menu_shapes().unwrap();
+    let ids: Vec<&str> = shapes.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids[..4], ["circle", "pie", "rect", "roundrect"]);
+    assert_eq!(ids[15], "callout.roundrect");
+    assert!(!ids.contains(&"testshape"));
+    let (_, line) = &shapes[8];
+    assert!(shapes[0].1.closed && !line.closed, "line is open");
+}

@@ -124,7 +124,8 @@ void main() {
     await t.tap(find.text('Edit'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.widgetWithText(AppBar, 'a.xml'), findsOneWidget);
+    expect(find.text('a'), findsOneWidget);
+    expect(find.byTooltip('Back to projects'), findsOneWidget);
     expect(find.text('Preparing the renderer…'), findsOneWidget);
     opened.completeError(RenderFailure('no GPU adapter'));
     await t.pump();

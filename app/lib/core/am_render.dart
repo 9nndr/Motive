@@ -65,6 +65,11 @@ final _layers = _lib
       Pointer<Utf8> Function(Pointer<Void>, Int64),
       Pointer<Utf8> Function(Pointer<Void>, int)
     >('am_viewer_layers');
+final _shapes = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>),
+      Pointer<Utf8> Function(Pointer<Void>)
+    >('am_viewer_shapes');
 final _close = _lib
     .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
       'am_viewer_close',
@@ -103,6 +108,13 @@ class Frame {
 
   /// What the renderer left out of this frame.
   final List<String> skipped;
+}
+
+/// A live shape for the add menu: [path] is its default outline as SVG path data.
+class MenuShape {
+  MenuShape(this.id, this.closed, this.path);
+  final String id, path;
+  final bool closed;
 }
 
 /// Undo state after an edit.
@@ -150,6 +162,7 @@ class Layer {
       startMs = j['start_ms'] as int,
       endMs = j['end_ms'] as int,
       blending = j['blending'] as String,
+      live = j['live'] as bool? ?? false,
       props = {
         for (final e in (j['props'] as Map<String, dynamic>).entries)
           e.key: PropState(e.value as Map<String, dynamic>),
@@ -161,6 +174,9 @@ class Layer {
   final List<int> path;
   final String label, kind, blending;
   final bool hidden;
+
+  /// A shape drawn by a live shape script (images and videos are live rects too).
+  final bool live;
   final int startMs, endMs;
   final Map<String, PropState> props;
   final List<Layer> children;
@@ -268,6 +284,22 @@ class Viewer {
     );
   }
 
+  /// The live shapes AM's add menu offers, in its order.
+  Future<List<MenuShape>> shapes() {
+    final address = _address;
+    return Isolate.run(
+      () => [
+        for (final s
+            in _take(_shapes(Pointer.fromAddress(address)))['shapes'] as List)
+          MenuShape(
+            s['id'] as String,
+            s['closed'] as bool,
+            s['path'] as String,
+          ),
+      ],
+    );
+  }
+
   void close() => _close(Pointer.fromAddress(_address));
 }
 
@@ -280,7 +312,11 @@ Future<String> extractAmAssets() async {
   final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
   final keys = manifest
       .listAssets()
-      .where((k) => k.startsWith(prefix))
+      .where(
+        (k) =>
+            k.startsWith('${prefix}effects/') ||
+            k.startsWith('${prefix}shapes/'),
+      )
       .toList();
   if (keys.isEmpty) {
     throw RenderFailure(

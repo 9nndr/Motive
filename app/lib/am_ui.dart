@@ -1,0 +1,68 @@
+// Alight Motion's own look: its palette (res/values/colors.xml of AM 5.0.273) and its icons,
+// which tools/am_icons.py converts from the APK into assets/am/icons/.
+import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+
+/// AM's color names, as its resources spell them.
+abstract final class AmColors {
+  static const a9 = Color(0xff202332);
+  static const a9w5p = Color(0xff2b2e3c);
+  static const a10 = Color(0xff191b27);
+  static const a11 = Color(0xff141620);
+  static const s1 = Color(0xff818390);
+  static const s8 = Color(0xff292d40);
+  static const s9 = Color(0xff333750);
+  static const d2 = Color(0xff979797);
+  static const w1 = Color(0xffffffff);
+  static const y1 = Color(0xff00ffa8);
+  static const accent = Color(0xff00ffa8);
+  static const accentMed = Color(0xff29e59c);
+  static const slateExtraLight = Color(0xff94b6d9);
+  static const gradientTop = Color(0xff0e1317);
+  static const gradientBottom = Color(0xff1f233a);
+}
+
+/// One of AM's drawables by its resource name, at its own size in dp unless [width] or [height]
+/// is given. [color] tints it as `app:tint` does.
+class AmIcon extends StatelessWidget {
+  const AmIcon(
+    this.name, {
+    super.key,
+    this.color,
+    this.width,
+    this.height,
+    this.fit = BoxFit.contain,
+  });
+
+  final String name;
+  final Color? color;
+  final double? width, height;
+  final BoxFit fit;
+
+  /// Bitmap drawables; every other name is a converted vector.
+  static const _bitmaps = {'add_layer_button': 'webp'};
+
+  @override
+  Widget build(BuildContext context) {
+    final ext = _bitmaps[name];
+    if (ext != null) {
+      return Image.asset(
+        'assets/am/icons/$name.$ext',
+        width: width,
+        height: height,
+        fit: fit,
+        color: color,
+        colorBlendMode: BlendMode.srcIn,
+      );
+    }
+    return SvgPicture.asset(
+      'assets/am/icons/$name.svg',
+      width: width,
+      height: height,
+      fit: fit,
+      colorFilter: color == null
+          ? null
+          : ColorFilter.mode(color!, BlendMode.srcIn),
+    );
+  }
+}

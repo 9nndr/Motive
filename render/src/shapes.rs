@@ -35,7 +35,14 @@ enum Param {
 struct ShapeDef {
     params: Vec<(String, Param)>,
     script: String,
+    deprecated: bool,
 }
+
+/// `LiveShapeKt.liveShapeSortOrder`: the add menu lists these first, in this order.
+const MENU_ORDER: [&str; 16] = [
+    "circle", "pie", "rect", "roundrect", "poly", "star", "plus", "multifoil", "line", "arc", "arrow",
+    "wideline", "triangle", "quad", "penta", "callout.roundrect",
+];
 
 /// Definitions loaded from an extracted AM `assets` folder.
 pub struct Assets {
@@ -64,6 +71,7 @@ impl Assets {
             let doc = Document::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
             let root = doc.root().ok_or_else(|| format!("{}: empty", path.display()))?;
             let Some(id) = root.attr("id") else { continue };
+            let deprecated = root.attr("deprecated").as_deref() == Some("true");
             let mut params = Vec::new();
             let mut script = String::new();
             for c in root.elements() {
@@ -91,7 +99,7 @@ impl Assets {
                     _ => {}
                 }
             }
-            shapes.insert(id, ShapeDef { params, script });
+            shapes.insert(id, ShapeDef { params, script, deprecated });
         }
         let runtime = Runtime::new().map_err(|e| e.to_string())?;
         let effects = crate::effects::load(&dir.join("effects"))?;
@@ -102,6 +110,24 @@ impl Assets {
             .filter_map(|f| Some((f.file_name().into_string().ok()?, std::fs::read(f.path()).ok()?)))
             .collect();
         Ok(Assets { shapes, effects, runtime, contexts: Default::default(), fx_contexts: Default::default(), fonts })
+    }
+
+    /// The live shapes AM's add menu offers (`EditActivity.shapeList`): not deprecated, in
+    /// `MENU_ORDER` and then the rest (AM leaves their order to a hash map; here it is by id),
+    /// each with its short id (`rect` for `com.alightcreative.shapes.rect`) and its outline with
+    /// default parameters.
+    pub fn menu_shapes(&self) -> Result<Vec<(String, Outline)>, String> {
+        let mut ids: Vec<&str> = self
+            .shapes
+            .iter()
+            .filter(|(_, d)| !d.deprecated)
+            .filter_map(|(id, _)| id.strip_prefix("com.alightcreative.shapes."))
+            .collect();
+        ids.sort_by_key(|id| (MENU_ORDER.iter().position(|o| o == id).unwrap_or(1000), *id));
+        let env = Env { time: 0.0, previous_time: 0.0, duration_s: 1.0 };
+        ids.into_iter()
+            .map(|id| Ok((id.to_owned(), self.live_outline(&format!("com.alightcreative.shapes.{id}"), &[], &env)?)))
+            .collect()
     }
 
     pub fn has_shape(&self, id: &str) -> bool {

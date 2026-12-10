@@ -1,10 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
+import 'am_add_popup.dart';
+import 'am_editor_bars.dart';
+import 'am_panels.dart';
+import 'am_timeline.dart';
+import 'am_ui.dart';
 import 'core/am_render.dart';
 import 'core/project_source.dart';
 
@@ -17,14 +23,6 @@ Future<Viewer> openEditor(Uint8List bytes) async =>
 /// Lets the user store a file; false if they cancel.
 typedef ProjectSaver = Future<bool> Function(String name, Uint8List bytes);
 
-/// Shapes the add menu offers: AM's live shape ids and their labels.
-const _shapes = {
-  'rect': 'Rectangle',
-  'circle': 'Circle',
-  'triangle': 'Triangle',
-  'star': 'Star',
-};
-
 /// AM blend mode ids, as AM writes them.
 const _blendModes = [
   'normal', 'multiply', 'screen', 'mask', 'clipping-mask', 'exclude', 'diff', //
@@ -34,24 +32,29 @@ const _blendModes = [
   'pin-light', 'hue', 'saturation', 'color', 'luminance', 'subtract', 'divide',
 ];
 
-/// Easing presets in AM's text form; values come from AM's own exports.
-const _easings = {
-  'linear': 'Linear',
-  'cubicBezier 0.42 0.0 0.58 1.0': 'Ease in-out',
-  'cubicBezier 0.42 0.0 1.0 1.0': 'Ease in',
-  'cubicBezier 0.0 0.0 0.58 1.0': 'Ease out',
+/// The tabs of each tool, after AM's settings fragments.
+const _toolTabs = {
+  AmTool.moveTransform: [
+    AmSettingTab('ac_ic_move', 'Move', 'location'),
+    AmSettingTab('ac_ic_rotate', 'Rotate', 'rotation'),
+    AmSettingTab('ac_ic_scale', 'Scale', 'scale'),
+    AmSettingTab('ac_ic_skew', 'Skew', 'skew'),
+  ],
+  AmTool.colorFill: [AmSettingTab('ac_ic_colorfill', 'Color', 'fill_color')],
+  AmTool.blendingOpacity: [
+    AmSettingTab('ac_ic_opacity', 'Opacity', 'opacity'),
+    AmSettingTab('ac_ic_blendop', 'Blending', 'opacity'),
+  ],
 };
 
-/// The values the property panel edits, with their labels and field names.
-const _props = [
-  ('location', 'Position', ['X', 'Y', 'Z']),
-  ('scale', 'Scale (1 = 100%)', ['X', 'Y']),
-  ('rotation', 'Rotation (°)', ['']),
-  ('opacity', 'Opacity (0–1)', ['']),
-  ('fill_color', 'Fill color (#AARRGGBB)', null),
-];
+const _toolTitles = {
+  AmTool.moveTransform: 'Move & Transform',
+  AmTool.colorFill: 'Color & Fill',
+  AmTool.blendingOpacity: 'Blending & Opacity',
+};
 
-/// The frame at the playhead, the layer list, and the selected layer's properties.
+/// AM's edit screen: the project bar, the preview, the play bar and the timeline; a selected
+/// layer swaps in its own bar and tool panel.
 class EditorPage extends StatefulWidget {
   const EditorPage({
     super.key,
@@ -70,15 +73,28 @@ class EditorPage extends StatefulWidget {
   State<EditorPage> createState() => _EditorPageState();
 }
 
-class _EditorPageState extends State<EditorPage> {
+class _EditorPageState extends State<EditorPage>
+    with SingleTickerProviderStateMixin {
   Viewer? _viewer;
   String? _error;
   ui.Image? _image;
   List<String> _skipped = const [];
   List<Layer> _layers = const [];
   List<int>? _selected;
+  AmTool? _tool;
+  int _tab = 0;
+  bool _addOpen = false;
+  List<MenuShape>? _menuShapes;
   bool _canUndo = false, _canRedo = false;
   int _ms = 0;
+
+  // A value being dragged on a trackpad: shown at once, applied as one edit when the drag ends.
+  (String, List<double>)? _drag;
+
+  // Playback follows the wall clock from where it started; frames the renderer cannot keep up
+  // with are skipped, because `_show` only keeps the latest time asked for.
+  late final Ticker _ticker;
+  int _playFrom = 0;
 
   // The time asked for while a render runs; rendered when it finishes.
   int? _pending;
@@ -90,6 +106,7 @@ class _EditorPageState extends State<EditorPage> {
   @override
   void initState() {
     super.initState();
+    _ticker = createTicker(_tick);
     widget
         .opener(widget.bytes)
         .then(
@@ -110,6 +127,7 @@ class _EditorPageState extends State<EditorPage> {
   @override
   void dispose() {
     _disposed = true;
+    _ticker.dispose();
     if (_inFlight == 0) _viewer?.close();
     _image?.dispose();
     super.dispose();
@@ -137,6 +155,41 @@ class _EditorPageState extends State<EditorPage> {
     return d > 0 ? d - 1 : 0;
   }
 
+  bool get _playing => _ticker.isActive;
+
+  void _togglePlay() {
+    if (_viewer == null) return;
+    if (_playing) {
+      _ticker.stop();
+      // Brings the layer values back up to date, which playback leaves alone.
+      _show(_ms);
+      return;
+    }
+    _playFrom = _ms >= _endMs ? 0 : _ms;
+    _ticker.start();
+    setState(() {});
+  }
+
+  void _step(int by) {
+    if (_playing) _ticker.stop();
+    _show((_ms + by).clamp(0, _endMs));
+  }
+
+  void _seek(int ms) {
+    if (_playing) _ticker.stop();
+    _show(ms.clamp(0, _endMs));
+  }
+
+  void _tick(Duration elapsed) {
+    final ms = _playFrom + elapsed.inMilliseconds;
+    if (ms >= _endMs) {
+      _ticker.stop();
+      _show(_endMs);
+      return;
+    }
+    _show(ms);
+  }
+
   void _show(int ms) {
     setState(() => _ms = ms);
     if (_rendering) {
@@ -154,7 +207,7 @@ class _EditorPageState extends State<EditorPage> {
       final at = next;
       try {
         final frame = await _call((v) => v.render(at));
-        final layers = await _call((v) => v.layers(at));
+        final layers = _playing ? _layers : await _call((v) => v.layers(at));
         if (_disposed) break;
         final image = await _toImage(frame);
         if (_disposed) {
@@ -166,7 +219,7 @@ class _EditorPageState extends State<EditorPage> {
           _image = image;
           _skipped = frame.skipped;
           _layers = layers;
-          if (_selected != null && _find(_selected!) == null) _selected = null;
+          if (_selected != null && _find(_selected!) == null) _deselect();
           _error = null;
         });
       } catch (e) {
@@ -203,10 +256,10 @@ class _EditorPageState extends State<EditorPage> {
       a.length == b.length &&
       Iterable.generate(a.length).every((i) => a[i] == b[i]);
 
-  /// The list holding the layer at [path], top layer first.
-  List<Layer> _siblings(List<int> path) {
-    if (path.length == 1) return _layers;
-    return _find(path.sublist(0, path.length - 1))?.children ?? const [];
+  void _deselect() {
+    _selected = null;
+    _tool = null;
+    _drag = null;
   }
 
   void _message(String text) {
@@ -252,735 +305,681 @@ class _EditorPageState extends State<EditorPage> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final viewer = _viewer;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.name),
-        actions: [
-          IconButton(
-            tooltip: 'Undo',
-            onPressed: _canUndo ? _undo : null,
-            icon: const Icon(Icons.undo),
-          ),
-          IconButton(
-            tooltip: 'Redo',
-            onPressed: _canRedo ? () => _undo(redo: true) : null,
-            icon: const Icon(Icons.redo),
-          ),
-          IconButton(
-            tooltip: 'Save as XML',
-            onPressed: viewer == null ? null : _save,
-            icon: const Icon(Icons.save_alt),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: viewer == null
-            ? Center(
-                child: _error != null
-                    ? Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(_error!, textAlign: TextAlign.center),
-                      )
-                    : const Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          CircularProgressIndicator(),
-                          SizedBox(height: 16),
-                          Text('Preparing the renderer…'),
-                        ],
-                      ),
-              )
-            : _editor(context, viewer),
-      ),
-    );
-  }
-
-  Widget _editor(BuildContext context, Viewer v) {
-    final theme = Theme.of(context);
-    final selected = _selected == null ? null : _find(_selected!);
-    return Column(
-      children: [
-        Expanded(
-          flex: 5,
-          child: Center(
-            child: AspectRatio(
-              aspectRatio: v.width / v.height,
-              child: _image == null
-                  ? const Center(child: CircularProgressIndicator())
-                  : RawImage(image: _image, fit: BoxFit.contain),
-            ),
-          ),
-        ),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text(
-              _error!,
-              style: TextStyle(color: theme.colorScheme.error),
-            ),
-          ),
-        _transport(theme),
-        const Divider(height: 1),
-        Expanded(
-          flex: 5,
-          child: selected == null
-              ? _layerList(theme)
-              : _properties(theme, selected),
-        ),
-      ],
-    );
-  }
-
-  Widget _transport(ThemeData theme) {
-    final end = _endMs;
-    final skipped = _skipped.isEmpty ? '' : ' · ${_skipped.length} not drawn';
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Row(
-        children: [
-          IconButton(
-            tooltip: 'Previous frame',
-            onPressed: _ms > 0
-                ? () => _show((_ms - _frameMs).clamp(0, end))
-                : null,
-            icon: const Icon(Icons.skip_previous),
-          ),
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Slider(
-                  value: _ms.clamp(0, end).toDouble(),
-                  max: end.toDouble(),
-                  onChanged: end > 0 ? (x) => _show(x.round()) : null,
-                ),
-                GestureDetector(
-                  onTap: _skipped.isEmpty ? null : _showSkipped,
-                  child: Text(
-                    '${_seconds(_ms)} / ${_seconds(_viewer!.durationMs)}$skipped',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          IconButton(
-            tooltip: 'Next frame',
-            onPressed: _ms < end
-                ? () => _show((_ms + _frameMs).clamp(0, end))
-                : null,
-            icon: const Icon(Icons.skip_next),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showSkipped() {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (context) => ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
-            'Not drawn in this frame',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 8),
-          for (final s in _skipped) Text(s),
-        ],
-      ),
-    );
-  }
-
-  // ---- Layer list ----
-
-  Widget _layerList(ThemeData theme) {
-    final rows = <(Layer, int)>[];
-    void walk(List<Layer> list, int depth) {
-      for (final l in list) {
-        rows.add((l, depth));
-        walk(l.children, depth + 1);
-      }
+  Future<void> _openAdd() async {
+    setState(() => _addOpen = true);
+    if (_menuShapes != null) return;
+    try {
+      final shapes = await _call((v) => v.shapes());
+      if (!_disposed) setState(() => _menuShapes = shapes);
+    } catch (e) {
+      if (!_disposed) setState(() => _menuShapes = const []);
+      _message('Could not list shapes: $e');
     }
-
-    walk(_layers, 0);
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 4, 0),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text('Layers', style: theme.textTheme.titleSmall),
-              ),
-              PopupMenuButton<String>(
-                tooltip: 'Add shape',
-                icon: const Icon(Icons.add),
-                onSelected: (shape) => _edit({
-                  'op': 'add_shape',
-                  'parent': <int>[],
-                  'shape': shape,
-                  'label': _shapes[shape],
-                }),
-                itemBuilder: (_) => [
-                  for (final e in _shapes.entries)
-                    PopupMenuItem(value: e.key, child: Text(e.value)),
-                ],
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: rows.isEmpty
-              ? const Center(child: Text('No layers yet. Add a shape with +.'))
-              : ListView(
-                  children: [
-                    for (final (l, depth) in rows) _layerRow(theme, l, depth),
-                  ],
-                ),
-        ),
-      ],
-    );
   }
 
-  Widget _layerRow(ThemeData theme, Layer l, int depth) {
-    final duration = _viewer!.durationMs.clamp(1, 1 << 31).toDouble();
-    return ListTile(
-      contentPadding: EdgeInsets.only(left: 4.0 + 16 * depth, right: 16),
-      leading: IconButton(
-        tooltip: l.hidden ? 'Show' : 'Hide',
-        onPressed: () =>
-            _edit({'op': 'set_hidden', 'path': l.path, 'hidden': !l.hidden}),
-        icon: Icon(l.hidden ? Icons.visibility_off : Icons.visibility),
-      ),
-      title: Text(
-        l.label.isEmpty ? l.kind : l.label,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: l.hidden ? TextStyle(color: theme.disabledColor) : null,
-      ),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: 4),
-        child: _TimeBar(
-          start: l.startMs / duration,
-          end: l.endMs / duration,
-          playhead: _ms / duration,
-          color: theme.colorScheme.primary,
-        ),
-      ),
-      trailing: const Icon(Icons.chevron_right),
-      onTap: () => setState(() => _selected = l.path),
-    );
+  // ---- Values of the selected layer ----
+
+  /// Where the playhead falls in [l], as a fraction of its duration.
+  double _t(Layer l) =>
+      (_ms - l.startMs) / (l.endMs - l.startMs).clamp(1, 1 << 31);
+
+  /// The keyframe of [state] within half a frame of the playhead, or -1.
+  int _keyHere(Layer l, PropState state) {
+    if (!state.keyed) return -1;
+    final tolerance = _frameMs / 2 / (l.endMs - l.startMs).clamp(1, 1 << 31);
+    final t = _t(l);
+    return state.keys.indexWhere((k) => (k.t - t).abs() <= tolerance);
   }
 
-  // ---- Property panel ----
-
-  Widget _properties(ThemeData theme, Layer l) {
-    final siblings = _siblings(l.path);
-    final row = siblings.indexWhere((s) => s.id == l.id);
-    // The list shows the top layer first; ops count from the bottom.
-    final index = siblings.length - 1 - row;
-    final span = (l.endMs - l.startMs).clamp(1, 1 << 31);
-    final t = (_ms - l.startMs) / span;
-    final keyTimes = <double>{
-      for (final p in l.props.values) ...p.keys.map((k) => k.t),
-    }.toList()..sort();
-    final visual = !const ['audio', 'camera', 'null'].contains(l.kind);
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 24),
-      children: [
-        Row(
-          children: [
-            IconButton(
-              tooltip: 'Back to layers',
-              onPressed: () => setState(() => _selected = null),
-              icon: const Icon(Icons.arrow_back),
-            ),
-            Expanded(
-              child: InkWell(
-                onTap: () => _rename(l),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(
-                    l.label.isEmpty ? l.kind : l.label,
-                    style: theme.textTheme.titleMedium,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-            ),
-            IconButton(
-              tooltip: 'Move up',
-              onPressed: index < siblings.length - 1
-                  ? () => _edit({
-                      'op': 'move',
-                      'path': l.path,
-                      'index': index + 1,
-                    })
-                  : null,
-              icon: const Icon(Icons.arrow_upward),
-            ),
-            IconButton(
-              tooltip: 'Move down',
-              onPressed: index > 0
-                  ? () => _edit({
-                      'op': 'move',
-                      'path': l.path,
-                      'index': index - 1,
-                    })
-                  : null,
-              icon: const Icon(Icons.arrow_downward),
-            ),
-            PopupMenuButton<String>(
-              tooltip: 'More',
-              onSelected: (a) => switch (a) {
-                'rename' => _rename(l),
-                'duplicate' => _edit({'op': 'duplicate', 'path': l.path}),
-                'hide' => _edit({
-                  'op': 'set_hidden',
-                  'path': l.path,
-                  'hidden': !l.hidden,
-                }),
-                _ => _edit({'op': 'remove', 'path': l.path}),
-              },
-              itemBuilder: (_) => [
-                const PopupMenuItem(value: 'rename', child: Text('Rename')),
-                const PopupMenuItem(
-                  value: 'duplicate',
-                  child: Text('Duplicate'),
-                ),
-                PopupMenuItem(
-                  value: 'hide',
-                  child: Text(l.hidden ? 'Show' : 'Hide'),
-                ),
-                const PopupMenuItem(value: 'delete', child: Text('Delete')),
-              ],
-            ),
-          ],
-        ),
-        if (keyTimes.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Wrap(
-              spacing: 8,
-              children: [
-                for (final k in keyTimes)
-                  ActionChip(
-                    avatar: const Icon(Icons.diamond, size: 16),
-                    label: Text(_seconds((l.startMs + k * span).round())),
-                    onPressed: () =>
-                        _show((l.startMs + k * span).round().clamp(0, _endMs)),
-                  ),
-              ],
-            ),
-          ),
-        _section(theme, 'Timing (ms)', [
-          Expanded(
-            child: _NumField(
-              label: 'Start',
-              value: l.startMs.toDouble(),
-              onSubmitted: (v) => _edit({
-                'op': 'set_timing',
-                'path': l.path,
-                'start_ms': v.round(),
-                'end_ms': l.endMs,
-              }),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _NumField(
-              label: 'End',
-              value: l.endMs.toDouble(),
-              onSubmitted: (v) => _edit({
-                'op': 'set_timing',
-                'path': l.path,
-                'start_ms': l.startMs,
-                'end_ms': v.round(),
-              }),
-            ),
-          ),
-        ]),
-        if (visual)
-          _section(theme, 'Blend mode', [
-            Expanded(
-              child: DropdownButton<String>(
-                isExpanded: true,
-                value: _blendModes.contains(l.blending) ? l.blending : 'normal',
-                onChanged: (m) =>
-                    _edit({'op': 'set_blending', 'path': l.path, 'mode': m}),
-                items: [
-                  for (final m in _blendModes)
-                    DropdownMenuItem(value: m, child: Text(m)),
-                ],
-              ),
-            ),
-          ]),
-        for (final (prop, label, fields) in _props)
-          if (l.props[prop] case final state?)
-            _propRow(theme, l, prop, label, fields, state, t, span),
-      ],
-    );
+  List<double> _value(Layer l, String prop) {
+    final d = _drag;
+    if (d != null && d.$1 == prop) return d.$2;
+    return l.props[prop]?.value ?? const [];
   }
 
-  Widget _section(ThemeData theme, String title, List<Widget> children) =>
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: theme.textTheme.labelLarge),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: children,
-            ),
-          ],
-        ),
-      );
-
-  Widget _propRow(
-    ThemeData theme,
-    Layer l,
-    String prop,
-    String label,
-    List<String>? fields,
-    PropState state,
-    double t,
-    int span,
-  ) {
-    // A keyframe within half a frame of the playhead counts as "here".
-    final tolerance = _frameMs / 2 / span;
-    final here = state.keyed
-        ? state.keys.indexWhere((k) => (k.t - t).abs() <= tolerance)
-        : -1;
-    final at = here >= 0 ? state.keys[here].t : t;
-    void set(List<double> value) => _edit({
+  void _setValue(Layer l, String prop, List<double> value) {
+    final state = l.props[prop];
+    if (state == null) return;
+    final here = _keyHere(l, state);
+    _edit({
       'op': 'set_value',
       'path': l.path,
       'prop': prop,
       'value': value,
-      'at': at,
+      'at': here >= 0 ? state.keys[here].t : _t(l),
     });
+  }
 
-    final inputs = fields == null
-        ? [
-            Expanded(
-              child: _ColorField(value: state.value, onSubmitted: set),
-            ),
-          ]
-        : [
-            for (
-              var i = 0;
-              i < fields.length && i < state.value.length;
-              i++
-            ) ...[
-              if (i > 0) const SizedBox(width: 8),
-              Expanded(
-                child: _NumField(
-                  label: fields[i],
-                  value: state.value[i],
-                  onSubmitted: (v) => set([...state.value]..[i] = v),
-                ),
-              ),
-            ],
-          ];
-    final easing = here >= 0 ? state.keys[here].easing : null;
-    return _section(theme, label, [
-      ...inputs,
-      IconButton(
-        tooltip: !state.keyed
-            ? 'Animate: add a keyframe here'
-            : here >= 0
-            ? 'Remove this keyframe'
-            : 'Add a keyframe here',
-        onPressed: () => _edit(
-          !state.keyed
-              ? {
-                  'op': 'set_keyed',
-                  'path': l.path,
-                  'prop': prop,
-                  'keyed': true,
-                  'at': t,
-                }
-              : here >= 0
-              ? {
-                  'op': 'remove_keyframe',
-                  'path': l.path,
-                  'prop': prop,
-                  'index': here,
-                }
-              : {
-                  'op': 'set_value',
-                  'path': l.path,
-                  'prop': prop,
-                  'value': state.value,
-                  'at': t,
-                },
-        ),
-        icon: Icon(
-          !state.keyed
-              ? Icons.diamond_outlined
-              : here >= 0
-              ? Icons.diamond
-              : Icons.add_circle_outline,
-        ),
+  void _toggleKeyframe(Layer l, String prop) {
+    final state = l.props[prop];
+    if (state == null) return;
+    final here = _keyHere(l, state);
+    _edit(
+      !state.keyed
+          ? {
+              'op': 'set_keyed',
+              'path': l.path,
+              'prop': prop,
+              'keyed': true,
+              'at': _t(l),
+            }
+          : here >= 0
+          ? {
+              'op': 'remove_keyframe',
+              'path': l.path,
+              'prop': prop,
+              'index': here,
+            }
+          : {
+              'op': 'set_value',
+              'path': l.path,
+              'prop': prop,
+              'value': state.value,
+              'at': _t(l),
+            },
+    );
+  }
+
+  void _dragBy(Layer l, String prop, List<double> delta) {
+    final base = _value(l, prop);
+    if (base.isEmpty) return;
+    setState(() {
+      _drag = (
+        prop,
+        [
+          for (var i = 0; i < base.length; i++)
+            base[i] + (i < delta.length ? delta[i] : 0),
+        ],
+      );
+    });
+  }
+
+  void _dragEnd(Layer l) {
+    final d = _drag;
+    if (d == null) return;
+    _setValue(l, d.$1, d.$2);
+    // The dragged value stays shown until the edit's layers arrive.
+    Future<void>.delayed(const Duration(milliseconds: 300), () {
+      if (mounted && identical(_drag, d)) setState(() => _drag = null);
+    });
+  }
+
+  Future<String?> _ask(
+    String title,
+    String text, {
+    TextInputType? keyboard,
+    String ok = 'OK',
+  }) => showDialog<String>(
+    context: context,
+    builder: (context) =>
+        _AskDialog(title: title, text: text, keyboard: keyboard, ok: ok),
+  );
+
+  Future<double?> _askNumber(String label, double value) async {
+    final text = await _ask(
+      label,
+      _number(value),
+      keyboard: const TextInputType.numberWithOptions(
+        signed: true,
+        decimal: true,
       ),
-      if (state.keyed)
-        IconButton(
-          tooltip: 'Stop animating: keep the value here',
-          onPressed: () => _edit({
-            'op': 'set_keyed',
-            'path': l.path,
-            'prop': prop,
-            'keyed': false,
-            'at': t,
-          }),
-          icon: const Icon(Icons.timer_off_outlined),
-        ),
-      if (easing != null)
-        DropdownButton<String>(
-          value: easing,
-          onChanged: (e) => _edit({
-            'op': 'set_easing',
-            'path': l.path,
-            'prop': prop,
-            'index': here,
-            'easing': e,
-          }),
-          items: [
-            for (final e in {..._easings.keys, easing})
-              DropdownMenuItem(value: e, child: Text(_easings[e] ?? 'Custom')),
-          ],
-        ),
-    ]);
+    );
+    final v = text == null ? null : double.tryParse(text.trim());
+    return v != null && v.isFinite ? v : null;
   }
 
   Future<void> _rename(Layer l) async {
-    final controller = TextEditingController(text: l.label);
-    final label = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Rename layer'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          onSubmitted: (v) => Navigator.of(context).pop(v),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(controller.text),
-            child: const Text('Rename'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
+    final label = await _ask('Rename layer', l.label, ok: 'Rename');
     if (label != null && label != l.label) {
       _edit({'op': 'set_label', 'path': l.path, 'label': label});
     }
   }
+
+  Future<void> _askColor(Layer l, String current) async {
+    final text = await _ask('Color (#AARRGGBB)', current);
+    if (text == null) return;
+    final m = RegExp(r'^#?([0-9a-fA-F]{8})$').firstMatch(text.trim());
+    if (m == null) {
+      _message('Not changed: use #AARRGGBB');
+      return;
+    }
+    final n = int.parse(m.group(1)!, radix: 16);
+    double ch(int shift) => ((n >> shift) & 0xff) / 255;
+    _setValue(l, 'fill_color', [ch(16), ch(8), ch(0), ch(24)]);
+  }
+
+  // ---- Layout ----
+
+  @override
+  Widget build(BuildContext context) {
+    final viewer = _viewer;
+    return Theme(
+      data: ThemeData(
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: AmColors.a10,
+        colorScheme: const ColorScheme.dark(
+          primary: AmColors.y1,
+          surface: AmColors.a9,
+        ),
+      ),
+      child: Scaffold(
+        backgroundColor: AmColors.a10,
+        body: SafeArea(
+          child: viewer == null
+              ? Column(
+                  children: [
+                    _navBar(),
+                    Expanded(
+                      child: Center(
+                        child: _error != null
+                            ? Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Text(
+                                  _error!,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(color: AmColors.w1),
+                                ),
+                              )
+                            : const Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  CircularProgressIndicator(color: AmColors.y1),
+                                  SizedBox(height: 16),
+                                  Text(
+                                    'Preparing the renderer…',
+                                    style: TextStyle(color: AmColors.w1),
+                                  ),
+                                ],
+                              ),
+                      ),
+                    ),
+                  ],
+                )
+              : CallbackShortcuts(
+                  bindings: {
+                    const SingleActivator(LogicalKeyboardKey.space):
+                        _togglePlay,
+                  },
+                  child: Focus(autofocus: true, child: _editor(viewer)),
+                ),
+        ),
+      ),
+    );
+  }
+
+  Widget _navBar() => AmNavBar(
+    title: widget.name.replaceFirst(
+      RegExp(r'\.xml$', caseSensitive: false),
+      '',
+    ),
+    onExit: () => Navigator.of(context).maybePop(),
+    onShare: _viewer == null ? null : _save,
+  );
+
+  Widget _editor(Viewer v) {
+    final selected = _selected == null ? null : _find(_selected!);
+    final tool = selected == null ? null : _tool;
+    final Widget topBar = switch ((selected, tool)) {
+      (null, _) => _navBar(),
+      (final l?, null) => AmElementBar(
+        layer: l,
+        onBack: () => setState(_deselect),
+        onRename: () => _rename(l),
+        onDelete: () => _edit({'op': 'remove', 'path': l.path}),
+        onDuplicate: () => _edit({'op': 'duplicate', 'path': l.path}),
+        onToggleHidden: () =>
+            _edit({'op': 'set_hidden', 'path': l.path, 'hidden': !l.hidden}),
+      ),
+      (_, final t?) => AmSettingBar(
+        title: _toolTitles[t]!,
+        onBack: () => setState(() => _tool = null),
+      ),
+    };
+    return Stack(
+      children: [
+        Column(
+          children: [
+            topBar,
+            Expanded(child: _preview(v)),
+            AmPlayBar(
+              playing: _playing,
+              onUndo: _canUndo ? _undo : null,
+              onRedo: _canRedo ? () => _undo(redo: true) : null,
+              onPrevFrame: _ms > 0 ? () => _step(-_frameMs) : null,
+              onPlay: _endMs > 0 ? _togglePlay : null,
+              onNextFrame: _ms < _endMs ? () => _step(_frameMs) : null,
+            ),
+            SizedBox(
+              height: 280,
+              child: AmTimeline(
+                layers: _layers,
+                ms: _ms,
+                durationMs: v.durationMs,
+                fphs: v.fphs,
+                selected: selected,
+                onSeek: _seek,
+                onSelect: (l) => setState(() {
+                  _selected = l.path;
+                  _tool = null;
+                  _addOpen = false;
+                }),
+                onToggleHidden: (l) => _edit({
+                  'op': 'set_hidden',
+                  'path': l.path,
+                  'hidden': !l.hidden,
+                }),
+              ),
+            ),
+          ],
+        ),
+        if (selected == null) ...[
+          // shortcut: AM's timeline options menu is not built yet.
+          Positioned(
+            left: 0,
+            bottom: 0,
+            width: 40,
+            height: 40,
+            child: Container(
+              color: AmColors.gradientBottom,
+              padding: const EdgeInsets.all(2.5),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: const Color(0x52000000),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: const AmIconButton(
+                  icon: 'ic_more_vert_white_24dp',
+                  tooltip: 'Timeline options',
+                  onPressed: null,
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            right: 6,
+            bottom: 6,
+            child: Tooltip(
+              message: 'Add layer',
+              child: InkResponse(
+                onTap: _openAdd,
+                radius: 36,
+                child: const AmIcon('add_layer_button', width: 73, height: 73),
+              ),
+            ),
+          ),
+        ],
+        if (selected != null)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: tool == null
+                ? AmElementPanel(
+                    layer: selected,
+                    inRange: _ms > selected.startMs && _ms < selected.endMs,
+                    onTool: (t) => setState(() {
+                      _tool = t;
+                      _tab = 0;
+                    }),
+                    onTrimStart: () => _edit({
+                      'op': 'set_timing',
+                      'path': selected.path,
+                      'start_ms': _ms,
+                      'end_ms': selected.endMs,
+                    }),
+                    onTrimEnd: () => _edit({
+                      'op': 'set_timing',
+                      'path': selected.path,
+                      'start_ms': selected.startMs,
+                      'end_ms': _ms,
+                    }),
+                  )
+                : _toolPanel(selected, tool, v),
+          ),
+        if (_addOpen && selected == null)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: AmAddPopup(
+              shapes: _menuShapes,
+              onClose: () => setState(() => _addOpen = false),
+              onShape: (s) {
+                setState(() => _addOpen = false);
+                _edit({
+                  'op': 'add_shape',
+                  'parent': <int>[],
+                  'shape': s.id,
+                  'label': '',
+                });
+              },
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _preview(Viewer v) => ColoredBox(
+    color: AmColors.a11,
+    child: Stack(
+      children: [
+        Center(
+          child: AspectRatio(
+            aspectRatio: v.width / v.height,
+            child: _image == null
+                ? const Center(
+                    child: CircularProgressIndicator(color: AmColors.y1),
+                  )
+                : RawImage(image: _image, fit: BoxFit.contain),
+          ),
+        ),
+        if (_error != null || _skipped.isNotEmpty)
+          Positioned(
+            left: 8,
+            right: 8,
+            bottom: 4,
+            child: GestureDetector(
+              onTap: _skipped.isEmpty ? null : _showSkipped,
+              child: Text(
+                _error ?? '${_skipped.length} not drawn',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: _error != null
+                      ? const Color(0xfff16586)
+                      : AmColors.slateExtraLight,
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  void _showSkipped() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AmColors.a9,
+      builder: (context) => ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Not drawn in this frame',
+            style: TextStyle(fontSize: 16, color: AmColors.w1),
+          ),
+          const SizedBox(height: 8),
+          for (final s in _skipped)
+            Text(s, style: const TextStyle(color: AmColors.w1)),
+        ],
+      ),
+    );
+  }
+
+  Widget _toolPanel(Layer l, AmTool tool, Viewer v) {
+    final tabs = _toolTabs[tool]!;
+    final tab = _tab.clamp(0, tabs.length - 1);
+    final prop = tabs[tab].prop;
+    final state = l.props[prop];
+    final here = state == null ? -1 : _keyHere(l, state);
+    return AmSettingsFrame(
+      tabs: tabs,
+      tab: tab,
+      onTab: (i) => setState(() => _tab = i),
+      onBack: () => setState(() => _tool = null),
+      keyframeHere: here >= 0,
+      onKeyframe: () => _toggleKeyframe(l, prop),
+      easing: here >= 0 ? state!.keys[here].easing : null,
+      onEasing: (e) => _edit({
+        'op': 'set_easing',
+        'path': l.path,
+        'prop': prop,
+        'index': here,
+        'easing': e,
+      }),
+      child: switch ((tool, tab)) {
+        (AmTool.moveTransform, 0) => _moveTab(l, v),
+        (AmTool.moveTransform, 1) => _numberTab(
+          l,
+          'rotation',
+          ['ROTATION'],
+          '°',
+          0.5,
+        ),
+        (AmTool.moveTransform, 2) => _scaleTab(l),
+        (AmTool.moveTransform, _) => _numberTab(
+          l,
+          'skew',
+          ['X SKEW', 'Y SKEW'],
+          '°',
+          0.5,
+        ),
+        (AmTool.colorFill, _) => _colorTab(l),
+        (AmTool.blendingOpacity, 0) => _opacityTab(l),
+        (AmTool.blendingOpacity, _) => _blendTab(l),
+      },
+    );
+  }
+
+  // Swiping moves the layer by scene pixels: the screen's width in dp spans the scene's width.
+  Widget _moveTab(Layer l, Viewer v) {
+    final value = _value(l, 'location');
+    String f(int i) => i < value.length ? _number(value[i], 1) : '';
+    final perDp = v.width / MediaQuery.sizeOf(context).width;
+    return AmTrackpad(
+      guide: 'Swipe here to move layer',
+      onPan: (d) => _dragBy(l, 'location', [d.dx * perDp, d.dy * perDp]),
+      onPanEnd: () => _dragEnd(l),
+      top: AmValueBoxes(
+        groups: [
+          [('X', f(0)), ('Y', f(1))],
+          [('Z', f(2))],
+        ],
+        onEdit: (g, i) async {
+          final n = g == 0 ? i : 2;
+          if (n >= value.length) return;
+          final x = await _askNumber(['X', 'Y', 'Z'][n], value[n]);
+          if (x != null) _setValue(l, 'location', [...value]..[n] = x);
+        },
+      ),
+    );
+  }
+
+  Widget _scaleTab(Layer l) {
+    final value = _value(l, 'scale');
+    String f(int i) => i < value.length ? '${_number(value[i] * 100, 1)}%' : '';
+    return AmTrackpad(
+      guide: 'Swipe here to scale layer',
+      onPan: (d) => _dragBy(l, 'scale', [d.dx * 0.005, d.dx * 0.005]),
+      onPanEnd: () => _dragEnd(l),
+      top: AmValueBoxes(
+        groups: [
+          [('WIDTH', f(0)), ('HEIGHT', f(1))],
+        ],
+        onEdit: (_, i) async {
+          if (i >= value.length) return;
+          final x = await _askNumber(
+            ['Width (%)', 'Height (%)'][i],
+            value[i] * 100,
+          );
+          if (x != null) _setValue(l, 'scale', [...value]..[i] = x / 100);
+        },
+      ),
+    );
+  }
+
+  /// A trackpad that changes [prop] by [perDp] for each dp swiped sideways (and down, for a
+  /// second component).
+  Widget _numberTab(
+    Layer l,
+    String prop,
+    List<String> captions,
+    String unit,
+    double perDp,
+  ) {
+    final value = _value(l, prop);
+    return AmTrackpad(
+      guide: 'Swipe here to adjust',
+      onPan: (d) => _dragBy(l, prop, [d.dx * perDp, d.dy * perDp]),
+      onPanEnd: () => _dragEnd(l),
+      top: AmValueBoxes(
+        groups: [
+          [
+            for (var i = 0; i < captions.length && i < value.length; i++)
+              (captions[i], '${_number(value[i], 1)}$unit'),
+          ],
+        ],
+        onEdit: (_, i) async {
+          final x = await _askNumber(captions[i], value[i]);
+          if (x != null) _setValue(l, prop, [...value]..[i] = x);
+        },
+      ),
+    );
+  }
+
+  Widget _opacityTab(Layer l) {
+    final value = _value(l, 'opacity');
+    final o = value.isEmpty ? 1.0 : value[0];
+    return AmTrackpad(
+      guide: 'Swipe here to adjust',
+      onPan: (d) {
+        final now = _value(l, 'opacity');
+        if (now.isEmpty) return;
+        setState(
+          () => _drag = ('opacity', [(now[0] + d.dx * 0.005).clamp(0.0, 1.0)]),
+        );
+      },
+      onPanEnd: () => _dragEnd(l),
+      top: AmValueBoxes(
+        groups: [
+          [('OPACITY', '${_number(o * 100, 0)}%')],
+        ],
+        onEdit: (_, _) async {
+          final x = await _askNumber('Opacity (%)', o * 100);
+          if (x != null) _setValue(l, 'opacity', [(x / 100).clamp(0.0, 1.0)]);
+        },
+      ),
+    );
+  }
+
+  Widget _blendTab(Layer l) => ListView(
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    children: [
+      for (final m in _blendModes)
+        InkWell(
+          onTap: () => _edit({'op': 'set_blending', 'path': l.path, 'mode': m}),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text(
+              m,
+              style: TextStyle(
+                fontSize: 13,
+                color: m == l.blending ? AmColors.y1 : AmColors.w1,
+              ),
+            ),
+          ),
+        ),
+    ],
+  );
+
+  Widget _colorTab(Layer l) {
+    final value = _value(l, 'fill_color');
+    if (value.length < 4) return const SizedBox();
+    final [r, g, b, a] = value;
+    String hex(double c) =>
+        (c * 255).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
+    final text = '#${hex(a)}${hex(r)}${hex(g)}${hex(b)}'.toUpperCase();
+    return Center(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: Color.from(alpha: a, red: r, green: g, blue: b),
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: AmColors.w1),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Tooltip(
+            message: 'Edit color',
+            child: Material(
+              color: AmColors.s9,
+              borderRadius: BorderRadius.circular(5),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(5),
+                onTap: () => _askColor(l, text),
+                child: SizedBox(
+                  width: 100,
+                  height: 25,
+                  child: Center(
+                    child: Text(
+                      text,
+                      style: const TextStyle(fontSize: 11, color: AmColors.w1),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
-String _seconds(int ms) => '${(ms / 1000).toStringAsFixed(2)} s';
-
-String _number(double v) {
-  final s = v.toStringAsFixed(3);
+String _number(double v, [int digits = 3]) {
+  final s = v.toStringAsFixed(digits);
   return s.contains('.') ? s.replaceFirst(RegExp(r'\.?0+$'), '') : s;
 }
 
-/// Where a layer sits on the project's timeline, with the playhead.
-class _TimeBar extends StatelessWidget {
-  const _TimeBar({
-    required this.start,
-    required this.end,
-    required this.playhead,
-    required this.color,
-  });
-
-  final double start, end, playhead;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) => SizedBox(
-    height: 6,
-    child: LayoutBuilder(
-      builder: (context, box) {
-        final w = box.maxWidth;
-        double x(double f) => (f.clamp(0.0, 1.0)) * w;
-        return Stack(
-          children: [
-            Positioned.fill(
-              child: ColoredBox(color: color.withValues(alpha: 0.12)),
-            ),
-            Positioned(
-              left: x(start),
-              width: (x(end) - x(start)).clamp(1.0, w),
-              top: 0,
-              bottom: 0,
-              child: ColoredBox(color: color.withValues(alpha: 0.6)),
-            ),
-            Positioned(
-              left: x(playhead),
-              width: 2,
-              top: 0,
-              bottom: 0,
-              child: ColoredBox(color: Theme.of(context).colorScheme.onSurface),
-            ),
-          ],
-        );
-      },
-    ),
-  );
-}
-
-/// A text field that commits on Enter or when it loses focus, and follows [value] while idle.
-class _TextCommitField extends StatefulWidget {
-  const _TextCommitField({
+/// A one-field dialog in AM's colors; it owns its controller, which outlives the closing
+/// animation.
+class _AskDialog extends StatefulWidget {
+  const _AskDialog({
+    required this.title,
     required this.text,
-    required this.label,
-    required this.parse,
-    required this.onCommit,
-    this.keyboardType,
+    required this.keyboard,
+    required this.ok,
   });
 
-  final String text;
-  final String label;
-
-  /// Returns null for text that is not valid.
-  final Object? Function(String) parse;
-  final void Function(Object) onCommit;
-  final TextInputType? keyboardType;
+  final String title, text, ok;
+  final TextInputType? keyboard;
 
   @override
-  State<_TextCommitField> createState() => _TextCommitFieldState();
+  State<_AskDialog> createState() => _AskDialogState();
 }
 
-class _TextCommitFieldState extends State<_TextCommitField> {
+class _AskDialogState extends State<_AskDialog> {
   late final _controller = TextEditingController(text: widget.text);
-  final _focus = FocusNode();
-
-  @override
-  void initState() {
-    super.initState();
-    _focus.addListener(() {
-      if (!_focus.hasFocus) _commit();
-    });
-  }
-
-  @override
-  void didUpdateWidget(_TextCommitField old) {
-    super.didUpdateWidget(old);
-    if (!_focus.hasFocus && widget.text != _controller.text) {
-      _controller.text = widget.text;
-    }
-  }
 
   @override
   void dispose() {
     _controller.dispose();
-    _focus.dispose();
     super.dispose();
   }
 
-  void _commit() {
-    if (_controller.text == widget.text) return;
-    final v = widget.parse(_controller.text.trim());
-    if (v == null) {
-      _controller.text = widget.text;
-    } else {
-      widget.onCommit(v);
-    }
-  }
-
   @override
-  Widget build(BuildContext context) => TextField(
-    controller: _controller,
-    focusNode: _focus,
-    keyboardType: widget.keyboardType,
-    textInputAction: TextInputAction.done,
-    decoration: InputDecoration(
-      labelText: widget.label.isEmpty ? null : widget.label,
-      isDense: true,
+  Widget build(BuildContext context) => AlertDialog(
+    backgroundColor: AmColors.s8,
+    title: Text(widget.title, style: const TextStyle(color: AmColors.w1)),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      keyboardType: widget.keyboard,
+      style: const TextStyle(color: AmColors.w1),
+      onSubmitted: (v) => Navigator.of(context).pop(v),
     ),
-    onSubmitted: (_) => _commit(),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel', style: TextStyle(color: AmColors.w1)),
+      ),
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(_controller.text),
+        child: Text(widget.ok, style: const TextStyle(color: AmColors.y1)),
+      ),
+    ],
   );
-}
-
-class _NumField extends StatelessWidget {
-  const _NumField({
-    required this.label,
-    required this.value,
-    required this.onSubmitted,
-  });
-
-  final String label;
-  final double value;
-  final void Function(double) onSubmitted;
-
-  @override
-  Widget build(BuildContext context) => _TextCommitField(
-    text: _number(value),
-    label: label,
-    keyboardType: const TextInputType.numberWithOptions(
-      signed: true,
-      decimal: true,
-    ),
-    parse: (s) {
-      final v = double.tryParse(s);
-      return v != null && v.isFinite ? v : null;
-    },
-    onCommit: (v) => onSubmitted(v as double),
-  );
-}
-
-/// `#AARRGGBB`, as AM writes colors.
-class _ColorField extends StatelessWidget {
-  const _ColorField({required this.value, required this.onSubmitted});
-
-  final List<double> value;
-  final void Function(List<double>) onSubmitted;
-
-  @override
-  Widget build(BuildContext context) {
-    final [r, g, b, a] = value;
-    String hex(double c) =>
-        (c * 255).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
-    final color = Color.from(alpha: a, red: r, green: g, blue: b);
-    return Row(
-      children: [
-        Container(
-          width: 24,
-          height: 24,
-          decoration: BoxDecoration(
-            color: color,
-            border: Border.all(color: Theme.of(context).dividerColor),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: _TextCommitField(
-            text: '#${hex(a)}${hex(r)}${hex(g)}${hex(b)}',
-            label: '',
-            parse: (s) {
-              final m = RegExp(r'^#?([0-9a-fA-F]{8})$').firstMatch(s);
-              if (m == null) return null;
-              final n = int.parse(m.group(1)!, radix: 16);
-              double ch(int shift) => ((n >> shift) & 0xff) / 255;
-              return [ch(16), ch(8), ch(0), ch(24)];
-            },
-            onCommit: (v) => onSubmitted(v as List<double>),
-          ),
-        ),
-      ],
-    );
-  }
 }

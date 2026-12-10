@@ -279,7 +279,9 @@ fn set_easing<T>(k: &mut Keyable<T>, index: usize, easing: &str) -> R<()> {
 pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
     match op {
         Op::AddShape { parent, shape, label } => {
-            if shape.is_empty() || !shape.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+            // Dots only between parts, as in `callout.roundrect`.
+            let part = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            if !shape.split('.').all(part) {
                 return Err(format!("bad shape name `{shape}`"));
             }
             let id = max_id(scene) + 1;
@@ -404,6 +406,9 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     "blending": e.blending,
                     "props": props,
                 });
+                if let ElementKind::Shape { live, .. } = &e.kind {
+                    v["live"] = live.is_some().into();
+                }
                 if let ElementKind::Nested { scene, .. } = &e.kind {
                     // shortcut: group children are timed as if the group starts its scene at its start
                     // time; retiming (stretch, loop) is ignored for these displayed values.
@@ -475,6 +480,9 @@ mod tests {
         p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"box"}"#)).unwrap();
         let e = &p.scene.elements[1];
         assert_eq!((e.id, e.end_time, e.transform.location.keyframes[0].value), (8, 2000, [500.0, 250.0, 0.0]));
+        p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"callout.roundrect","label":""}"#)).unwrap();
+        assert_eq!(outline(&p.scene, 0.0)[0]["live"], json!(true));
+        p.undo();
         p.apply(&op(r#"{"op":"duplicate","path":[8]}"#)).unwrap();
         p.apply(&op(r#"{"op":"move","path":[9],"index":0}"#)).unwrap();
         let ids: Vec<i64> = p.scene.elements.iter().map(|e| e.id).collect();
@@ -558,6 +566,7 @@ mod tests {
             r#"{"op":"set_easing","path":[7],"prop":"scale","index":0,"easing":"linear"}"#,
             r#"{"op":"move","path":[7],"index":1}"#,
             r#"{"op":"add_shape","parent":[],"shape":"../x","label":""}"#,
+            r#"{"op":"add_shape","parent":[],"shape":"callout..x","label":""}"#,
         ] {
             assert!(p.apply(&op(bad)).is_err(), "{bad}");
         }
