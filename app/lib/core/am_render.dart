@@ -42,8 +42,15 @@ final _openViewer = _lib
     >('am_viewer_open');
 final _render = _lib
     .lookupFunction<
-      Pointer<Utf8> Function(Pointer<Void>, Int64, Pointer<Uint8>, Size),
-      Pointer<Utf8> Function(Pointer<Void>, int, Pointer<Uint8>, int)
+      Pointer<Utf8> Function(
+        Pointer<Void>,
+        Int64,
+        Uint32,
+        Uint32,
+        Pointer<Uint8>,
+        Size,
+      ),
+      Pointer<Utf8> Function(Pointer<Void>, int, int, int, Pointer<Uint8>, int)
     >('am_viewer_render');
 final _apply = _lib
     .lookupFunction<
@@ -218,14 +225,19 @@ class Viewer {
         }
       });
 
-  /// Renders the frame at [ms] on a background isolate.
-  Future<Frame> render(int ms) {
-    final (address, w, h) = (_address, width, height);
+  /// Renders the frame at [ms] on a background isolate, [w] x [h] pixels (the scene's size by
+  /// default).
+  Future<Frame> render(int ms, {int? w, int? h}) {
+    final address = _address;
+    final (fw, fh) = (w ?? width, h ?? height);
     return Isolate.run(() {
+      final (w, h) = (fw, fh);
       final len = w * h * 4;
       final buf = malloc<Uint8>(len);
       try {
-        final j = _take(_render(Pointer.fromAddress(address), ms, buf, len));
+        final j = _take(
+          _render(Pointer.fromAddress(address), ms, w, h, buf, len),
+        );
         return Frame(
           Uint8List.fromList(buf.asTypedList(len)),
           w,

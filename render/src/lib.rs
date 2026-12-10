@@ -25,7 +25,7 @@ use lyon_tessellation::{
 };
 use scripts::{Clock, ElState, Group};
 use shapes::{Assets, Outline};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use wgpu::util::DeviceExt;
@@ -283,6 +283,8 @@ pub struct Renderer {
     images: RefCell<HashMap<String, Option<Rc<wgpu::Texture>>>>,
     /// Compile results by effect id and shader group, failures included.
     programs: RefCell<HashMap<(String, i32), CompileResult>>,
+    /// Pixels per scene unit of the frame being drawn: below 1 for a preview smaller than the scene.
+    scale: Cell<[f32; 2]>,
 }
 
 impl Renderer {
@@ -344,15 +346,22 @@ impl Renderer {
             video_times: Default::default(),
             images: Default::default(),
             programs: Default::default(),
+            scale: Cell::new([1.0, 1.0]),
         })
     }
 
     /// Renders the root scene at `time_ms` at its canvas size.
     pub fn render(&self, scene: &Scene, assets: &Assets, time_ms: i64) -> Result<Frame, String> {
-        let (w, h) = (scene.width as u32, scene.height as u32);
-        if w == 0 || h == 0 {
-            return Err(format!("scene size {w}x{h}"));
+        self.render_sized(scene, assets, time_ms, scene.width as u32, scene.height as u32)
+    }
+
+    /// Renders the root scene at `time_ms` into a `w` x `h` frame, as AM draws its preview at the
+    /// size of the view rather than the scene's.
+    pub fn render_sized(&self, scene: &Scene, assets: &Assets, time_ms: i64, w: u32, h: u32) -> Result<Frame, String> {
+        if scene.width <= 0 || scene.height <= 0 || w == 0 || h == 0 {
+            return Err(format!("scene size {}x{} at {w}x{h}", scene.width, scene.height));
         }
+        self.scale.set([w as f32 / scene.width as f32, h as f32 / scene.height as f32]);
         let bg = scene.background;
         let clear = wgpu::Color { r: (bg.r * bg.a) as f64, g: (bg.g * bg.a) as f64, b: (bg.b * bg.a) as f64, a: bg.a as f64 };
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -365,8 +374,10 @@ impl Renderer {
     /// `scene`'s frame at `at` into a new texture of the scene's size, cleared to `clear` first.
     fn draw_scene(&self, enc: &mut wgpu::CommandEncoder, scene: &Scene, assets: &Assets, at: At, clear: wgpu::Color, skipped: &mut Vec<String>) -> Result<wgpu::Texture, String> {
         use wgpu::TextureUsages as U;
-        let (w, h) = (scene.width.max(1) as u32, scene.height.max(1) as u32);
+        let [sx, sy] = self.scale.get();
+        let (w, h) = (((scene.width.max(1) as f32 * sx).round() as u32).max(1), ((scene.height.max(1) as f32 * sy).round() as u32).max(1));
         let [ax, ay] = overdraw(scene, assets, at);
+        let [ax, ay] = [(ax as f32 * sx).round() as u32, (ay as f32 * sy).round() as u32];
         let usage = U::RENDER_ATTACHMENT | U::COPY_SRC | U::COPY_DST | U::TEXTURE_BINDING;
         let canvas = new_texture(&self.device, w + 2 * ax, h + 2 * ay, 1, usage);
         render_pass(enc, &canvas.create_view(&Default::default()), None, wgpu::LoadOp::Clear(clear), |_| {});
@@ -430,7 +441,7 @@ impl Renderer {
                         let mut geo = VertexBuffers::new();
                         fill(glyphs, &Affine::IDENTITY, [0.0, 0.0, 0.0, 1.0], &|_| [0.5, 0.5], Edge::Text, &mut geo)?;
                         let draws = [(geo.vertices, &geo.indices[..], &self.white, [0.0; 16], &self.fill)];
-                        Some((Rc::new(self.draw_geos(enc, &draws, size[0], size[1], [0.0; 2], SAMPLES)), MediaFillMode::Stretch, 1.0))
+                        Some((Rc::new(self.draw_geos(enc, &draws, size[0], size[1], [0.0; 2], SAMPLES, [1.0; 2])), MediaFillMode::Stretch, 1.0))
                     }
                     None => None,
                 },
@@ -512,7 +523,7 @@ impl Renderer {
                 [(fill, &p.geo.indices[..], tex, p.gradient, &self.fill), (p.stroke.vertices.clone(), &p.stroke.indices[..], &self.white, [0.0; 16], &self.fill)]
             })
             .collect();
-        self.draw_geos(enc, &draws, w, h, off, SAMPLES)
+        self.draw_geos(enc, &draws, w, h, off, SAMPLES, self.scale.get())
     }
 
     /// A drawing layer's strokes, in scene pixels, into a new transparent texture.
@@ -529,7 +540,7 @@ impl Renderer {
                     let idx: Vec<u32> = (0..dots.len() as u32).flat_map(|i| QUAD.map(|k| i * 4 + k)).collect();
                     let mut dot = [0.0; 16];
                     dot[0] = 8.0;
-                    Some(self.draw_geos(enc, &[(verts, &idx, &self.white, dot, &self.dots)], size[0], size[1], [0.0; 2], 1))
+                    Some(self.draw_geos(enc, &[(verts, &idx, &self.white, dot, &self.dots)], size[0], size[1], [0.0; 2], 1, [1.0; 2]))
                 }
                 Mark::Fill(_) => None,
             })
@@ -546,7 +557,7 @@ impl Renderer {
                 Mark::Fill(geo) => (geo.vertices.clone(), &geo.indices[..], &self.white, [0.0; 16], &self.fill),
             })
             .collect();
-        let out = self.draw_geos(enc, &draws, w, h, off, SAMPLES);
+        let out = self.draw_geos(enc, &draws, w, h, off, SAMPLES, self.scale.get());
         if opacity == 1.0 {
             return out;
         }
@@ -556,13 +567,14 @@ impl Renderer {
         faded
     }
 
-    /// Runs `draws` in order into a new transparent `w` x `h` texture, moved by `off` pixels.
-    fn draw_geos(&self, enc: &mut wgpu::CommandEncoder, draws: &[Draw], w: u32, h: u32, off: [f32; 2], samples: u32) -> wgpu::Texture {
+    /// Runs `draws` in order into a new transparent `w` x `h` texture, scaled by `scale` and then
+    /// moved by `off` pixels.
+    fn draw_geos(&self, enc: &mut wgpu::CommandEncoder, draws: &[Draw], w: u32, h: u32, off: [f32; 2], samples: u32, scale: [f32; 2]) -> wgpu::Texture {
         use wgpu::TextureUsages as U;
         let out = new_texture(&self.device, w, h, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let ov = out.create_view(&Default::default());
         let msaa = (samples > 1).then(|| new_texture(&self.device, w, h, samples, U::RENDER_ATTACHMENT).create_view(&Default::default()));
-        let to_ndc = |v: &Vertex| Vertex { pos: [(v.pos[0] + off[0]) / w as f32 * 2.0 - 1.0, 1.0 - (v.pos[1] + off[1]) / h as f32 * 2.0], ..*v };
+        let to_ndc = |v: &Vertex| Vertex { pos: [(v.pos[0] * scale[0] + off[0]) / w as f32 * 2.0 - 1.0, 1.0 - (v.pos[1] * scale[1] + off[1]) / h as f32 * 2.0], ..*v };
         let bufs: Vec<_> = draws
             .iter()
             .filter(|d| !d.1.is_empty())
@@ -1002,7 +1014,9 @@ impl Renderer {
         });
         self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-        let data = slice.get_mapped_range().map_err(|e| e.to_string())?;
+        // Mapped memory can be uncached on phone GPUs, where reading it byte by byte is very slow:
+        // copy it out in one go first.
+        let data = slice.get_mapped_range().map_err(|e| e.to_string())?.to_vec();
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);
         for row in data.chunks(padded as usize) {
             for px in row[..(w * 4) as usize].chunks(4) {
@@ -1030,7 +1044,9 @@ fn builtins(set: &mut impl FnMut(&str, UValue), layer: &Layer, space: &LayerSpac
     let [mx, my] = space.margin;
     set("acPreviewSize", f(&[target[0] - 2.0 * mx, target[1] - 2.0 * my]));
     set("ac_TargetSize", f(&target));
-    let to_frame = Affine { a: target[0] / sw, d: target[1] / sh, tx: -mx / sw, ty: -my / sh, ..Affine::IDENTITY };
+    // The frame's own pixels, which are fewer than the scene's in a smaller preview.
+    let [fw, fh] = [target[0] - 2.0 * mx, target[1] - 2.0 * my];
+    let to_frame = Affine { a: target[0] / fw, d: target[1] / fh, tx: -mx / fw, ty: -my / fh, ..Affine::IDENTITY };
     set("acTransform", UValue::F(effects::glsl_mat4(&to_frame)));
     set("acLayerScale", f(&tv.scale));
     set("acLayerCenter", f(&tv.location[..2]));

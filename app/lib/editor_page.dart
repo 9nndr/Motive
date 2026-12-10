@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -99,6 +100,15 @@ class _EditorPageState extends State<EditorPage>
   // The time asked for while a render runs; rendered when it finishes.
   int? _pending;
   bool _rendering = false;
+
+  /// The preview's size in physical pixels; frames are drawn at it, never above the scene's size.
+  Size? _viewPx;
+
+  /// `QR.H8`: while playing AM divides the preview size by 1 to 3, raising it when frames average
+  /// over 45 ms and lowering it under 25 ms, each after more than 3 frames.
+  int _divisor = 1;
+  double _avgMs = 0;
+  int _frames = 0;
   // Native calls still running; the viewer is closed only after the last one.
   int _inFlight = 0;
   bool _disposed = false;
@@ -206,7 +216,10 @@ class _EditorPageState extends State<EditorPage>
       _pending = null;
       final at = next;
       try {
-        final frame = await _call((v) => v.render(at));
+        final (w, h) = _frameSize(_viewer!);
+        final watch = Stopwatch()..start();
+        final frame = await _call((v) => v.render(at, w: w, h: h));
+        if (_playing) _adapt(watch.elapsedMilliseconds);
         final layers = _playing ? _layers : await _call((v) => v.layers(at));
         if (_disposed) break;
         final image = await _toImage(frame);
@@ -229,6 +242,33 @@ class _EditorPageState extends State<EditorPage>
       next = _pending;
     }
     _rendering = false;
+  }
+
+  (int, int) _frameSize(Viewer v) {
+    final view = _viewPx;
+    var scale = view == null
+        ? 1.0
+        : math.min(1.0, math.min(view.width / v.width, view.height / v.height));
+    if (_playing) scale /= _divisor;
+    return (
+      math.max(1, (v.width * scale).round()),
+      math.max(1, (v.height * scale).round()),
+    );
+  }
+
+  void _adapt(int ms) {
+    _frames++;
+    _avgMs += (ms - _avgMs) / _frames;
+    if (_frames <= 3) return;
+    if (_avgMs > 45 && _divisor < 3) {
+      _divisor++;
+      _avgMs /= 2;
+      _frames = 0;
+    } else if (_avgMs < 25 && _divisor > 1) {
+      _divisor--;
+      _avgMs *= 2;
+      _frames = 0;
+    }
   }
 
   static Future<ui.Image> _toImage(Frame f) {
@@ -663,6 +703,27 @@ class _EditorPageState extends State<EditorPage>
     color: AmColors.a11,
     child: Stack(
       children: [
+        LayoutBuilder(
+          builder: (context, box) {
+            final dpr = MediaQuery.devicePixelRatioOf(context);
+            final fit = math.min(
+              box.maxWidth / v.width,
+              box.maxHeight / v.height,
+            );
+            final px = Size(v.width * fit * dpr, v.height * fit * dpr);
+            if (px != _viewPx) {
+              final first = _viewPx == null;
+              _viewPx = px;
+              // A new size needs a new frame; the first one is already on its way.
+              if (!first) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!_disposed) _show(_ms);
+                });
+              }
+            }
+            return const SizedBox.expand();
+          },
+        ),
         Center(
           child: AspectRatio(
             aspectRatio: v.width / v.height,

@@ -113,19 +113,20 @@ pub unsafe extern "C" fn am_viewer_open(
     to_c(value)
 }
 
-/// Renders the frame at `t_ms` into `rgba`: width × height × 4 bytes, straight alpha, rows from
-/// the top. The JSON lists in `skipped` what was not drawn.
+/// Renders the frame at `t_ms` at `w` x `h` pixels into `rgba`: w × h × 4 bytes, straight alpha,
+/// rows from the top. A size below the scene's draws a smaller preview, as AM does. The JSON
+/// lists in `skipped` what was not drawn.
 ///
 /// # Safety
 /// `viewer` comes from `am_viewer_open` and is not closed; `rgba` points to `len` writable bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn am_viewer_render(viewer: *mut Viewer, t_ms: i64, rgba: *mut u8, len: usize) -> *mut c_char {
+pub unsafe extern "C" fn am_viewer_render(viewer: *mut Viewer, t_ms: i64, w: u32, h: u32, rgba: *mut u8, len: usize) -> *mut c_char {
     if viewer.is_null() || rgba.is_null() {
         return to_c(error("null argument"));
     }
     // SAFETY: guaranteed by the caller.
     let v = unsafe { lock(viewer) };
-    let value = match catch_unwind(AssertUnwindSafe(|| v.renderer.render(&v.project.scene, &v.assets, t_ms))) {
+    let value = match catch_unwind(AssertUnwindSafe(|| v.renderer.render_sized(&v.project.scene, &v.assets, t_ms, w, h))) {
         Ok(Ok(frame)) if frame.rgba.len() == len => {
             // SAFETY: `rgba` has `len` writable bytes, and `len` is the frame's size.
             unsafe { std::ptr::copy_nonoverlapping(frame.rgba.as_ptr(), rgba, len) };

@@ -100,7 +100,11 @@ void main() {
     await tapFirstBar(t);
     expect(find.text('(Unnamed Layer)'), findsOneWidget);
     await t.tap(find.byTooltip('Delete'));
-    await settle(t, () => find.byTooltip('Hide').evaluate().length == 1);
+    // 'Add layer' shows once nothing is selected; a selected layer shows only its own row.
+    await settle(
+      t,
+      () => tip('Add layer') && find.byTooltip('Hide').evaluate().length == 1,
+    );
 
     await tapFirstBar(t);
     expect(find.text('box'), findsOneWidget);

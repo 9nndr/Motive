@@ -300,17 +300,22 @@ fn viewer_c_abi_opens_renders_and_edits() {
     assert_eq!(info["ok"], true, "{info}");
     assert_eq!((info["width"].as_i64(), info["height"].as_i64(), info["duration_ms"].as_i64()), (Some(4), Some(2), Some(800)));
     let mut rgba = vec![0u8; 4 * 2 * 4];
-    let r = json(unsafe { am_viewer_render(viewer, 100, rgba.as_mut_ptr(), rgba.len()) });
+    let r = json(unsafe { am_viewer_render(viewer, 100, 4, 2, rgba.as_mut_ptr(), rgba.len()) });
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["skipped"][0], "text ``: font missing.ttf not in the assets' fonts folder");
     assert_eq!((&rgba[0..4], &rgba[12..16]), (&[255, 0, 0, 255][..], &[0, 0, 255, 255][..]));
-    let r = json(unsafe { am_viewer_render(viewer, 100, rgba.as_mut_ptr(), 3) });
+    let r = json(unsafe { am_viewer_render(viewer, 100, 4, 2, rgba.as_mut_ptr(), 3) });
     assert_eq!(r["ok"], false);
+    // Half the size: one pixel each for the red and blue halves.
+    let mut small = vec![0u8; 2 * 4];
+    let r = json(unsafe { am_viewer_render(viewer, 100, 2, 1, small.as_mut_ptr(), small.len()) });
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!((&small[0..4], &small[4..8]), (&[255, 0, 0, 255][..], &[0, 0, 255, 255][..]));
 
     let apply = |op: &str| json(unsafe { am_viewer_apply(viewer, CString::new(op).unwrap().as_ptr()) });
     let s = apply(r#"{"op":"set_value","path":[1],"prop":"fill_color","value":[0,1,0,1]}"#);
     assert_eq!((s["ok"].clone(), s["can_undo"].clone(), s["duration_ms"].as_i64()), (true.into(), true.into(), Some(800)));
-    json(unsafe { am_viewer_render(viewer, 100, rgba.as_mut_ptr(), rgba.len()) });
+    json(unsafe { am_viewer_render(viewer, 100, 4, 2, rgba.as_mut_ptr(), rgba.len()) });
     assert_eq!(&rgba[0..4], &[0, 255, 0, 255]);
     let bad = apply(r#"{"op":"set_value","path":[5],"prop":"opacity","value":[1]}"#);
     assert_eq!((bad["ok"].clone(), bad["error"].as_str()), (false.into(), Some("no layer 5")));
@@ -319,7 +324,7 @@ fn viewer_c_abi_opens_renders_and_edits() {
     assert!(saved["xml"].as_str().unwrap().contains(r##"<fillColor value="#ff00ff00" />"##), "{saved}");
     let u = json(unsafe { am_viewer_undo(viewer, false) });
     assert_eq!((u["changed"].clone(), u["can_undo"].clone(), u["can_redo"].clone()), (true.into(), false.into(), true.into()));
-    json(unsafe { am_viewer_render(viewer, 100, rgba.as_mut_ptr(), rgba.len()) });
+    json(unsafe { am_viewer_render(viewer, 100, 4, 2, rgba.as_mut_ptr(), rgba.len()) });
     assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
     assert_eq!(json(unsafe { am_viewer_undo(viewer, false) })["changed"], false);
     assert_eq!(json(unsafe { am_viewer_undo(viewer, true) })["changed"], true);
@@ -395,6 +400,50 @@ fn am_reference_frames_match_when_present() {
         eprintln!("{xml} at {ms} ms: PSNR {psnr:.1} dB (min {min}), not drawn: {:?}", f.skipped);
         if psnr < min {
             failures.push(format!("{xml} at {ms} ms: PSNR {psnr:.1} dB < {min}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A preview drawn at half size, as AM draws its preview at the size of the view, must look like
+/// the full frame scaled down: every AM reference frame, compared after a 2x2 box filter.
+#[test]
+fn half_size_preview_matches_the_full_frame() {
+    let raw = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw");
+    let Ok(list) = std::fs::read(raw.join("reference-frames.json")) else {
+        eprintln!("skipped: no fixtures/raw/reference-frames.json");
+        return;
+    };
+    let Some(assets) = assets() else { return };
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(&list).unwrap();
+    let mut renderer = Renderer::new().unwrap();
+    let mut failures = Vec::new();
+    for e in &entries {
+        let xml = e["xml"].as_str().unwrap();
+        renderer.media_dir = e["media"].as_str().map(|m| raw.join(m));
+        let ms = e["ms"].as_i64().unwrap();
+        let (scene, _) = read_project(&Document::parse(&std::fs::read(raw.join(xml)).unwrap()).unwrap()).unwrap();
+        let full = renderer.render(&scene, &assets, ms).unwrap();
+        let (w, h) = (full.width / 2, full.height / 2);
+        let half = renderer.render_sized(&scene, &assets, ms, w, h).unwrap();
+        assert_eq!((half.width, half.height), (w, h), "{xml}: size");
+        let mut sq = 0.0;
+        for y in 0..h {
+            for x in 0..w {
+                let px = |dx, dy| full.pixel(2 * x + dx, 2 * y + dy);
+                let box_ = [px(0, 0), px(1, 0), px(0, 1), px(1, 1)];
+                let got = half.pixel(x, y);
+                for c in 0..4 {
+                    let want = box_.iter().map(|p| p[c] as f64).sum::<f64>() / 4.0;
+                    sq += (want - got[c] as f64).powi(2);
+                }
+            }
+        }
+        let mse = sq / (w * h * 4) as f64;
+        let psnr = if mse == 0.0 { f64::INFINITY } else { 10.0 * (255.0 * 255.0 / mse).log10() };
+        eprintln!("{xml} at {ms} ms, half size: PSNR {psnr:.1} dB");
+        if psnr < 30.0 {
+            failures.push(format!("{xml} at {ms} ms: PSNR {psnr:.1} dB"));
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
