@@ -256,6 +256,17 @@ const BLIT_SHADER: &str = r#"
 }
 "#;
 
+/// A frame on its way back from the GPU (`Renderer::render_yuv_begin`).
+pub struct Readback {
+    buffer: wgpu::Buffer,
+    /// None when wgpu gave no index: then waiting covers all work so far.
+    submission: Option<wgpu::SubmissionIndex>,
+    rx: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    /// Bytes of a row, and of a row in the buffer, padded as copies need.
+    row: u32,
+    padded: u32,
+}
+
 /// A window the preview draws straight into (`Renderer::attach`).
 struct Window {
     surface: wgpu::Surface<'static>,
@@ -400,8 +411,8 @@ pub struct Renderer {
     /// size, samples and usage. Phone GPU drivers spend a long time allocating new ones.
     pool: RefCell<Vec<(TexKey, wgpu::Texture)>>,
     lent: RefCell<Vec<(TexKey, wgpu::Texture)>>,
-    /// The readback buffer of the last frame, kept for the next one of the same size.
-    readback: RefCell<Option<wgpu::Buffer>>,
+    /// Readback buffers not in use, kept for later frames of the same size.
+    readback: RefCell<Vec<wgpu::Buffer>>,
 }
 
 impl Renderer {
@@ -604,9 +615,20 @@ impl Renderer {
     /// The frame at `time_ms`, `w` x `h` (both even), as the YUV 4:2:0 bytes a video encoder takes:
     /// NV12 when `interleaved`, else I420. Converted on the GPU, so only those bytes come back.
     pub fn render_yuv(&self, scene: &Scene, assets: &Assets, time_ms: i64, w: u32, h: u32, interleaved: bool) -> Result<Vec<u8>, String> {
+        let r = self.render_yuv_begin(scene, assets, time_ms, w, h, interleaved)?;
+        self.read_end(r)
+    }
+
+    /// `render_yuv` in two halves: this one hands the frame to the GPU and returns at once, so
+    /// the next frame can be drawn while it runs; `read_yuv` waits for it.
+    pub fn render_yuv_begin(&self, scene: &Scene, assets: &Assets, time_ms: i64, w: u32, h: u32, interleaved: bool) -> Result<Readback, String> {
         let (mut enc, canvas, _) = self.draw(scene, assets, time_ms, w, h)?;
         let out = self.yuv_planes(&mut enc, &canvas, interleaved);
-        self.read_bytes(enc, &out, 1)
+        Ok(self.read_begin(enc, &out, 1))
+    }
+
+    pub fn read_yuv(&self, r: Readback) -> Result<Vec<u8>, String> {
+        self.read_end(r)
     }
 
     fn yuv_planes(&self, enc: &mut wgpu::CommandEncoder, frame: &wgpu::Texture, interleaved: bool) -> wgpu::Texture {
@@ -1389,13 +1411,20 @@ impl Renderer {
     }
 
     /// Submits `enc` with a copy of `tex` (`bpp` bytes a pixel) and returns its bytes, rows packed.
-    fn read_bytes(&self, mut enc: wgpu::CommandEncoder, canvas: &wgpu::Texture, bpp: u32) -> Result<Vec<u8>, String> {
+    fn read_bytes(&self, enc: wgpu::CommandEncoder, canvas: &wgpu::Texture, bpp: u32) -> Result<Vec<u8>, String> {
+        let r = self.read_begin(enc, canvas, bpp);
+        self.read_end(r)
+    }
+
+    /// Submits `enc` with a copy of `tex` into a readback buffer, without waiting for the GPU.
+    fn read_begin(&self, mut enc: wgpu::CommandEncoder, canvas: &wgpu::Texture, bpp: u32) -> Readback {
         let (w, h) = (canvas.width(), canvas.height());
         let padded = (w * bpp).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let size = (padded * h) as u64;
-        let readback = match self.readback.take() {
-            Some(b) if b.size() == size => b,
-            _ => self.device.create_buffer(&wgpu::BufferDescriptor {
+        let mut kept = self.readback.borrow_mut();
+        let buffer = match kept.iter().position(|b| b.size() == size) {
+            Some(i) => kept.swap_remove(i),
+            None => self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
@@ -1405,30 +1434,37 @@ impl Renderer {
         enc.copy_texture_to_buffer(
             canvas.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
+                buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
             },
             canvas.size(),
         );
-        self.queue.submit([enc.finish()]);
-        let slice = readback.slice(..);
+        let submission = self.queue.submit([enc.finish()]);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
-        rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        Readback { buffer, submission, rx, row: w * bpp, padded }
+    }
+
+    /// Waits for `r`'s copy alone, not for work submitted after it, and returns its bytes.
+    fn read_end(&self, r: Readback) -> Result<Vec<u8>, String> {
+        self.device
+            .poll(wgpu::PollType::Wait { submission_index: r.submission, timeout: None })
+            .map_err(|e| e.to_string())?;
+        r.rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let slice = r.buffer.slice(..);
         // Mapped memory can be uncached on phone GPUs, where reading it byte by byte is very slow:
         // copy it out in one go first.
         let data = slice.get_mapped_range().map_err(|e| e.to_string())?.to_vec();
-        readback.unmap();
-        *self.readback.borrow_mut() = Some(readback);
-        if padded == w * bpp {
+        r.buffer.unmap();
+        self.readback.borrow_mut().push(r.buffer);
+        if r.padded == r.row {
             return Ok(data);
         }
-        let mut out = Vec::with_capacity((w * h * bpp) as usize);
-        for row in data.chunks(padded as usize) {
-            out.extend_from_slice(&row[..(w * bpp) as usize]);
+        let mut out = Vec::with_capacity(data.len() / r.padded as usize * r.row as usize);
+        for row in data.chunks(r.padded as usize) {
+            out.extend_from_slice(&row[..r.row as usize]);
         }
         Ok(out)
     }

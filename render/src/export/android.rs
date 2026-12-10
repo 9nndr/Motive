@@ -60,6 +60,10 @@ fn encoder(mime: &std::ffi::CStr, f: &Format) -> Option<Codec> {
         .then_some(c)
 }
 
+// SAFETY: the codecs and the muxer are used by one thread at a time, which the NDK allows; the
+// export hands the encoder to its own thread and never touches it again.
+unsafe impl Send for Encoder {}
+
 impl Encoder {
     pub fn new(path: &Path, s: &Settings) -> Result<Encoder, String> {
         let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;

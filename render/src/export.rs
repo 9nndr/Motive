@@ -111,22 +111,57 @@ pub fn export(renderer: &Renderer, scene: &Scene, assets: &Assets, files: &HashM
     let mixer = Mixer::new(scene, |u| files.get(u).cloned());
     let mut enc = platform::Encoder::new(path, &settings)?;
     let interleaved = enc.interleaved();
-    let mut sound_at = 0i64;
-    for i in 0..frames {
-        if progress.cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".into());
+    // The encoders run on a thread of their own, so the GPU draws the next frames while they
+    // work. A few frames may wait between the two: 3 MB each at 1080p.
+    let (jobs, queue) = std::sync::mpsc::sync_channel::<Job>(4);
+    let encoder = std::thread::spawn(move || {
+        for job in queue {
+            match job {
+                Job::Video(yuv, pts) => enc.video(&yuv, pts)?,
+                Job::Audio(samples, pts) => enc.audio(&samples, pts)?,
+            }
         }
-        let ms = frame_time_ms(i, fphs);
-        // Premultiplied, so whatever is see-through shows black in the opaque export.
-        let yuv = renderer.render_yuv(scene, assets, ms, width, height, interleaved)?;
-        enc.video(&yuv, ms * 1000)?;
-        // The sound up to this frame's end, so the file interleaves the two.
-        let until = frame_time_ms(i + 1, fphs) * RATE as i64 / 1000;
-        enc.audio(&mixer.render(sound_at, (until - sound_at) as usize), sound_at * 1_000_000 / RATE as i64)?;
-        sound_at = until;
-        progress.done.store(i as u32 + 1, Ordering::Relaxed);
-    }
-    enc.finish()
+        enc.finish()
+    });
+    // Premultiplied, so whatever is see-through shows black in the opaque export.
+    let begin = |i| renderer.render_yuv_begin(scene, assets, frame_time_ms(i, fphs), width, height, interleaved);
+    let rendered = (|| {
+        let mut sound_at = 0i64;
+        let (mut pending, mut next) = (Some(begin(0)?), None);
+        for i in 0..frames {
+            if progress.cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_string());
+            }
+            let ms = frame_time_ms(i, fphs);
+            // The next frame goes to the GPU before this one comes back, so the GPU stays busy
+            // while this one is copied out and handed on.
+            if i + 1 < frames {
+                next = Some(begin(i + 1)?);
+            }
+            let yuv = renderer.read_yuv(pending.take().ok_or("no frame")?)?;
+            pending = next.take();
+            // The sound up to this frame's end, so the file interleaves the two.
+            let until = frame_time_ms(i + 1, fphs) * RATE as i64 / 1000;
+            let sound = mixer.render(sound_at, (until - sound_at) as usize);
+            // A failed send means the encoder thread stopped: its error is reported below.
+            if jobs.send(Job::Video(yuv, ms * 1000)).is_err() || jobs.send(Job::Audio(sound, sound_at * 1_000_000 / RATE as i64)).is_err() {
+                return Ok(());
+            }
+            sound_at = until;
+            progress.done.store(i as u32 + 1, Ordering::Relaxed);
+        }
+        Ok(())
+    })();
+    drop(jobs);
+    let encoded = encoder.join().map_err(|_| "the encoder failed".to_string())?;
+    rendered.and(encoded)
+}
+
+/// Work for the encoder thread, in file order: a YUV frame or a stretch of sound, with its
+/// time in µs.
+enum Job {
+    Video(Vec<u8>, i64),
+    Audio(Vec<i16>, i64),
 }
 
 /// The reference for `Renderer::render_yuv`'s conversion: straight RGBA (black where see-through,
