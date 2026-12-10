@@ -406,7 +406,8 @@ fn am_reference_frames_match_when_present() {
 }
 
 /// A preview drawn at half size, as AM draws its preview at the size of the view, must look like
-/// the full frame scaled down: every AM reference frame, compared after a 2x2 box filter.
+/// the full frame scaled down: every AM reference frame, compared after a 2x2 box filter. An entry's
+/// `half_min_psnr` lowers the bar for lines thinner than a pixel at half size.
 #[test]
 fn half_size_preview_matches_the_full_frame() {
     let raw = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw");
@@ -442,7 +443,7 @@ fn half_size_preview_matches_the_full_frame() {
         let mse = sq / (w * h * 4) as f64;
         let psnr = if mse == 0.0 { f64::INFINITY } else { 10.0 * (255.0 * 255.0 / mse).log10() };
         eprintln!("{xml} at {ms} ms, half size: PSNR {psnr:.1} dB");
-        if psnr < 30.0 {
+        if psnr < e["half_min_psnr"].as_f64().unwrap_or(30.0) {
             failures.push(format!("{xml} at {ms} ms: PSNR {psnr:.1} dB"));
         }
     }

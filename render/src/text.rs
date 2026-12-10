@@ -126,8 +126,7 @@ impl<'a> TextLayout<'a> {
 
     /// Greedy breaks after spaces, as `BREAK_STRATEGY_SIMPLE` does: a line takes words while they
     /// fit, trailing spaces not counted.
-    // shortcut: a word wider than the line stays whole; Android breaks it between letters. Breaks
-    // only after spaces, not at every UAX #14 opportunity (hyphens, CJK).
+    // shortcut: breaks only after spaces, not at every UAX #14 opportunity (hyphens, CJK).
     fn break_paragraph(&self, p: &str) -> Vec<String> {
         let visible = |s: &str| self.advance(s.trim_end_matches([' ', '\t'])) <= self.width as f32;
         let chars: Vec<(usize, char)> = p.char_indices().collect();
@@ -149,9 +148,14 @@ impl<'a> TextLayout<'a> {
                 start = f;
             }
             fit = Some(end);
-            if !visible(&p[start..end]) {
-                lines.push(p[start..end].to_owned());
-                start = end;
+            // A word wider than the line breaks between letters (exp-033); its rest stays open for
+            // the words after it.
+            while !visible(&p[start..end]) {
+                let first = start + p[start..].chars().next().map_or(0, char::len_utf8);
+                let cut = p[first..end].char_indices().map(|(i, _)| first + i).take_while(|&i| visible(&p[start..i])).last();
+                let cut = cut.unwrap_or(first);
+                lines.push(p[start..cut].to_owned());
+                start = cut;
             }
         }
         if start < p.len() || lines.is_empty() {
@@ -351,6 +355,17 @@ mod tests {
         let o = Outline { knots: vec![k([0.0, 0.0], None, Some([20.0 / 3.0, 40.0 / 3.0])), k([20.0, 0.0], Some([40.0 / 3.0, 40.0 / 3.0]), None)], closed: false, exclude: false };
         let b = hull_bounds(&[o]);
         assert!((b[3] - 20.0).abs() < 1e-4, "{b:?}");
+    }
+
+    #[test]
+    fn words_wider_than_the_line_break_between_letters() {
+        let Ok(font) = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../re/extracted/assets/fonts/Roboto-400.ttf")) else { return };
+        // exp-033: a size 30 layer (90 px paint) with wrap width 170, as AM's frame shows them.
+        let lines = |s: &str| TextLayout::new(&font, s, 90.0, 0.0, 170, 1.0).unwrap().lines.into_iter().map(|l| l.text).collect::<Vec<_>>();
+        assert_eq!(lines("Text"), ["Tex", "t"]);
+        assert_eq!(lines("00:01:15"), ["00:", "01:", "15"]);
+        // The rest of a broken word takes the next word when it fits.
+        assert_eq!(lines("Texts a"), ["Tex", "ts a"]);
     }
 
     #[test]
