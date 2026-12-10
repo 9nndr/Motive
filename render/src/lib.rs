@@ -285,6 +285,12 @@ pub struct Renderer {
     programs: RefCell<HashMap<(String, i32), CompileResult>>,
     /// Pixels per scene unit of the frame being drawn: below 1 for a preview smaller than the scene.
     scale: Cell<[f32; 2]>,
+    /// Textures the last frame used, free for this one, and those this frame has taken, by
+    /// size, samples and usage. Phone GPU drivers spend a long time allocating new ones.
+    pool: RefCell<Vec<(TexKey, wgpu::Texture)>>,
+    lent: RefCell<Vec<(TexKey, wgpu::Texture)>>,
+    /// The readback buffer of the last frame, kept for the next one of the same size.
+    readback: RefCell<Option<wgpu::Buffer>>,
 }
 
 impl Renderer {
@@ -347,6 +353,9 @@ impl Renderer {
             images: Default::default(),
             programs: Default::default(),
             scale: Cell::new([1.0, 1.0]),
+            pool: Default::default(),
+            lent: Default::default(),
+            readback: Default::default(),
         })
     }
 
@@ -362,6 +371,9 @@ impl Renderer {
             return Err(format!("scene size {}x{} at {w}x{h}", scene.width, scene.height));
         }
         self.scale.set([w as f32 / scene.width as f32, h as f32 / scene.height as f32]);
+        // The last frame was read back, so the GPU is done with its textures; any it did not
+        // take again are dropped.
+        *self.pool.borrow_mut() = std::mem::take(&mut *self.lent.borrow_mut());
         let bg = scene.background;
         let clear = wgpu::Color { r: (bg.r * bg.a) as f64, g: (bg.g * bg.a) as f64, b: (bg.b * bg.a) as f64, a: bg.a as f64 };
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -369,6 +381,26 @@ impl Renderer {
         let at = At { ms: time_ms, fphs: scene.fphs, root_fphs: scene.fphs, nested: false };
         let canvas = self.draw_scene(&mut enc, scene, assets, at, clear, &mut skipped)?;
         self.read(enc, &canvas, skipped)
+    }
+
+    /// A texture for this frame only: one the last frame used, cleared, when one fits.
+    fn scratch(&self, enc: &mut wgpu::CommandEncoder, w: u32, h: u32, samples: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
+        let key = (w, h, samples, usage);
+        let mut pool = self.pool.borrow_mut();
+        let t = match pool.iter().position(|(k, _)| *k == key) {
+            Some(i) => {
+                let t = pool.swap_remove(i).1;
+                // A new texture starts transparent. Ones that cannot be render targets are only
+                // copied into whole.
+                if usage.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) {
+                    render_pass(enc, &t.create_view(&Default::default()), None, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), |_| {});
+                }
+                t
+            }
+            None => new_texture(&self.device, w, h, samples, usage),
+        };
+        self.lent.borrow_mut().push((key, t.clone()));
+        t
     }
 
     /// `scene`'s frame at `at` into a new texture of the scene's size, cleared to `clear` first.
@@ -379,7 +411,7 @@ impl Renderer {
         let [ax, ay] = overdraw(scene, assets, at);
         let [ax, ay] = [(ax as f32 * sx).round() as u32, (ay as f32 * sy).round() as u32];
         let usage = U::RENDER_ATTACHMENT | U::COPY_SRC | U::COPY_DST | U::TEXTURE_BINDING;
-        let canvas = new_texture(&self.device, w + 2 * ax, h + 2 * ay, 1, usage);
+        let canvas = self.scratch(enc, w + 2 * ax, h + 2 * ay, 1, usage);
         render_pass(enc, &canvas.create_view(&Default::default()), None, wgpu::LoadOp::Clear(clear), |_| {});
         // `renderWithGpu`: clipping-mask layers are drawn by the layer they clip to, and the rest
         // sorted by z, farthest first, in a stable sort. A mask or exclude layer on top stays on top.
@@ -397,7 +429,7 @@ impl Renderer {
             return Ok(canvas);
         }
         // `OT2.N` draws the frame from the middle of the larger target.
-        let out = new_texture(&self.device, w, h, 1, usage);
+        let out = self.scratch(enc, w, h, 1, usage);
         let from = wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: ax, y: ay, z: 0 }, ..canvas.as_image_copy() };
         enc.copy_texture_to_texture(from, out.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
         Ok(out)
@@ -468,7 +500,7 @@ impl Renderer {
                 // Each copy of a drawing is its own `DrawingElementTypeImpl.render`, in order.
                 let textures: Vec<_> = copies.iter().map(|(marks, o)| self.draw_marks(enc, marks, *o, w, h, off)).collect();
                 let mut textures = textures.into_iter();
-                let first = textures.next().unwrap_or_else(|| new_texture(&self.device, w, h, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING));
+                let first = textures.next().unwrap_or_else(|| self.scratch(enc, w, h, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING));
                 let view = first.create_view(&Default::default());
                 for t in textures {
                     self.composite(enc, &t, &view, 1.0, NORMAL);
@@ -486,7 +518,7 @@ impl Renderer {
         let out = self.run_effects(enc, &layer, scene, assets, at.ms, content, canvas, off, skipped);
         let out_view = out.create_view(&Default::default());
         for j in clips {
-            let clip = new_texture(&self.device, w, h, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+            let clip = self.scratch(enc, w, h, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
             self.draw_element(enc, scene, assets, at, j, margin, &clip, canvas, skipped)?;
             self.composite(enc, &clip, &out_view, 1.0, CLIP);
         }
@@ -562,7 +594,7 @@ impl Renderer {
             return out;
         }
         // `DrawingElementTypeImpl.render` draws its strokes in a layer composited with this opacity.
-        let faded = new_texture(&self.device, w, h, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let faded = self.scratch(enc, w, h, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         self.composite(enc, &out, &faded.create_view(&Default::default()), opacity, NORMAL);
         faded
     }
@@ -571,9 +603,9 @@ impl Renderer {
     /// moved by `off` pixels.
     fn draw_geos(&self, enc: &mut wgpu::CommandEncoder, draws: &[Draw], w: u32, h: u32, off: [f32; 2], samples: u32, scale: [f32; 2]) -> wgpu::Texture {
         use wgpu::TextureUsages as U;
-        let out = new_texture(&self.device, w, h, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let out = self.scratch(enc, w, h, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let ov = out.create_view(&Default::default());
-        let msaa = (samples > 1).then(|| new_texture(&self.device, w, h, samples, U::RENDER_ATTACHMENT).create_view(&Default::default()));
+        let msaa = (samples > 1).then(|| self.scratch(enc, w, h, samples, U::RENDER_ATTACHMENT).create_view(&Default::default()));
         let to_ndc = |v: &Vertex| Vertex { pos: [(v.pos[0] * scale[0] + off[0]) / w as f32 * 2.0 - 1.0, 1.0 - (v.pos[1] * scale[1] + off[1]) / h as f32 * 2.0], ..*v };
         let bufs: Vec<_> = draws
             .iter()
@@ -763,7 +795,7 @@ impl Renderer {
             return content;
         }
         let comp = entries.iter().any(|e| e.def.params.iter().any(|p| matches!(p.kind, ParamKind::Texture { src: TexSrc::Comp, .. }))).then(|| {
-            let t = new_texture(&self.device, canvas.width(), canvas.height(), 1, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+            let t = self.scratch(enc, canvas.width(), canvas.height(), 1, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
             enc.copy_texture_to_texture(canvas.as_image_copy(), t.as_image_copy(), canvas.size());
             t
         });
@@ -802,7 +834,7 @@ impl Renderer {
         use wgpu::TextureUsages as U;
         let (w, h) = (input.width(), input.height());
         let usage = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
-        let out = new_texture(&self.device, w, h, 1, usage);
+        let out = self.scratch(enc, w, h, 1, usage);
         let mut buffers: HashMap<&str, wgpu::Texture> = HashMap::new();
         for name in entry.def.passes.iter().filter_map(|p| p.target.as_deref()) {
             let ds = entry.def.params.iter().find_map(|p| match p.kind {
@@ -810,7 +842,7 @@ impl Renderer {
                 _ => None,
             });
             let ds = ds.unwrap_or(1);
-            buffers.entry(name).or_insert_with(|| new_texture(&self.device, (w / ds).max(16), (h / ds).max(16), 1, usage));
+            buffers.entry(name).or_insert_with(|| self.scratch(enc, (w / ds).max(16), (h / ds).max(16), 1, usage));
         }
         let c = &entry.prog;
         for (pi, pass) in entry.def.passes.iter().enumerate() {
@@ -992,12 +1024,16 @@ impl Renderer {
     fn read(&self, mut enc: wgpu::CommandEncoder, canvas: &wgpu::Texture, skipped: Vec<String>) -> Result<Frame, String> {
         let (w, h) = (canvas.width(), canvas.height());
         let padded = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: (padded * h) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let size = (padded * h) as u64;
+        let readback = match self.readback.take() {
+            Some(b) if b.size() == size => b,
+            _ => self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+        };
         enc.copy_texture_to_buffer(
             canvas.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -1017,6 +1053,8 @@ impl Renderer {
         // Mapped memory can be uncached on phone GPUs, where reading it byte by byte is very slow:
         // copy it out in one go first.
         let data = slice.get_mapped_range().map_err(|e| e.to_string())?.to_vec();
+        readback.unmap();
+        *self.readback.borrow_mut() = Some(readback);
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);
         for row in data.chunks(padded as usize) {
             for px in row[..(w * 4) as usize].chunks(4) {
@@ -1068,6 +1106,8 @@ fn builtins(set: &mut impl FnMut(&str, UValue), layer: &Layer, space: &LayerSpac
     set("acVtoRSpace", UValue::F(effects::glsl_mat4(&effects::invert(&to_frame))));
     set("acShowGuides", UValue::Int(0));
 }
+
+type TexKey = (u32, u32, u32, wgpu::TextureUsages);
 
 fn new_texture(device: &wgpu::Device, w: u32, h: u32, samples: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
