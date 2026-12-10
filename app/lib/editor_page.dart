@@ -14,6 +14,7 @@ import 'am_editor_bars.dart';
 import 'am_panels.dart';
 import 'am_timeline.dart';
 import 'am_ui.dart';
+import 'new_project.dart';
 import 'export_page.dart';
 import 'export_result_page.dart';
 import 'core/am_render.dart';
@@ -61,7 +62,7 @@ const _toolTabs = {
     AmSettingTab('ac_ic_skew', 'Skew', 'skew'),
   ],
   AmTool.colorFill: [AmSettingTab('ac_ic_colorfill', 'Color', 'fill_color')],
-  // shortcut: an empty prop turns the keyframe button off; AM keys a whole edge at once.
+  // An empty prop: the tab keys every value of its edge at once, as AM does.
   AmTool.borderShadow: [
     AmSettingTab('ac_ic_stroke_tab', 'Stroke', ''),
     AmSettingTab('ac_ic_border_outline', 'Borders', ''),
@@ -71,12 +72,33 @@ const _toolTabs = {
     AmSettingTab('ac_ic_opacity', 'Opacity', 'opacity'),
     AmSettingTab('ac_ic_blendop', 'Blending', 'opacity'),
   ],
+  AmTool.speed: [AmSettingTab('ac_ic_speed', 'Speed', 'speed')],
+  AmTool.volume: [AmSettingTab('ac_ic_audio', 'Volume', 'gain')],
 };
+
+/// What Reset puts back, for the values with one plain default.
+const _defaults = {
+  'pivot': [0.0, 0.0],
+  'scale': [1.0, 1.0],
+  'skew': [0.0, 0.0],
+  'rotation': [0.0],
+  'opacity': [1.0],
+  'speed': [1.0],
+  'gain': [1.0],
+};
+
+/// The copied layer, kept across projects while the app runs, as AM's clipboard is.
+String? _clip;
+
+/// Values copied with a tool's More menu, by prop.
+Map<String, List<double>>? _copiedValues;
 
 const _toolTitles = {
   AmTool.moveTransform: 'Move & Transform',
   AmTool.colorFill: 'Color & Fill',
   AmTool.borderShadow: 'Border & Shadow',
+  AmTool.speed: 'Speed',
+  AmTool.volume: 'Volume',
   AmTool.blendingOpacity: 'Blending & Opacity',
 };
 
@@ -119,6 +141,13 @@ class _EditorPageState extends State<EditorPage>
 
   /// The border opened in the Borders tab, or null for the list.
   int? _border;
+
+  // Preview modes (AM's right rail): the rail, nearest-pixel scaling, a thirds grid, zoom.
+  bool _rail = false, _pixel = false, _grid = false;
+
+  /// The title set in Project settings.
+  String? _title;
+  double _zoom = 1;
   bool _addOpen = false;
   List<MenuShape>? _menuShapes;
   bool _canUndo = false, _canRedo = false;
@@ -296,7 +325,10 @@ class _EditorPageState extends State<EditorPage>
     final view = _viewPx;
     var scale = view == null
         ? 1.0
-        : math.min(1.0, math.min(view.width / v.width, view.height / v.height));
+        : math.min(
+            1.0,
+            _zoom * math.min(view.width / v.width, view.height / v.height),
+          );
     if (_playing) scale /= _divisor;
     return (
       math.max(1, (v.width * scale).round()),
@@ -594,34 +626,158 @@ class _EditorPageState extends State<EditorPage>
     });
   }
 
-  void _toggleKeyframe(Layer l, String prop) {
-    final state = l.props[prop];
-    if (state == null) return;
-    final here = _keyHere(l, state);
-    _edit(
-      !state.keyed
-          ? {
-              'op': 'set_keyed',
-              'path': l.path,
-              'prop': prop,
-              'keyed': true,
-              'at': _t(l),
-            }
-          : here >= 0
-          ? {
-              'op': 'remove_keyframe',
-              'path': l.path,
-              'prop': prop,
-              'index': here,
-            }
-          : {
-              'op': 'set_value',
-              'path': l.path,
-              'prop': prop,
-              'value': state.value,
-              'at': _t(l),
-            },
+  /// Keys [props] together: the first decides, as AM's tools key all their values at once.
+  void _toggleKeyframes(Layer l, List<String> props) {
+    final first = l.props[props.first];
+    if (first == null) return;
+    final here = _keyHere(l, first);
+    _edit({
+      'op': 'batch',
+      'ops': [
+        for (final p in props)
+          if (l.props[p] case final s?)
+            if (!first.keyed)
+              {
+                'op': 'set_keyed',
+                'path': l.path,
+                'prop': p,
+                'keyed': true,
+                'at': _t(l),
+              }
+            else if (here < 0)
+              {
+                'op': s.keyed ? 'set_value' : 'set_keyed',
+                'path': l.path,
+                'prop': p,
+                if (s.keyed) 'value': s.value else 'keyed': true,
+                'at': _t(l),
+              }
+            else if (_keyHere(l, s) case final i when i >= 0)
+              {'op': 'remove_keyframe', 'path': l.path, 'prop': p, 'index': i},
+      ],
+    });
+  }
+
+  void _setValues(Layer l, Map<String, List<double>> values) => _edit({
+    'op': 'batch',
+    'ops': [
+      for (final MapEntry(key: p, value: value) in values.entries)
+        if (l.props[p] case final s?)
+          {
+            'op': 'set_value',
+            'path': l.path,
+            'prop': p,
+            'value': value,
+            'at': _keyHere(l, s) >= 0 ? s.keys[_keyHere(l, s)].t : _t(l),
+          },
+    ],
+  });
+
+  /// The values a tool tab keys and copies together.
+  List<String> _keyProps(Layer l, AmSettingTab tab) {
+    if (tab.prop.isNotEmpty) return [tab.prop];
+    final borders = (l.edges['borders'] as List?)?.length ?? 0;
+    return switch (tab.tooltip) {
+      'Stroke' => ['stroke.color', 'stroke.size'],
+      'Shadow' => [
+        'shadow.color',
+        'shadow.size',
+        'shadow.opacity',
+        'shadow.offset',
+      ],
+      _ => [
+        for (var i = 0; i < borders; i++)
+          if (_border == null || _border == i) ...[
+            'border.$i.color',
+            'border.$i.size',
+          ],
+      ],
+    };
+  }
+
+  /// The layers in the same list as the one at [path].
+  List<Layer> _siblings(List<int> path) {
+    if (path.length == 1) return _layers;
+    return _find(path.sublist(0, path.length - 1))?.children ?? const [];
+  }
+
+  List<(String, VoidCallback?)> _copyPasteMenu(Layer? l) {
+    final clip = _clip;
+    final parent = l == null
+        ? const <int>[]
+        : l.path.sublist(0, l.path.length - 1);
+    return [
+      if (l != null) ...[
+        ('Duplicate Layer', () => _edit({'op': 'duplicate', 'path': l.path})),
+        (
+          'Copy Layer (including style)',
+          () async {
+            _clip = await _call((v) => v.copy(l.path));
+            _message('Layer copied');
+          },
+        ),
+      ],
+      if (clip != null) ...[
+        (
+          'Paste Layer',
+          () => _edit({'op': 'paste', 'parent': parent, 'xml': clip}),
+        ),
+        if (l != null) ('Paste Style…', () => _pasteStyle(l, clip)),
+      ],
+      // shortcut: AM's Select All Layers and Save Preset need multi-select and presets.
+      if (l == null && clip == null) ('Select a layer to copy it', null),
+    ];
+  }
+
+  Future<void> _pasteStyle(Layer l, String clip) async {
+    const parts = {
+      'color_fill': 'Color & Fill',
+      'border_shadow': 'Border & Shadow',
+      'blending_opacity': 'Blending & Opacity',
+      'transform': 'Move & Transform',
+      'text': 'Text Style',
+      'volume': 'Volume',
+      'effects': 'Effects',
+      'speed': 'Speed',
+    };
+    final picked = await showDialog<Set<String>>(
+      context: context,
+      builder: (_) => _PickDialog(title: 'Paste Style', options: parts),
     );
+    if (picked == null || picked.isEmpty) return;
+    _edit({
+      'op': 'paste_style',
+      'path': l.path,
+      'xml': clip,
+      'parts': picked.toList(),
+    });
+  }
+
+  Future<void> _settings() async {
+    final s = await _call((v) => v.settings());
+    if (!mounted) return;
+    final bg = [for (final c in s['background'] as List) (c as num).toDouble()];
+    String hex(double c) =>
+        (c * 255).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
+    final picked = await showProjectSettingsSheet(context, (
+      title: s['title'] as String,
+      width: s['width'] as int,
+      height: s['height'] as int,
+      fps: (s['fps'] as num).round(),
+      background: '${hex(bg[3])}${hex(bg[0])}${hex(bg[1])}${hex(bg[2])}',
+    ));
+    if (picked == null) return;
+    setState(() => _title = picked.title);
+    final n = int.parse(picked.background, radix: 16);
+    double ch(int shift) => ((n >> shift) & 0xff) / 255;
+    await _edit({
+      'op': 'set_scene',
+      'title': picked.title,
+      'width': picked.width,
+      'height': picked.height,
+      if (picked.fps != (s['fps'] as num).round()) 'fps': picked.fps,
+      'background': [ch(16), ch(8), ch(0), ch(24)],
+    });
   }
 
   void _dragBy(Layer l, String prop, List<double> delta) {
@@ -646,6 +802,27 @@ class _EditorPageState extends State<EditorPage>
     Future<void>.delayed(const Duration(milliseconds: 300), () {
       if (mounted && identical(_drag, d)) setState(() => _drag = null);
     });
+  }
+
+  // shortcut: AM's solo-layer and camera preview modes are left out; they need renderer options.
+  Widget _railButton(
+    String icon,
+    String tooltip,
+    VoidCallback onTap, {
+    Color? color,
+  }) => SizedBox(
+    height: 52,
+    child: AmIconButton(
+      icon: icon,
+      tooltip: tooltip,
+      onPressed: onTap,
+      color: color,
+    ),
+  );
+
+  void _setZoom(double z) {
+    setState(() => _zoom = z.clamp(0.25, 8.0));
+    _show(_ms);
   }
 
   Future<String?> _ask(
@@ -785,11 +962,11 @@ class _EditorPageState extends State<EditorPage>
   }
 
   Widget _navBar() => AmNavBar(
-    title: widget.name.replaceFirst(
-      RegExp(r'\.xml$', caseSensitive: false),
-      '',
-    ),
+    title:
+        _title ??
+        widget.name.replaceFirst(RegExp(r'\.xml$', caseSensitive: false), ''),
     onExit: () => Navigator.of(context).maybePop(),
+    onSettings: _viewer == null ? null : _settings,
     onShare: _viewer == null ? null : _share,
   );
 
@@ -806,6 +983,12 @@ class _EditorPageState extends State<EditorPage>
         onDuplicate: () => _edit({'op': 'duplicate', 'path': l.path}),
         onToggleHidden: () =>
             _edit({'op': 'set_hidden', 'path': l.path, 'hidden': !l.hidden}),
+        parents: [
+          for (final o in _siblings(l.path))
+            if (o.id != l.id) (o.id, o.label),
+        ],
+        onParent: (id) =>
+            _edit({'op': 'set_parent', 'path': l.path, 'parent': id}),
       ),
       (_, final t?) => AmSettingBar(
         title: _toolTitles[t]!,
@@ -825,6 +1008,9 @@ class _EditorPageState extends State<EditorPage>
               onPrevFrame: _ms > 0 ? () => _step(-_frameMs) : null,
               onPlay: _endMs > 0 ? _togglePlay : null,
               onNextFrame: _ms < _endMs ? () => _step(_frameMs) : null,
+              copyPaste: () => _copyPasteMenu(selected),
+              previewOpen: _rail,
+              onPreviewModes: () => setState(() => _rail = !_rail),
             ),
             SizedBox(
               height: 280,
@@ -850,28 +1036,6 @@ class _EditorPageState extends State<EditorPage>
           ],
         ),
         if (selected == null) ...[
-          // shortcut: AM's timeline options menu is not built yet.
-          Positioned(
-            left: 0,
-            bottom: 0,
-            width: 40,
-            height: 40,
-            child: Container(
-              color: AmColors.gradientBottom,
-              padding: const EdgeInsets.all(2.5),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: const Color(0x52000000),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: const AmIconButton(
-                  icon: 'ic_more_vert_white_24dp',
-                  tooltip: 'Timeline options',
-                  onPressed: null,
-                ),
-              ),
-            ),
-          ),
           Positioned(
             right: 6,
             bottom: 6,
@@ -914,6 +1078,7 @@ class _EditorPageState extends State<EditorPage>
                       'path': selected.path,
                       'ms': _ms,
                     }),
+                    onNoAudio: () => _message('This layer has no sound'),
                   )
                 : _toolPanel(selected, tool, v),
           ),
@@ -965,16 +1130,73 @@ class _EditorPageState extends State<EditorPage>
             return const SizedBox.expand();
           },
         ),
-        Center(
-          child: AspectRatio(
-            aspectRatio: v.width / v.height,
-            child: _image == null
-                ? const Center(
-                    child: CircularProgressIndicator(color: AmColors.y1),
-                  )
-                : RawImage(image: _image, fit: BoxFit.contain),
+        ClipRect(
+          child: Center(
+            child: Transform.scale(
+              scale: _zoom,
+              child: AspectRatio(
+                aspectRatio: v.width / v.height,
+                child: _image == null
+                    ? const Center(
+                        child: CircularProgressIndicator(color: AmColors.y1),
+                      )
+                    : CustomPaint(
+                        foregroundPainter: _grid ? const _ThirdsGrid() : null,
+                        child: RawImage(
+                          image: _image,
+                          fit: BoxFit.contain,
+                          filterQuality: _pixel
+                              ? FilterQuality.none
+                              : FilterQuality.medium,
+                        ),
+                      ),
+              ),
+            ),
           ),
         ),
+        if (_rail)
+          Positioned(
+            right: 0,
+            top: 0,
+            bottom: 0,
+            width: 56,
+            child: ColoredBox(
+              color: AmColors.a9,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _railButton(
+                    _pixel
+                        ? 'ic_viewmode_pixel_preview_on'
+                        : 'ic_viewmode_pixel_preview_off',
+                    'Pixel preview',
+                    () => setState(() => _pixel = !_pixel),
+                  ),
+                  _railButton(
+                    'ic_preview_mode_grid_off',
+                    _grid ? 'Hide grid' : 'Show grid',
+                    () => setState(() => _grid = !_grid),
+                    color: _grid ? AmColors.y1 : null,
+                  ),
+                  const SizedBox(height: 12),
+                  _railButton(
+                    'ic_viewmode_zoom_in',
+                    'Zoom in',
+                    () => _setZoom(_zoom * 1.25),
+                  ),
+                  Text(
+                    '${(_zoom * 100).round()}%',
+                    style: const TextStyle(fontSize: 12, color: AmColors.w1),
+                  ),
+                  _railButton(
+                    'ic_viewmode_zoom_out',
+                    'Zoom out',
+                    () => _setZoom(_zoom / 1.25),
+                  ),
+                ],
+              ),
+            ),
+          ),
         if (_error != null || _skipped.isNotEmpty)
           Positioned(
             left: 8,
@@ -1023,9 +1245,11 @@ class _EditorPageState extends State<EditorPage>
       tabs = tabs.sublist(1);
     }
     final tab = _tab.clamp(0, tabs.length - 1);
-    final prop = tabs[tab].prop;
-    final state = l.props[prop];
+    final props = _keyProps(l, tabs[tab]);
+    final state = props.isEmpty ? null : l.props[props.first];
     final here = state == null ? -1 : _keyHere(l, state);
+    final prop = tabs[tab].prop;
+    final copied = _copiedValues;
     return AmSettingsFrame(
       tabs: tabs,
       tab: tab,
@@ -1035,15 +1259,40 @@ class _EditorPageState extends State<EditorPage>
       }),
       onBack: () => setState(() => _tool = null),
       keyframeHere: here >= 0,
-      onKeyframe: state == null ? null : () => _toggleKeyframe(l, prop),
+      onKeyframe: props.isEmpty
+          ? () => _message('Add a border first')
+          : () => _toggleKeyframes(l, props),
       easing: here >= 0 ? state!.keys[here].easing : null,
       onEasing: (e) => _edit({
-        'op': 'set_easing',
-        'path': l.path,
-        'prop': prop,
-        'index': here,
-        'easing': e,
+        'op': 'batch',
+        'ops': [
+          for (final p in props)
+            if (l.props[p] case final s? when _keyHere(l, s) >= 0)
+              {
+                'op': 'set_easing',
+                'path': l.path,
+                'prop': p,
+                'index': _keyHere(l, s),
+                'easing': e,
+              },
+        ],
       }),
+      more: [
+        if (props.isNotEmpty)
+          (
+            'Copy values',
+            () => _copiedValues = {for (final p in props) p: _value(l, p)},
+          ),
+        if (copied != null && props.every(copied.containsKey))
+          (
+            'Paste values',
+            () => _setValues(l, {for (final p in props) p: copied[p]!}),
+          ),
+        if (_defaults[prop] case final d?)
+          ('Reset', () => _setValue(l, prop, d)),
+        if (prop == 'location')
+          ('Reset', () => _setValue(l, prop, [v.width / 2, v.height / 2, 0])),
+      ],
       child: switch ((tool, tab)) {
         (AmTool.moveTransform, 0) => _moveTab(l, v),
         (AmTool.moveTransform, 1) => _numberTab(
@@ -1069,6 +1318,26 @@ class _EditorPageState extends State<EditorPage>
         },
         (AmTool.blendingOpacity, 0) => _opacityTab(l),
         (AmTool.blendingOpacity, _) => _blendTab(l),
+        (AmTool.speed, _) => _scalarTab(
+          l,
+          'speed',
+          'SPEED',
+          unit: '×',
+          digits: 2,
+          perDp: 0.01,
+          min: 0.1,
+          max: 10,
+        ),
+        (AmTool.volume, _) => _scalarTab(
+          l,
+          'gain',
+          'VOLUME',
+          scale: 100,
+          unit: '%',
+          perDp: 0.005,
+          min: 0,
+          max: 2,
+        ),
       },
     );
   }
@@ -1149,26 +1418,50 @@ class _EditorPageState extends State<EditorPage>
     );
   }
 
-  Widget _opacityTab(Layer l) {
-    final value = _value(l, 'opacity');
-    final o = value.isEmpty ? 1.0 : value[0];
+  Widget _opacityTab(Layer l) => _scalarTab(
+    l,
+    'opacity',
+    'OPACITY',
+    scale: 100,
+    unit: '%',
+    min: 0,
+    max: 1,
+  );
+
+  /// One number: swiping sideways changes it by [perDp] per dp, tapping asks for it. It is
+  /// shown times [scale] with [unit], and kept between [min] and [max].
+  Widget _scalarTab(
+    Layer l,
+    String prop,
+    String caption, {
+    double scale = 1,
+    String unit = '',
+    int digits = 0,
+    double perDp = 0.005,
+    required double min,
+    required double max,
+  }) {
+    final value = _value(l, prop);
+    final x = value.isEmpty ? 0.0 : value[0];
+    final title =
+        '${caption[0]}${caption.substring(1).toLowerCase()}${unit == '%' ? ' (%)' : ''}';
     return AmTrackpad(
       guide: 'Swipe here to adjust',
       onPan: (d) {
-        final now = _value(l, 'opacity');
+        final now = _value(l, prop);
         if (now.isEmpty) return;
         setState(
-          () => _drag = ('opacity', [(now[0] + d.dx * 0.005).clamp(0.0, 1.0)]),
+          () => _drag = (prop, [(now[0] + d.dx * perDp).clamp(min, max)]),
         );
       },
       onPanEnd: () => _dragEnd(l),
       top: AmValueBoxes(
         groups: [
-          [('OPACITY', '${_number(o * 100, 0)}%')],
+          [(caption, '${_number(x * scale, digits)}$unit')],
         ],
         onEdit: (_, _) async {
-          final x = await _askNumber('Opacity (%)', o * 100);
-          if (x != null) _setValue(l, 'opacity', [(x / 100).clamp(0.0, 1.0)]);
+          final n = await _askNumber(title, x * scale);
+          if (n != null) _setValue(l, prop, [(n / scale).clamp(min, max)]);
         },
       ),
     );
@@ -1704,5 +1997,80 @@ class _Dot extends StatelessWidget {
       shape: BoxShape.circle,
       border: Border.all(color: AmColors.s1),
     ),
+  );
+}
+
+/// Lines at the thirds of the frame, for Preview modes' grid.
+class _ThirdsGrid extends CustomPainter {
+  const _ThirdsGrid();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()
+      ..color = const Color(0x99ffffff)
+      ..strokeWidth = 1;
+    for (var i = 1; i < 3; i++) {
+      canvas.drawLine(
+        Offset(size.width * i / 3, 0),
+        Offset(size.width * i / 3, size.height),
+        p,
+      );
+      canvas.drawLine(
+        Offset(0, size.height * i / 3),
+        Offset(size.width, size.height * i / 3),
+        p,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ThirdsGrid old) => false;
+}
+
+/// Checkboxes for the options; pops with the ticked keys.
+class _PickDialog extends StatefulWidget {
+  const _PickDialog({required this.title, required this.options});
+
+  final String title;
+  final Map<String, String> options;
+
+  @override
+  State<_PickDialog> createState() => _PickDialogState();
+}
+
+class _PickDialogState extends State<_PickDialog> {
+  late final _picked = {...widget.options.keys};
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    backgroundColor: AmColors.s8,
+    title: Text(widget.title, style: const TextStyle(color: AmColors.w1)),
+    content: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final MapEntry(:key, :value) in widget.options.entries)
+            CheckboxListTile(
+              value: _picked.contains(key),
+              activeColor: AmColors.y1,
+              checkColor: AmColors.a11,
+              title: Text(value, style: const TextStyle(color: AmColors.w1)),
+              onChanged: (on) => setState(
+                () => on == true ? _picked.add(key) : _picked.remove(key),
+              ),
+            ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel', style: TextStyle(color: AmColors.w1)),
+      ),
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(_picked),
+        child: const Text('Paste', style: TextStyle(color: AmColors.y1)),
+      ),
+    ],
   );
 }

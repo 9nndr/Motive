@@ -28,6 +28,10 @@ pub enum Prop {
     Opacity,
     /// `[r, g, b, a]`, each 0..1
     FillColor,
+    /// `[speed]`, 1 is normal.
+    Speed,
+    /// `[volume]`, 1 is 100%.
+    Gain,
     /// Color and size on every edge; opacity and offset on the shadow only, as AM writes them.
     Edge(Edge, EdgeField),
 }
@@ -72,6 +76,8 @@ impl TryFrom<String> for Prop {
             "rotation" => Prop::Rotation,
             "opacity" => Prop::Opacity,
             "fill_color" => Prop::FillColor,
+            "speed" => Prop::Speed,
+            "gain" => Prop::Gain,
             _ => {
                 let (edge, field) = s.rsplit_once('.').ok_or(format!("unknown prop `{s}`"))?;
                 let edge = Edge::try_from(edge.to_owned())?;
@@ -124,6 +130,24 @@ pub enum Op {
     /// A new border after the others: AM's white 6 px inside border, switched on.
     AddBorder { path: Vec<i64> },
     RemoveBorder { path: Vec<i64>, index: usize },
+    /// Project settings. `background` is `[r, g, b, a]`; the export size follows the size.
+    SetScene {
+        title: Option<String>,
+        width: Option<i32>,
+        height: Option<i32>,
+        fps: Option<f32>,
+        background: Option<Vec<f32>>,
+    },
+    /// Links a layer to another layer in the same list, or unlinks it (`parent` null).
+    SetParent { path: Vec<i64>, parent: Option<i64> },
+    /// Layers copied with [`copy_xml`], on top of the layers in `parent`, with new ids.
+    Paste { parent: Vec<i64>, xml: String },
+    /// AM's Paste Style: copies `parts` of the first layer in `xml` onto the layer at `path`.
+    /// Parts: `color_fill`, `border_shadow`, `blending_opacity`, `transform`, `text`, `volume`,
+    /// `effects`, `speed`.
+    PasteStyle { path: Vec<i64>, xml: String, parts: Vec<String> },
+    /// Several ops as one undo step, such as keying every value of a shadow at once.
+    Batch { ops: Vec<Op> },
     /// An AM blend mode id such as `normal` or `soft-light`.
     SetBlending { path: Vec<i64>, mode: String },
     /// On a keyframed value, sets the keyframe at `at` (adding one if none is there) and needs
@@ -290,6 +314,8 @@ macro_rules! on_prop {
             Prop::Rotation => { let $k = &mut $e.transform.rotation; $body }
             Prop::Opacity => { let $k = &mut $e.transform.opacity; $body }
             Prop::FillColor => { let $k = &mut $e.fill_color; $body }
+            Prop::Speed => { let $k = &mut $e.speed_map; $body }
+            Prop::Gain => { let $k = &mut $e.gain; $body }
             Prop::Edge(edge, field) => {
                 let d = edge_mut($e, *edge)?;
                 match field {
@@ -426,7 +452,8 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
         Op::Duplicate { path } => {
             let id = max_id(scene) + 1;
             let (list, i) = find(scene, path)?;
-            let copy = SceneElement { id, ..list[i].clone() };
+            let mut copy = list[i].clone();
+            reid(std::slice::from_mut(&mut copy), &mut (id - 1));
             list.insert(i + 1, copy);
         }
         Op::SetLabel { path, label } => element(scene, path)?.label = label.clone(),
@@ -489,6 +516,100 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             }
             e.borders.remove(*index);
         }
+        Op::Batch { ops } => {
+            for op in ops {
+                apply(scene, op)?;
+            }
+        }
+        Op::SetScene { title, width, height, fps, background } => {
+            if let Some(t) = title {
+                scene.title = t.clone();
+            }
+            for (v, field, export) in
+                [(width, &mut scene.width, &mut scene.export_width), (height, &mut scene.height, &mut scene.export_height)]
+            {
+                if let Some(v) = v {
+                    if !(16..=8192).contains(v) {
+                        return Err(format!("size {v} is out of range"));
+                    }
+                    (*field, *export) = (*v, *v);
+                }
+            }
+            if let Some(fps) = fps {
+                if !(1.0..=120.0).contains(fps) {
+                    return Err(format!("{fps} fps is out of range"));
+                }
+                scene.fphs = (fps * 100.0).round() as i32;
+            }
+            if let Some(c) = background {
+                scene.background = Color::from_floats(c).ok_or("background takes [r, g, b, a]")?;
+            }
+        }
+        Op::SetParent { path, parent } => {
+            let (list, i) = find(scene, path)?;
+            if let Some(p) = parent {
+                // Walks up from the new parent; meeting the layer itself would make a loop.
+                let mut at = Some(*p);
+                while let Some(id) = at {
+                    if id == list[i].id {
+                        return Err("a layer cannot be its own parent".into());
+                    }
+                    at = list.iter().find(|e| e.id == id).ok_or(format!("no layer {id} here"))?.parent;
+                }
+            }
+            list[i].parent = *parent;
+        }
+        Op::Paste { parent, xml } => {
+            let clip = read_clip(xml)?;
+            let mut next = max_id(scene);
+            let target = layers(scene, parent)?;
+            let mut pasted = clip.elements;
+            reid(&mut pasted, &mut next);
+            let ids: Vec<i64> = pasted.iter().map(|e| e.id).collect();
+            for e in &mut pasted {
+                // A parent left behind in the other project is not here.
+                e.parent = e.parent.filter(|p| ids.contains(p));
+            }
+            for m in clip.media {
+                if !target.media.iter().any(|t| t.uri == m.uri) {
+                    target.media.push(m);
+                }
+            }
+            target.elements.extend(pasted);
+        }
+        Op::PasteStyle { path, xml, parts } => {
+            let from = read_clip(xml)?.elements.into_iter().next().ok_or("nothing copied")?;
+            let e = element(scene, path)?;
+            for part in parts {
+                match part.as_str() {
+                    "color_fill" => {
+                        (e.fill_color, e.gradient, e.fill_type) =
+                            (from.fill_color.clone(), from.gradient.clone(), from.fill_type);
+                    }
+                    "border_shadow" => {
+                        (e.borders, e.stroke, e.shadow) = (from.borders.clone(), from.stroke.clone(), from.shadow.clone());
+                    }
+                    "blending_opacity" => {
+                        (e.blending, e.transform.opacity) = (from.blending.clone(), from.transform.opacity.clone());
+                    }
+                    "transform" => {
+                        let opacity = e.transform.opacity.clone();
+                        e.transform = Transform { opacity, ..from.transform.clone() };
+                    }
+                    "text" => {
+                        if let (ElementKind::Text(to), ElementKind::Text(t)) = (&mut e.kind, &from.kind) {
+                            // Style only: the words stay.
+                            let content = std::mem::take(&mut to.content);
+                            *to = Text { content, ..t.clone() };
+                        }
+                    }
+                    "volume" => e.gain = from.gain.clone(),
+                    "effects" => e.effects = from.effects.clone(),
+                    "speed" => e.speed_map = from.speed_map.clone(),
+                    other => return Err(format!("unknown style part `{other}`")),
+                }
+            }
+        }
         Op::SetBlending { path, mode } => {
             if !scene::BLEND_MODES.contains(&mode.as_str()) {
                 return Err(format!("unknown blend mode `{mode}`"));
@@ -513,6 +634,37 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
         }
     }
     Ok(())
+}
+
+/// The layer at `path` as a small project of its own, for [`Op::Paste`] and [`Op::PasteStyle`];
+/// it keeps the media list, so pasting into another project finds the files.
+pub fn copy_xml(scene: &Scene, path: &[i64]) -> R<String> {
+    let mut copy = scene.clone();
+    let e = find(&mut copy, path)?;
+    let e = e.0[e.1].clone();
+    let media = copy.media.clone();
+    Ok(write::write_project(&Scene { elements: vec![e], media, ..Scene { title: "clip".into(), ..scene.clone() } }))
+}
+
+fn read_clip(xml: &str) -> R<Scene> {
+    let doc = crate::Document::parse(xml.as_bytes()).map_err(|e| format!("not a copied layer: {e}"))?;
+    Ok(read_project(&doc).map_err(|e| format!("not a copied layer: {}", e.message))?.0)
+}
+
+/// Gives `list` and every layer inside it new ids after `next`, and moves parent links along.
+fn reid(list: &mut [SceneElement], next: &mut i64) {
+    let mut map = std::collections::HashMap::new();
+    for e in list.iter_mut() {
+        *next += 1;
+        map.insert(e.id, *next);
+        e.id = *next;
+        if let ElementKind::Nested { scene, .. } = &mut e.kind {
+            reid(&mut scene.elements, next);
+        }
+    }
+    for e in list.iter_mut() {
+        e.parent = e.parent.map(|p| map.get(&p).copied().unwrap_or(p));
+    }
 }
 
 /// `TrimmingKt.trimStart`: keyframe times are fractions of the layer's span, so they are
@@ -661,6 +813,10 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                 if visual {
                     props.insert("fill_color".into(), prop(&e.fill_color, t));
                 }
+                props.insert("speed".into(), prop(&e.speed_map, t));
+                if kind == "audio" || e.fill_video.is_some() {
+                    props.insert("gain".into(), prop(&e.gain, t));
+                }
                 let mut edges = serde_json::Map::new();
                 if matches!(e.kind, ElementKind::Shape { .. }) {
                     let d = e.stroke.clone().unwrap_or_else(|| EdgeDecoration::default_for(EdgeKind::PathStroke, Direction::Centered));
@@ -699,6 +855,7 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     "blending": e.blending,
                     "props": props,
                     "edges": edges,
+                    "parent": e.parent,
                 });
                 if let ElementKind::Shape { live, .. } = &e.kind {
                     v["live"] = live.is_some().into();
@@ -927,6 +1084,45 @@ mod tests {
             let failed = serde_json::from_str::<Op>(bad).map_or(true, |o| p.apply(&o).is_err());
             assert!(failed, "{bad}");
         }
+    }
+
+    #[test]
+    fn settings_parents_and_paste() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"set_scene","width":720,"height":1280,"fps":24,"background":[1,0,0,1]}"#)).unwrap();
+        assert_eq!((p.scene.width, p.scene.export_height, p.scene.fphs), (720, 1280, 2400));
+        assert!(p.apply(&op(r#"{"op":"set_scene","width":0}"#)).is_err());
+
+        p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"a"}"#)).unwrap();
+        p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"b"}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_parent","path":[9],"parent":8}"#)).unwrap();
+        assert!(p.apply(&op(r#"{"op":"set_parent","path":[8],"parent":9}"#)).is_err(), "a loop");
+        assert!(p.apply(&op(r#"{"op":"set_parent","path":[8],"parent":3}"#)).is_err(), "not a sibling");
+        assert_eq!(outline(&p.scene, 0.0)[0]["parent"], json!(8));
+
+        // The group (7, holding 3) is copied and pasted: every id is new, inside too.
+        let xml = copy_xml(&p.scene, &[7]).unwrap();
+        p.apply(&Op::Paste { parent: vec![], xml: xml.clone() }).unwrap();
+        let top = p.scene.elements.last().unwrap();
+        assert_eq!(top.id, 10);
+        let ElementKind::Nested { scene, .. } = &top.kind else { panic!() };
+        assert_eq!(scene.elements[0].id, 11);
+        p.apply(&op(r#"{"op":"duplicate","path":[10]}"#)).unwrap();
+        let ElementKind::Nested { scene, .. } = &p.scene.elements.last().unwrap().kind else { panic!() };
+        assert_eq!(scene.elements[0].id, 13);
+
+        p.apply(&op(r#"{"op":"set_value","path":[8],"prop":"opacity","value":[0.3]}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_value","path":[8],"prop":"speed","value":[2]}"#)).unwrap();
+        let style = copy_xml(&p.scene, &[8]).unwrap();
+        p.apply(&Op::PasteStyle { path: vec![9], xml: style, parts: vec!["blending_opacity".into(), "speed".into()] })
+            .unwrap();
+        p.apply(&op(r#"{"op":"batch","ops":[{"op":"set_hidden","path":[8],"hidden":true},{"op":"remove","path":[9]}]}"#))
+            .unwrap();
+        assert!(p.apply(&op(r#"{"op":"batch","ops":[{"op":"remove","path":[8]},{"op":"remove","path":[99]}]}"#)).is_err());
+        assert!(p.scene.elements.iter().any(|e| e.id == 8), "a failed batch changes nothing");
+        p.undo();
+        let b = &p.scene.elements.iter().find(|e| e.id == 9).unwrap();
+        assert_eq!((b.transform.opacity.keyframes[0].value, b.speed_map.keyframes[0].value), (0.3, 2.0));
     }
 
     #[test]

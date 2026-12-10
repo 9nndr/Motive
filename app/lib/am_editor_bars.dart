@@ -51,12 +51,13 @@ class AmNavBar extends StatelessWidget {
     super.key,
     required this.title,
     required this.onExit,
+    required this.onSettings,
     required this.onShare,
   });
 
   final String title;
   final VoidCallback onExit;
-  final VoidCallback? onShare;
+  final VoidCallback? onSettings, onShare;
 
   @override
   Widget build(BuildContext context) => SizedBox(
@@ -80,11 +81,10 @@ class AmNavBar extends StatelessWidget {
             ),
           ),
         ),
-        // shortcut: project settings (size, fps, background) have no op in core yet.
-        const AmIconButton(
+        AmIconButton(
           icon: 'ac_ic_settings',
           tooltip: 'Project settings',
-          onPressed: null,
+          onPressed: onSettings,
           color: AmColors.w1,
           width: 40,
         ),
@@ -109,10 +109,18 @@ class AmPlayBar extends StatelessWidget {
     required this.onPrevFrame,
     required this.onPlay,
     required this.onNextFrame,
+    required this.copyPaste,
+    required this.previewOpen,
+    required this.onPreviewModes,
   });
 
   final bool playing;
   final VoidCallback? onUndo, onRedo, onPrevFrame, onPlay, onNextFrame;
+
+  /// The entries of AM's copy and paste menu: a label and its action, or null for a note.
+  final List<(String, VoidCallback?)> Function() copyPaste;
+  final bool previewOpen;
+  final VoidCallback onPreviewModes;
 
   @override
   Widget build(BuildContext context) {
@@ -132,9 +140,36 @@ class AmPlayBar extends StatelessWidget {
             onPlay,
           ),
           cell('ic_edit_nextframe', 'Next frame', onNextFrame),
-          // shortcut: layer copy and paste and the preview modes are not built yet.
-          cell('ic_layer_copy_paste_menu', 'Copy and paste', null),
-          cell('ic_viewmode_panel_close', 'Preview modes', null),
+          Expanded(
+            child: PopupMenuButton<VoidCallback>(
+              tooltip: 'Copy and paste',
+              color: AmColors.s8,
+              onSelected: (f) => f(),
+              itemBuilder: (_) => [
+                for (final (label, f) in copyPaste())
+                  PopupMenuItem(
+                    value: f,
+                    enabled: f != null,
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        color: f == null ? AmColors.s1 : AmColors.w1,
+                      ),
+                    ),
+                  ),
+              ],
+              child: const Center(child: AmIcon('ic_layer_copy_paste_menu')),
+            ),
+          ),
+          Expanded(
+            child: AmIconButton(
+              icon: previewOpen
+                  ? 'ic_viewmode_panel_open'
+                  : 'ic_viewmode_panel_close',
+              tooltip: 'Preview modes',
+              onPressed: onPreviewModes,
+            ),
+          ),
         ],
       ),
     );

@@ -327,4 +327,83 @@ void main() {
     },
     skip: skip != false,
   );
+
+  testWidgets('copies, pastes, links, speeds up and changes the project', (
+    t,
+  ) async {
+    final kept = <String>[];
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect" />',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    Future<void> menu(String tooltip, String item) async {
+      await t.tap(find.byTooltip(tooltip));
+      await t.pumpAndSettle();
+      await t.tap(
+        find.descendant(
+          of: find.byWidgetPredicate((w) => w is PopupMenuItem),
+          matching: find.text(item),
+        ),
+      );
+      await t.pump();
+    }
+
+    await settle(t, () => tip('Hide'));
+    await tapFirstBar(t);
+    await settle(t, () => tip('Speed'));
+    await menu('Copy and paste', 'Copy Layer (including style)');
+    await settle(t, () => shows('Layer copied'));
+    await menu('Copy and paste', 'Paste Layer');
+    await settle(t, () => kept.isNotEmpty);
+    expect(kept.last, contains('id="2" label="box"'));
+
+    // The selected layer (1) links to the pasted one (2), once the layers are read again.
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 300)),
+    );
+    await t.pump();
+    await menu('Parent', 'box');
+    await settle(t, () => kept.length == 2);
+    expect(kept.last, contains('parent="2"'));
+
+    await t.tap(find.byTooltip('Speed'));
+    await t.pump();
+    await t.tap(find.byTooltip('Edit SPEED'));
+    await answer(t, '2');
+    await settle(t, () => kept.length == 3);
+    expect(kept.last, contains('speed'));
+    // The "Layer copied" note covers the bottom row.
+    ScaffoldMessenger.of(
+      t.element(find.byType(EditorPage)),
+    ).removeCurrentSnackBar();
+    await t.pump();
+    await menu('More', 'Reset');
+    await settle(t, () => kept.length == 4);
+
+    await t.tap(find.byTooltip('Back').first);
+    await t.pump();
+    await t.tap(find.byTooltip('Back to layers'));
+    await t.pump();
+    await t.tap(find.byTooltip('Project settings'));
+    await settle(t, () => shows('APPLY'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('APPLY'));
+    await settle(t, () => kept.length == 5);
+    // The 40 × 20 scene matches no preset, so Apply keeps its own size.
+    expect(kept.last, contains('width="40" height="20"'));
+
+    await t.tap(find.byTooltip('Preview modes'));
+    await t.pump();
+    await t.tap(find.byTooltip('Zoom in'));
+    await t.pump();
+    expect(find.text('125%'), findsOneWidget);
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
 }

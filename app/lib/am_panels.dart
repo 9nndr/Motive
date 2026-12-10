@@ -12,7 +12,14 @@ const _p6 = Color(0xff9d9fa5);
 const _subPanelBg = Color(0x1affffff);
 
 /// The tools a layer's panel opens.
-enum AmTool { moveTransform, colorFill, borderShadow, blendingOpacity }
+enum AmTool {
+  moveTransform,
+  colorFill,
+  borderShadow,
+  blendingOpacity,
+  speed,
+  volume,
+}
 
 /// The 42 dp bar that replaces the project bar while a layer is selected
 /// (fragment_element_actionbar.xml).
@@ -25,10 +32,18 @@ class AmElementBar extends StatelessWidget {
     required this.onDelete,
     required this.onDuplicate,
     required this.onToggleHidden,
+    required this.parents,
+    required this.onParent,
   });
 
   final Layer layer;
   final VoidCallback onBack, onRename, onDelete, onDuplicate, onToggleHidden;
+
+  /// The layers this one can link to: id and label.
+  final List<(int, String)> parents;
+
+  /// Called with the new parent's id, or null to unlink.
+  final ValueChanged<int?> onParent;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -66,12 +81,34 @@ class AmElementBar extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 5),
-        // shortcut: layer parenting has no op in core yet.
-        const AmIconButton(
-          icon: 'ic_layer_parent',
+        // layer_parent_menu_popup.xml: None, then the other layers.
+        PopupMenuButton<int>(
           tooltip: 'Parent',
-          onPressed: null,
-          width: 40,
+          color: AmColors.s8,
+          onSelected: (id) => onParent(id < 0 ? null : id),
+          itemBuilder: (_) => [
+            for (final (id, label) in [(-1, 'None'), ...parents])
+              PopupMenuItem(
+                value: id,
+                child: Text(
+                  label.isEmpty ? '(Unnamed Layer)' : label,
+                  style: TextStyle(
+                    color: id == (layer.parent ?? -1)
+                        ? AmColors.y1
+                        : AmColors.w1,
+                  ),
+                ),
+              ),
+          ],
+          child: SizedBox(
+            width: 40,
+            child: Center(
+              child: AmIcon(
+                'ic_layer_parent',
+                color: layer.parent != null ? AmColors.y1 : null,
+              ),
+            ),
+          ),
         ),
         const SizedBox(width: 6),
         AmIconButton(
@@ -183,6 +220,7 @@ class AmElementPanel extends StatelessWidget {
     required this.onTrimStart,
     required this.onTrimEnd,
     required this.onSplit,
+    required this.onNoAudio,
   });
 
   final Layer layer;
@@ -190,7 +228,7 @@ class AmElementPanel extends StatelessWidget {
   /// Whether the playhead is inside the layer, where AM offers trimming.
   final bool inRange;
   final ValueChanged<AmTool> onTool;
-  final VoidCallback onTrimStart, onTrimEnd, onSplit;
+  final VoidCallback onTrimStart, onTrimEnd, onSplit, onNoAudio;
 
   @override
   Widget build(BuildContext context) {
@@ -220,12 +258,12 @@ class AmElementPanel extends StatelessWidget {
             height: 38,
             child: Row(
               children: [
-                // shortcut: speed and the audio panel have no op in core yet.
-                const Expanded(
+                Expanded(
                   child: _PanelButton(
                     icon: 'ac_ic_speed',
                     label: null,
-                    onPressed: null,
+                    tooltip: 'Speed',
+                    onPressed: () => onTool(AmTool.speed),
                   ),
                 ),
                 gap,
@@ -265,13 +303,22 @@ class AmElementPanel extends StatelessWidget {
                   ),
                 ),
                 gap,
-                const Expanded(
-                  child: _PanelButton(
-                    icon: 'ic_no_audio',
-                    label: null,
-                    iconSize: 22,
-                    onPressed: null,
-                  ),
+                Expanded(
+                  child: layer.props.containsKey('gain')
+                      ? _PanelButton(
+                          icon: 'ac_ic_audio',
+                          label: null,
+                          tooltip: 'Volume',
+                          iconSize: 22,
+                          onPressed: () => onTool(AmTool.volume),
+                        )
+                      : _PanelButton(
+                          icon: 'ic_no_audio',
+                          label: null,
+                          tooltip: 'No audio',
+                          iconSize: 22,
+                          onPressed: onNoAudio,
+                        ),
                 ),
               ],
             ),
@@ -412,6 +459,7 @@ class AmSettingsFrame extends StatelessWidget {
     required this.onKeyframe,
     required this.easing,
     required this.onEasing,
+    required this.more,
     required this.child,
   });
 
@@ -427,6 +475,9 @@ class AmSettingsFrame extends StatelessWidget {
   /// The easing of the keyframe at the playhead, or null.
   final String? easing;
   final ValueChanged<String> onEasing;
+
+  /// The tool's overflow menu: a label and its action each.
+  final List<(String, VoidCallback)> more;
   final Widget child;
 
   @override
@@ -480,12 +531,23 @@ class AmSettingsFrame extends StatelessWidget {
                 ),
               ),
             ),
-            // shortcut: AM's tool overflow menu (copy values, reset) is not built yet.
-            const AmIconButton(
-              icon: 'ac_ic_overflow_horiz',
+            PopupMenuButton<VoidCallback>(
               tooltip: 'More',
-              onPressed: null,
-              color: AmColors.w1,
+              color: AmColors.s8,
+              onSelected: (f) => f(),
+              itemBuilder: (_) => [
+                for (final (label, f) in more)
+                  PopupMenuItem(
+                    value: f,
+                    child: Text(
+                      label,
+                      style: const TextStyle(color: AmColors.w1),
+                    ),
+                  ),
+              ],
+              child: const Center(
+                child: AmIcon('ac_ic_overflow_horiz', color: AmColors.w1),
+              ),
             ),
           ]),
           Container(width: 0.7, color: AmColors.a11),

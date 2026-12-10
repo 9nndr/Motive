@@ -62,6 +62,9 @@ fn state(p: &Project) -> Value {
     json!({
         "ok": true,
         "duration_ms": duration_ms(&p.scene),
+        "width": p.scene.width,
+        "height": p.scene.height,
+        "fphs": p.scene.fphs,
         "can_undo": p.can_undo(),
         "can_redo": p.can_redo(),
     })
@@ -375,8 +378,35 @@ pub unsafe extern "C" fn am_viewer_layers(viewer: *mut Viewer, t_ms: i64) -> *mu
     }
     // SAFETY: guaranteed by the caller.
     let v = unsafe { lock(viewer) };
-    to_c(match catch_unwind(AssertUnwindSafe(|| outline(&v.project.scene, t_ms as f64))) {
-        Ok(layers) => json!({ "ok": true, "layers": layers }),
+    let scene = |s: &am_core::model::Scene| {
+        let c = s.background;
+        json!({ "title": s.title, "width": s.width, "height": s.height, "fps": s.fphs as f64 / 100.0,
+                "background": [c.r, c.g, c.b, c.a] })
+    };
+    to_c(match catch_unwind(AssertUnwindSafe(|| (outline(&v.project.scene, t_ms as f64), scene(&v.project.scene)))) {
+        Ok((layers, scene)) => json!({ "ok": true, "layers": layers, "scene": scene }),
+        Err(_) => error("internal error"),
+    })
+}
+
+/// The layer at `path` (a JSON array of ids) as XML in `xml`, for the `paste` and `paste_style` ops.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `path` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_copy(viewer: *mut Viewer, path: *const c_char) -> *mut c_char {
+    if viewer.is_null() || path.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let (v, path) = (unsafe { lock(viewer) }, unsafe { CStr::from_ptr(path) }.to_string_lossy());
+    let value = catch_unwind(AssertUnwindSafe(|| {
+        let path: Vec<i64> = serde_json::from_str(&path).map_err(|e| e.to_string())?;
+        am_core::model::ops::copy_xml(&v.project.scene, &path)
+    }));
+    to_c(match value {
+        Ok(Ok(xml)) => json!({ "ok": true, "xml": xml }),
+        Ok(Err(e)) => error(e),
         Err(_) => error("internal error"),
     })
 }

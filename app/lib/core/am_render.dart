@@ -79,6 +79,11 @@ final _layers = _lib
       Pointer<Utf8> Function(Pointer<Void>, Int64),
       Pointer<Utf8> Function(Pointer<Void>, int)
     >('am_viewer_layers');
+final _copy = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>)
+    >('am_viewer_copy');
 final _shapes = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>),
@@ -186,8 +191,14 @@ class EditState {
     : durationMs = j['duration_ms'] as int,
       canUndo = j['can_undo'] as bool,
       canRedo = j['can_redo'] as bool,
-      changed = j['changed'] as bool? ?? true;
+      changed = j['changed'] as bool? ?? true,
+      width = j['width'] as int?,
+      height = j['height'] as int?,
+      fphs = j['fphs'] as int?;
   final int durationMs;
+
+  /// The scene's size and frame rate, which Project settings can change.
+  final int? width, height, fphs;
   final bool canUndo, canRedo;
 
   /// False when undo or redo had nothing to do.
@@ -227,6 +238,7 @@ class Layer {
       blending = j['blending'] as String,
       live = j['live'] as bool? ?? false,
       edges = j['edges'] as Map<String, dynamic>? ?? const {},
+      parent = j['parent'] as int?,
       props = {
         for (final e in (j['props'] as Map<String, dynamic>).entries)
           e.key: PropState(e.value as Map<String, dynamic>),
@@ -247,6 +259,9 @@ class Layer {
   /// `stroke` (shapes) and `shadow` with `enabled`; `borders`, each with `enabled` and
   /// `direction`. Only on layers AM gives a Border & Shadow panel.
   final Map<String, dynamic> edges;
+
+  /// The id of the layer this one is linked to, in the same list.
+  final int? parent;
   final List<Layer> children;
 
   int get id => path.last;
@@ -265,7 +280,7 @@ class Viewer {
 
   // The native pointer as an int, so it can cross into background isolates.
   final int _address;
-  final int width, height, fphs;
+  int width, height, fphs;
 
   /// The phone media (`content://`) the project names, to open and hand to [mediaFile].
   final List<String> deviceMedia;
@@ -340,6 +355,9 @@ class Viewer {
       }
     });
     durationMs = s.durationMs;
+    width = s.width ?? width;
+    height = s.height ?? height;
+    fphs = s.fphs ?? fphs;
     return s;
   }
 
@@ -350,6 +368,9 @@ class Viewer {
       () => EditState(_take(_undo(Pointer.fromAddress(address), redo))),
     );
     durationMs = s.durationMs;
+    width = s.width ?? width;
+    height = s.height ?? height;
+    fphs = s.fphs ?? fphs;
     return s;
   }
 
@@ -371,6 +392,30 @@ class Viewer {
                 as List)
           Layer(l as Map<String, dynamic>),
       ],
+    );
+  }
+
+  /// The layer at [path] as XML, for the `paste` and `paste_style` ops.
+  Future<String> copy(List<int> path) {
+    final address = _address;
+    final json = jsonEncode(path);
+    return Isolate.run(() {
+      final p = json.toNativeUtf8();
+      try {
+        return _take(_copy(Pointer.fromAddress(address), p))['xml'] as String;
+      } finally {
+        malloc.free(p);
+      }
+    });
+  }
+
+  /// Project settings: `title`, `width`, `height`, `fps` and `background` (`[r, g, b, a]`).
+  Future<Map<String, dynamic>> settings() {
+    final address = _address;
+    return Isolate.run(
+      () =>
+          _take(_layers(Pointer.fromAddress(address), 0))['scene']
+              as Map<String, dynamic>,
     );
   }
 

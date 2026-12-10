@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -66,21 +67,49 @@ abstract final class _C {
   static const caption = Color(0xff6b6d76);
 }
 
-/// AM's New Project sheet (create_project_fragment.xml). Pops with the new project, or null.
-/// shortcut: AM's Element type and custom size are left out; add them when a project needs them.
+/// A project's title, size, frame rate and `AARRGGBB` background.
+typedef ProjectSettings = ({
+  String title,
+  int width,
+  int height,
+  int fps,
+  String background,
+});
+
+/// AM's New Project sheet (create_project_fragment.xml), or with [current] its Project
+/// Settings. Pops with the chosen settings, or null.
+/// shortcut: AM's Element type, custom size, precompose and retiming are left out; add them
+/// when a project needs them.
 class NewProjectSheet extends StatefulWidget {
-  const NewProjectSheet({super.key});
+  const NewProjectSheet({super.key, this.current});
+
+  final ProjectSettings? current;
 
   @override
   State<NewProjectSheet> createState() => _NewProjectSheetState();
 }
 
 class _NewProjectSheetState extends State<NewProjectSheet> {
-  final _title = TextEditingController(text: 'New Project');
-  var _ratio = newProjectRatios.first;
-  var _resolution = 1080;
-  var _fps = 30;
-  var _background = 'Black';
+  late final ProjectSettings? _now = widget.current;
+  late final _title = TextEditingController(text: _now?.title ?? 'New Project');
+
+  // Null while a project's own size matches no preset: it is kept until a ratio is picked.
+  late (int, int)? _ratio = _now == null
+      ? newProjectRatios.first
+      : newProjectRatios
+            .where((r) => r.$1 * _now.height == r.$2 * _now.width)
+            .firstOrNull;
+  late var _resolution = _now == null
+      ? 1080
+      : math.min(_now.width, _now.height);
+  late var _fps = _now?.fps ?? 30;
+  late var _background = _now == null
+      ? 'Black'
+      : newProjectBackgrounds.entries
+                .where((e) => e.value == _now.background)
+                .firstOrNull
+                ?.key ??
+            '#${_now.background.toUpperCase()}';
 
   @override
   void dispose() {
@@ -88,24 +117,40 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
     super.dispose();
   }
 
+  Map<String, String> get _backgrounds => {
+    ...newProjectBackgrounds,
+    if (!newProjectBackgrounds.containsKey(_background))
+      _background: _background.substring(1).toLowerCase(),
+  };
+
+  (int, int) get _size {
+    final r = _ratio, now = _now;
+    if (r != null || now == null) return newProjectSize(r!, _resolution);
+    // The project's own shape, with the short side at the resolution.
+    final short = math.min(now.width, now.height);
+    return (
+      (now.width * _resolution / short).round(),
+      (now.height * _resolution / short).round(),
+    );
+  }
+
   void _create() {
     final title = _title.text.trim().isEmpty
         ? 'New Project'
         : _title.text.trim();
-    final (w, h) = newProjectSize(_ratio, _resolution);
-    final xml = newProjectXml(
+    final (w, h) = _size;
+    Navigator.of(context).pop((
       title: title,
       width: w,
       height: h,
       fps: _fps,
-      background: newProjectBackgrounds[_background]!,
-    );
-    Navigator.of(context).pop(PickedProject('$title.xml', utf8.encode(xml)));
+      background: _backgrounds[_background]!,
+    ));
   }
 
   @override
   Widget build(BuildContext context) {
-    final (w, h) = newProjectSize(_ratio, _resolution);
+    final (w, h) = _size;
     const label = TextStyle(fontSize: 15, color: _C.a2);
     Widget row(Widget left, Widget field) => Padding(
       padding: const EdgeInsets.only(bottom: 16),
@@ -185,7 +230,11 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                     _Dropdown<int>(
                       label: 'Resolution',
                       value: _resolution,
-                      items: newProjectResolutions,
+                      items: {
+                        ...newProjectResolutions,
+                        if (!newProjectResolutions.containsKey(_resolution))
+                          _resolution: '${_resolution}p',
+                      },
                       onSelected: (v) => setState(() => _resolution = v),
                     ),
                   ),
@@ -194,7 +243,9 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                     _Dropdown<int>(
                       label: 'Frame Rate',
                       value: _fps,
-                      items: {for (final f in newProjectFps) f: '$f fps'},
+                      items: {
+                        for (final f in {...newProjectFps, _fps}) f: '$f fps',
+                      },
                       onSelected: (v) => setState(() => _fps = v),
                     ),
                   ),
@@ -203,10 +254,9 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                     _Dropdown<String>(
                       label: 'Background',
                       value: _background,
-                      items: {for (final b in newProjectBackgrounds.keys) b: b},
-                      swatch: (b) => Color(
-                        int.parse(newProjectBackgrounds[b]!, radix: 16),
-                      ),
+                      items: {for (final b in _backgrounds.keys) b: b},
+                      swatch: (b) =>
+                          Color(int.parse(_backgrounds[b]!, radix: 16)),
                       onSelected: (v) => setState(() => _background = v),
                     ),
                   ),
@@ -222,7 +272,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                           fontSize: 17,
                         ),
                       ),
-                      child: const Text('CREATE PROJECT'),
+                      child: Text(_now == null ? 'CREATE PROJECT' : 'APPLY'),
                     ),
                   ),
                   const SizedBox(height: 36),
@@ -367,13 +417,29 @@ class _Dropdown<T> extends StatelessWidget {
 }
 
 /// Opens the sheet in AM's look: W4 with 20 dp top corners.
-Future<PickedProject?> showNewProjectSheet(BuildContext context) =>
-    showModalBottomSheet<PickedProject>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: _C.w4,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (_) => const NewProjectSheet(),
-    );
+Future<PickedProject?> showNewProjectSheet(BuildContext context) async {
+  final s = await showProjectSettingsSheet(context);
+  if (s == null) return null;
+  final xml = newProjectXml(
+    title: s.title,
+    width: s.width,
+    height: s.height,
+    fps: s.fps,
+    background: s.background,
+  );
+  return PickedProject('${s.title}.xml', utf8.encode(xml));
+}
+
+/// The New Project sheet, or AM's Project Settings with [current].
+Future<ProjectSettings?> showProjectSettingsSheet(
+  BuildContext context, [
+  ProjectSettings? current,
+]) => showModalBottomSheet<ProjectSettings>(
+  context: context,
+  isScrollControlled: true,
+  backgroundColor: _C.w4,
+  shape: const RoundedRectangleBorder(
+    borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+  ),
+  builder: (_) => NewProjectSheet(current: current),
+);
