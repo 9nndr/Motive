@@ -1,11 +1,18 @@
-//! Video fill frames, decoded with the `ffmpeg` and `ffprobe` command-line tools.
-// shortcut: needs ffmpeg and ffprobe on PATH, so desktop only; the Android app would decode with
-// MediaCodec. Swap in a decoder library when video has to work without them.
+//! Video fill frames: decoded to YUV 4:2:0 by the platform (the `ffmpeg` and `ffprobe` command-line
+//! tools on the desktop, MediaCodec on Android), then turned into RGBA here, as Android's external
+//! texture samples them.
 
 use am_core::model::SceneElement;
 use am_core::model::eval::frame_middle_ms;
-use std::path::Path;
-use std::process::Command;
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(not(target_os = "android"))]
+mod desktop;
+#[cfg(target_os = "android")]
+pub use android::{frame, frame_times};
+#[cfg(not(target_os = "android"))]
+pub use desktop::{frame, frame_times};
 
 /// `SceneElementKt.sceneFrameToMediaTimeMillis(el, frame, fphs, 0)`: the media time of scene
 /// frame `frame`, from the frame's middle, held at the trim's end or wrapped when looping. AM's
@@ -19,42 +26,70 @@ pub fn media_ms(e: &SceneElement, frame: i32, fphs: i32) -> i64 {
     (if e.looped { into % length } else { into.min(length) }) + e.in_time as i64
 }
 
-/// The presentation time of every video packet in `file`, in µs, sorted.
-pub fn frame_times(file: &Path) -> Option<Vec<i64>> {
-    let out = Command::new("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"])
-        .arg(file)
-        .output()
-        .ok()?;
-    let mut times: Vec<i64> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.trim().trim_end_matches(',').parse::<f64>().ok())
-        .map(|s| (s * 1e6).round() as i64)
-        .collect();
-    times.sort_unstable();
-    (!times.is_empty()).then_some(times)
-}
-
 /// `RenderEnvironmentImpl.textureForVideoTrack`: the last frame at or before `ms`, or the first.
 pub fn pick(times: &[i64], ms: i64) -> i64 {
     let i = times.partition_point(|&t| t <= ms * 1000);
     times[i.saturating_sub(1)]
 }
 
-/// The frame presented at `pts` µs, decoded and rotated as the file says. Chroma is interpolated
-/// bilinearly, as Android's external texture samples it; ffmpeg's default repeats each chroma
-/// sample, which left 3 px wider steps at color edges (exp-019).
-pub fn frame(file: &Path, pts: i64) -> Option<image::RgbaImage> {
-    // Half a millisecond early: ffmpeg drops frames before the seek point, and `pts_time` is rounded.
-    let seek = format!("{:.6}", (pts - 500).max(0) as f64 / 1e6);
-    let out = Command::new("ffmpeg")
-        .args(["-v", "error", "-ss", &seek, "-i"])
-        .arg(file)
-        .args(["-vf", "scale=flags=bilinear+full_chroma_int+accurate_rnd,format=rgba"])
-        .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"])
-        .output()
-        .ok()?;
-    Some(image::load_from_memory(&out.stdout).ok()?.into_rgba8())
+/// One decoded 4:2:0 picture. Chroma samples of a row sit `chroma_step` bytes apart: 1 for planar
+/// (I420), 2 for interleaved (NV12, with `v` one byte after `u`).
+pub struct Yuv<'a> {
+    pub width: usize,
+    pub height: usize,
+    pub y: &'a [u8],
+    pub y_stride: usize,
+    pub u: &'a [u8],
+    pub v: &'a [u8],
+    pub chroma_stride: usize,
+    pub chroma_step: usize,
+    /// BT.709 rather than BT.601 coefficients.
+    pub bt709: bool,
+    /// Full range (0-255) rather than limited (16-235 luma, 16-240 chroma).
+    pub full_range: bool,
+}
+
+/// RGBA of `p`, turned `rotation` degrees clockwise. Chroma is interpolated bilinearly between
+/// sample centres, as a GPU samples a half-size chroma plane; repeating each chroma sample left
+/// 3 px wider steps at colour edges (exp-019).
+pub fn to_rgba(p: &Yuv, rotation: i32) -> image::RgbaImage {
+    let (w, h) = (p.width, p.height);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let chroma = |plane: &[u8], x: usize, y: usize| plane[y.min(ch - 1) * p.chroma_stride + x.min(cw - 1) * p.chroma_step] as f32;
+    // A luma pixel's centre in chroma samples: (x + 0.5) / 2 - 0.5.
+    let at = |i: usize, n: usize| {
+        let c = ((i as f32 + 0.5) / 2.0 - 0.5).max(0.0);
+        let i0 = (c as usize).min(n - 1);
+        (i0, (i0 + 1).min(n - 1), c - i0 as f32)
+    };
+    let (kr, kb) = if p.bt709 { (0.2126, 0.0722) } else { (0.299, 0.114) };
+    let kg = 1.0 - kr - kb;
+    let (ys, cs, y0) = if p.full_range { (1.0 / 255.0, 1.0 / 255.0, 0.0) } else { (1.0 / 219.0, 1.0 / 224.0, 16.0) };
+    let mut out = image::RgbaImage::new(w as u32, h as u32);
+    for y in 0..h {
+        let (cy0, cy1, fy) = at(y, ch);
+        for x in 0..w {
+            let (cx0, cx1, fx) = at(x, cw);
+            let bilerp = |plane: &[u8]| {
+                let top = chroma(plane, cx0, cy0) * (1.0 - fx) + chroma(plane, cx1, cy0) * fx;
+                let bottom = chroma(plane, cx0, cy1) * (1.0 - fx) + chroma(plane, cx1, cy1) * fx;
+                top * (1.0 - fy) + bottom * fy
+            };
+            let l = (p.y[y * p.y_stride + x] as f32 - y0) * ys;
+            let (cb, cr) = ((bilerp(p.u) - 128.0) * cs, (bilerp(p.v) - 128.0) * cs);
+            let r = l + 2.0 * (1.0 - kr) * cr;
+            let b = l + 2.0 * (1.0 - kb) * cb;
+            let g = (l - kr * r - kb * b) / kg;
+            let px = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+            out.put_pixel(x as u32, y as u32, image::Rgba([px(r), px(g), px(b), 255]));
+        }
+    }
+    match rotation.rem_euclid(360) {
+        90 => image::imageops::rotate90(&out),
+        180 => image::imageops::rotate180(&out),
+        270 => image::imageops::rotate270(&out),
+        _ => out,
+    }
 }
 
 #[cfg(test)]
@@ -68,5 +103,21 @@ mod tests {
         assert_eq!(pick(&times, 66), 33_333);
         assert_eq!(pick(&times, 67), 66_667);
         assert_eq!(pick(&times, 5000), 100_000);
+    }
+
+    #[test]
+    fn converts_limited_bt709_and_interleaved_chroma() {
+        // 2x2 luma, one chroma sample: limited-range white, then pure red (BT.709: Y 63, Cb 102, Cr 240).
+        let white = Yuv { width: 2, height: 2, y: &[235; 4], y_stride: 2, u: &[128], v: &[128], chroma_stride: 1, chroma_step: 1, bt709: true, full_range: false };
+        assert_eq!(to_rgba(&white, 0).get_pixel(1, 1).0, [255, 255, 255, 255]);
+        let uv = [102, 240];
+        let red = Yuv { width: 2, height: 2, y: &[63; 4], y_stride: 2, u: &uv[..1], v: &uv[1..], chroma_stride: 2, chroma_step: 2, bt709: true, full_range: false };
+        let [r, g, b, _] = to_rgba(&red, 0).get_pixel(0, 0).0;
+        assert!(r >= 253 && g <= 2 && b <= 2, "{r} {g} {b}");
+        // 90 degrees clockwise: a 2x1 picture becomes 1x2, its left pixel on top.
+        let wide = Yuv { width: 2, height: 1, y: &[16, 235], y_stride: 2, u: &[128], v: &[128], chroma_stride: 1, chroma_step: 1, bt709: false, full_range: false };
+        let turned = to_rgba(&wide, 90);
+        assert_eq!((turned.width(), turned.height()), (1, 2));
+        assert_eq!(turned.get_pixel(0, 0).0[0], 0);
     }
 }

@@ -41,6 +41,7 @@ dependencies = [
  "image",
  "lyon_tessellation",
  "naga",
+ "ndk-sys",
  "png",
  "pollster",
  "rquickjs",
