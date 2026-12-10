@@ -1,6 +1,7 @@
 // AM's timeline: TimelineLayoutManager, TimelineBackgroundView and KeyframeView of AM 5.0.273,
 // drawn in Flutter. The playhead stays in the middle and the tracks scroll under it.
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -68,6 +69,7 @@ class AmTimeline extends StatefulWidget {
     required this.ms,
     required this.durationMs,
     required this.fphs,
+    this.thumbs = const {},
     required this.selected,
     required this.onSeek,
     required this.onSelect,
@@ -76,6 +78,9 @@ class AmTimeline extends StatefulWidget {
 
   final List<Layer> layers;
   final int ms, durationMs, fphs;
+
+  /// Header pictures by layer path joined with '/'.
+  final Map<String, ui.Image> thumbs;
   final Layer? selected;
   final ValueChanged<int> onSeek;
   final ValueChanged<Layer> onSelect;
@@ -196,6 +201,7 @@ class _AmTimelineState extends State<AmTimeline> {
                     height: _rowHeight,
                     child: _Header(
                       layer: rows[i],
+                      picture: widget.thumbs[rows[i].path.join('/')],
                       onToggleHidden: () => widget.onToggleHidden(rows[i]),
                     ),
                   ),
@@ -223,23 +229,31 @@ class _AmTimelineState extends State<AmTimeline> {
                 ),
               ),
               Positioned(
+                // ctsBgWidth 70; from ctsTextTopMargin - 1 to the digits' bottom + 5.
                 left: w / 2 - 35,
                 top: 18,
                 width: 70,
-                height: 17,
+                height: 16,
                 child: IgnorePointer(
                   child: Stack(
                     alignment: Alignment.center,
                     children: [
-                      const AmIcon(
-                        'ic_current_time_bg',
-                        width: 70,
-                        height: 17,
-                        fit: BoxFit.fill,
+                      // Stretched to the bounds AM gives it; flutter_svg ignores BoxFit.fill.
+                      const SizedBox.expand(
+                        child: FittedBox(
+                          fit: BoxFit.fill,
+                          child: AmIcon(
+                            'ic_current_time_bg',
+                            width: 69,
+                            height: 18,
+                          ),
+                        ),
                       ),
                       Text(
                         formatTime(widget.ms, widget.fphs),
+                        // AM's currentTimePaint sets no typeface: the system default.
                         style: const TextStyle(
+                          fontFamily: 'Roboto',
                           fontSize: 14,
                           height: 1,
                           color: AmColors.w1,
@@ -287,11 +301,17 @@ class _AmTimelineState extends State<AmTimeline> {
   ];
 }
 
-/// The track header: a pill with the visibility eye and, for layers without pixels, an icon.
+/// The track header: a pill with the visibility eye and the layer's picture, or an icon for
+/// layers without pixels.
 class _Header extends StatelessWidget {
-  const _Header({required this.layer, required this.onToggleHidden});
+  const _Header({
+    required this.layer,
+    required this.picture,
+    required this.onToggleHidden,
+  });
 
   final Layer layer;
+  final ui.Image? picture;
   final VoidCallback onToggleHidden;
 
   @override
@@ -317,15 +337,18 @@ class _Header extends StatelessWidget {
             ),
           ),
         ),
-        if (thumb != null)
+        // trackThumb: 32 dp wide, margins 0.5 dp, padding L4 T2 R8 B2.
+        if (thumb != null || picture != null)
           Positioned(
             right: 8,
-            top: 2,
-            bottom: 2,
+            top: 2.5,
+            bottom: 2.5,
             width: 20,
             child: Opacity(
               opacity: layer.hidden ? 0.6 : 1,
-              child: AmIcon(thumb),
+              child: thumb != null
+                  ? AmIcon(thumb)
+                  : RawImage(image: picture, fit: BoxFit.contain),
             ),
           ),
         Positioned(

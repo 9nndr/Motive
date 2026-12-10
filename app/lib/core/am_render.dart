@@ -59,6 +59,17 @@ final _render = _lib
       ),
       Pointer<Utf8> Function(Pointer<Void>, int, int, int, Pointer<Uint8>, int)
     >('am_viewer_render');
+final _thumbnail = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(
+        Pointer<Void>,
+        Pointer<Utf8>,
+        Uint32,
+        Pointer<Uint8>,
+        Size,
+      ),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Uint8>, int)
+    >('am_viewer_thumbnail');
 final _present = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>, Int64),
@@ -373,6 +384,33 @@ class Viewer {
         );
       } finally {
         malloc.free(buf);
+      }
+    });
+  }
+
+  /// The timeline header's picture of the layer at [path], at most [max] px on its longer side,
+  /// on a background isolate; null when the layer has no area.
+  Future<Frame?> thumbnail(List<int> path, {int max = 256}) {
+    final address = _address, text = jsonEncode(path);
+    return Isolate.run(() {
+      final len = max * max * 4;
+      final buf = malloc<Uint8>(len);
+      final p = text.toNativeUtf8();
+      try {
+        final j = _take(
+          _thumbnail(Pointer.fromAddress(address), p, max, buf, len),
+        );
+        final (w, h) = (j['width'] as int, j['height'] as int);
+        if (w == 0) return null;
+        return Frame(
+          Uint8List.fromList(buf.asTypedList(w * h * 4)),
+          w,
+          h,
+          const [],
+        );
+      } finally {
+        malloc.free(buf);
+        malloc.free(p);
       }
     });
   }

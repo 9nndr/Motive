@@ -252,6 +252,37 @@ pub unsafe extern "C" fn am_viewer_render(viewer: *mut Viewer, t_ms: i64, w: u32
     to_c(value)
 }
 
+/// The timeline header's picture of the layer at `path` (a JSON array of ids), at most `max` px
+/// on its longer side, into `rgba` (premultiplied, `len` >= max * max * 4 bytes). The JSON result
+/// has `width` and `height`, both 0 when the layer has no area.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `path` is null or NUL-terminated;
+/// `rgba` is null or has `len` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_thumbnail(viewer: *mut Viewer, path: *const c_char, max: u32, rgba: *mut u8, len: usize) -> *mut c_char {
+    if viewer.is_null() || path.is_null() || rgba.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let (v, path) = (unsafe { lock(viewer) }, unsafe { CStr::from_ptr(path) }.to_string_lossy());
+    let value = catch_unwind(AssertUnwindSafe(|| {
+        let path: Vec<i64> = serde_json::from_str(&path).map_err(|e| e.to_string())?;
+        v.renderer.thumbnail(&v.project.scene, &v.assets, &path, max)
+    }));
+    to_c(match value {
+        Ok(Ok(None)) => json!({ "ok": true, "width": 0, "height": 0 }),
+        Ok(Ok(Some(frame))) if frame.rgba.len() <= len => {
+            // SAFETY: `rgba` has `len` writable bytes, at least the frame's size.
+            unsafe { std::ptr::copy_nonoverlapping(frame.rgba.as_ptr(), rgba, frame.rgba.len()) };
+            json!({ "ok": true, "width": frame.width, "height": frame.height })
+        }
+        Ok(Ok(Some(frame))) => error(format!("buffer has {len} bytes, thumbnail needs {}", frame.rgba.len())),
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    })
+}
+
 /// Applies one edit, given as the JSON form of `am_core::model::ops::Op`, as one undo step.
 /// The JSON result has `duration_ms`, `can_undo` and `can_redo`. A failed edit changes nothing.
 ///

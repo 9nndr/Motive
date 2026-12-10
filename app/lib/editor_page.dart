@@ -154,6 +154,10 @@ class _EditorPageState extends State<EditorPage>
   Future<void>? _released;
   List<String> _skipped = const [];
   List<Layer> _layers = const [];
+
+  /// The timeline headers' pictures, by layer path joined with '/'.
+  Map<String, ui.Image> _thumbs = const {};
+  int _thumbRound = 0;
   List<int>? _selected;
   AmTool? _tool;
   int _tab = 0;
@@ -231,6 +235,8 @@ class _EditorPageState extends State<EditorPage>
             }
             setState(() => _viewer = v);
             _show(0);
+            _refreshThumbs();
+            _readLoop();
           },
           onError: (Object e) {
             if (!_disposed) setState(() => _error = 'Could not open: $e');
@@ -248,6 +254,9 @@ class _EditorPageState extends State<EditorPage>
     }
     if (_inFlight == 0 && _viewer != null) _close(_viewer!);
     _image?.dispose();
+    for (final t in _thumbs.values) {
+      t.dispose();
+    }
     super.dispose();
   }
 
@@ -284,6 +293,36 @@ class _EditorPageState extends State<EditorPage>
 
   bool get _playing => _ticker.isActive;
 
+  /// AM's `loopingPlay` preference, kept in a file of its own so it outlives the editor.
+  static bool _looping = false;
+  static bool _loopRead = false;
+
+  static Future<File> _loopFile() async =>
+      File('${(await getApplicationSupportDirectory()).path}/looping_play');
+
+  Future<void> _readLoop() async {
+    if (_loopRead) return;
+    _loopRead = true;
+    try {
+      final on = (await _loopFile()).existsSync();
+      if (!_disposed && on != _looping) setState(() => _looping = on);
+    } catch (_) {}
+  }
+
+  void _toggleLoop() {
+    setState(() => _looping = !_looping);
+    final on = _looping;
+    _loopFile()
+        .then((f) async {
+          if (on) {
+            await f.writeAsString('1');
+          } else if (f.existsSync()) {
+            await f.delete();
+          }
+        })
+        .catchError((Object _) {});
+  }
+
   void _togglePlay() {
     if (_viewer == null) return;
     if (_playing) {
@@ -292,7 +331,11 @@ class _EditorPageState extends State<EditorPage>
       _show(_ms);
       return;
     }
-    _playFrom = _ms >= _endMs ? 0 : _ms;
+    _startPlay(_ms >= _endMs ? 0 : _ms);
+  }
+
+  void _startPlay(int from) {
+    _playFrom = from;
     _ticker.start();
     // Without sound (none in the project, or it failed) the ticker keeps the wall clock.
     _call((v) => v.play(_playFrom)).then((_) {
@@ -320,7 +363,12 @@ class _EditorPageState extends State<EditorPage>
     final ms = _viewer?.playMs ?? _playFrom + elapsed.inMilliseconds;
     if (ms >= _endMs) {
       _stopPlay();
-      _show(_endMs);
+      if (_looping && _endMs > 0) {
+        _startPlay(0);
+        _show(0);
+      } else {
+        _show(_endMs);
+      }
       return;
     }
     _show(ms);
@@ -459,6 +507,49 @@ class _EditorPageState extends State<EditorPage>
       _canRedo = s.canRedo;
     });
     _keep();
+    _refreshThumbs();
+  }
+
+  /// Renders every layer's header picture again, as AM does for a changed layer; a newer round
+  /// drops an older one's results.
+  Future<void> _refreshThumbs() async {
+    final round = ++_thumbRound;
+    final next = <String, ui.Image>{};
+    void drop() {
+      for (final t in next.values) {
+        t.dispose();
+      }
+    }
+
+    try {
+      final layers = await _call((v) => v.layers(_ms));
+      final all = <Layer>[];
+      void walk(List<Layer> list) {
+        for (final l in list) {
+          all.add(l);
+          walk(l.children);
+        }
+      }
+
+      walk(layers);
+      for (final l in all) {
+        if (const {'audio', 'null', 'camera'}.contains(l.kind)) continue;
+        if (_disposed || round != _thumbRound) return drop();
+        final frame = await _call((v) => v.thumbnail(l.path));
+        if (frame != null) next[l.path.join('/')] = await frame.toImage();
+      }
+    } catch (_) {
+      // A header without a picture is still usable.
+    }
+    if (_disposed || round != _thumbRound) return drop();
+    final old = _thumbs;
+    setState(() => _thumbs = next);
+    // After this frame, which no longer paints them.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final t in old.values) {
+        t.dispose();
+      }
+    });
   }
 
   /// Hands the edited project to [EditorPage.onChanged], as AM saves after every change.
@@ -1118,6 +1209,7 @@ class _EditorPageState extends State<EditorPage>
   @override
   Widget build(BuildContext context) {
     final viewer = _viewer;
+    _titleScaler = MediaQuery.textScalerOf(context);
     // Back steps out as AM's does: the tool, the layer, the add menu, then the editor.
     return PopScope(
       canPop:
@@ -1143,53 +1235,61 @@ class _EditorPageState extends State<EditorPage>
             surface: AmColors.a9,
           ),
         ),
-        child: Scaffold(
-          backgroundColor: AmColors.a10,
-          body: SafeArea(
-            child: viewer == null
-                ? Column(
-                    children: [
-                      _navBar(),
-                      Expanded(
-                        child: Center(
-                          child: _error != null
-                              ? Padding(
-                                  padding: const EdgeInsets.all(24),
-                                  child: Text(
-                                    _error!,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(color: AmColors.w1),
+        // AM sizes its editor text in dp, which the system font size leaves alone.
+        child: MediaQuery.withNoTextScaling(
+          child: Scaffold(
+            backgroundColor: AmColors.a10,
+            body: SafeArea(
+              child: viewer == null
+                  ? Column(
+                      children: [
+                        _navBar(),
+                        Expanded(
+                          child: Center(
+                            child: _error != null
+                                ? Padding(
+                                    padding: const EdgeInsets.all(24),
+                                    child: Text(
+                                      _error!,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: AmColors.w1,
+                                      ),
+                                    ),
+                                  )
+                                : const Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      CircularProgressIndicator(
+                                        color: AmColors.y1,
+                                      ),
+                                      SizedBox(height: 16),
+                                      Text(
+                                        'Preparing the renderer…',
+                                        style: TextStyle(color: AmColors.w1),
+                                      ),
+                                    ],
                                   ),
-                                )
-                              : const Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    CircularProgressIndicator(
-                                      color: AmColors.y1,
-                                    ),
-                                    SizedBox(height: 16),
-                                    Text(
-                                      'Preparing the renderer…',
-                                      style: TextStyle(color: AmColors.w1),
-                                    ),
-                                  ],
-                                ),
+                          ),
                         ),
-                      ),
-                    ],
-                  )
-                : CallbackShortcuts(
-                    bindings: {
-                      const SingleActivator(LogicalKeyboardKey.space):
-                          _togglePlay,
-                    },
-                    child: Focus(autofocus: true, child: _editor(viewer)),
-                  ),
+                      ],
+                    )
+                  : CallbackShortcuts(
+                      bindings: {
+                        const SingleActivator(LogicalKeyboardKey.space):
+                            _togglePlay,
+                      },
+                      child: Focus(autofocus: true, child: _editor(viewer)),
+                    ),
+            ),
           ),
         ),
       ),
     );
   }
+
+  /// The system font size, for the title: actionBarTextSize is AM's one sp text here.
+  TextScaler _titleScaler = TextScaler.noScaling;
 
   void _leaveGroup() {
     _selected = _scope;
@@ -1210,7 +1310,14 @@ class _EditorPageState extends State<EditorPage>
         : setState(_leaveGroup),
     onSettings: _viewer == null ? null : _settings,
     onShare: _viewer == null ? null : _share,
+    onRename: _scope.isEmpty && _viewer != null ? _renameProject : null,
+    titleScaler: _titleScaler,
   );
+
+  void _renameProject(String title) {
+    setState(() => _title = title);
+    _edit({'op': 'set_scene', 'title': title});
+  }
 
   Widget _editor(Viewer v) {
     final selected = _selected == null ? null : _find(_selected!);
@@ -1246,11 +1353,14 @@ class _EditorPageState extends State<EditorPage>
             Expanded(child: _preview(v)),
             AmPlayBar(
               playing: _playing,
+              looping: _looping,
+              onToggleLoop: _toggleLoop,
               onUndo: _canUndo ? _undo : null,
               onRedo: _canRedo ? () => _undo(redo: true) : null,
-              onPrevFrame: _ms > 0 ? () => _step(-_frameMs) : null,
-              onPlay: _endMs > 0 ? _togglePlay : null,
-              onNextFrame: _ms < _endMs ? () => _step(_frameMs) : null,
+              // AM never dims these; at either end they do nothing.
+              onPrevFrame: () => _step(-_frameMs),
+              onPlay: _togglePlay,
+              onNextFrame: () => _step(_frameMs),
               copyPaste: () => _copyPasteMenu(selected),
               previewOpen: _rail,
               onPreviewModes: () => setState(() => _rail = !_rail),
@@ -1264,6 +1374,7 @@ class _EditorPageState extends State<EditorPage>
                 ms: _ms - base,
                 durationMs: math.max(1, v.durationMs - base),
                 fphs: v.fphs,
+                thumbs: _thumbs,
                 selected: selected,
                 onSeek: (ms) => _seek(ms + base),
                 onSelect: (l) => setState(() {

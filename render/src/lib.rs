@@ -18,7 +18,7 @@ pub mod video;
 
 use am_core::model::eval::{Affine, Env, TransformValue, frame_middle_ms, frame_number, retime_nested};
 use am_core::model::shape::{Direction, DrawingTool, EdgeDecoration, EdgeKind, GradientType, Stroke};
-use am_core::model::{Align, Color, ElementKind, FillType, MediaFillMode, Scene, SceneElement};
+use am_core::model::{Align, Color, ElementKind, FillType, Keyable, MediaFillMode, Scene, SceneElement};
 use effects::{EffectDef, Iterations, LayerSpace, ParamKind, TexSrc, UValue};
 use lyon_tessellation::math::point;
 use lyon_tessellation::path::Path;
@@ -610,6 +610,61 @@ impl Renderer {
     pub fn render_sized(&self, scene: &Scene, assets: &Assets, time_ms: i64, w: u32, h: u32) -> Result<Frame, String> {
         let (enc, canvas, skipped) = self.draw(scene, assets, time_ms, w, h)?;
         self.read(enc, &canvas, skipped)
+    }
+
+    /// The timeline header's picture of the layer at `path` (ids from the root), at most `max` px
+    /// on its longer side, after `VTk.T` with `thumbBounds` "element", AM's default: the layer
+    /// alone on transparent, its transform frozen at 30% of its time with full opacity, centred
+    /// on its own bounds and scaled to 80%. None when it has no area.
+    pub fn thumbnail(&self, scene: &Scene, assets: &Assets, path: &[i64], max: u32) -> Result<Option<Frame>, String> {
+        let mut holder = scene;
+        let mut e = None;
+        for (n, id) in path.iter().enumerate() {
+            let found = holder.elements.iter().find(|x| x.id == *id).ok_or(format!("no layer {id}"))?;
+            if n + 1 < path.len() {
+                let ElementKind::Nested { scene, .. } = &found.kind else { return Err(format!("layer {id} is not a group")) };
+                holder = scene;
+            }
+            e = Some(found);
+        }
+        let Some(e) = e else { return Err("empty path".into()) };
+        let time = match &e.kind {
+            ElementKind::Nested { scene, .. } if scene.thumbnail_time >= 0 => scene.thumbnail_time,
+            _ => 0,
+        };
+        let mut el = e.clone();
+        el.start_time = 0;
+        el.end_time = time + 1000;
+        el.parent = None;
+        let t = &e.transform;
+        el.transform.location = Keyable::constant(t.location.value_at(0.3));
+        el.transform.pivot = Keyable::constant(t.pivot.value_at(0.3));
+        el.transform.scale = Keyable::constant(t.scale.value_at(0.3));
+        el.transform.skew = Keyable::constant(t.skew.value_at(0.3));
+        el.transform.rotation = Keyable::constant(t.rotation.value_at(0.3));
+        el.transform.opacity = Keyable::constant(1.0);
+        // Only effects that are pure shaders.
+        el.effects.retain(|f| assets.effects.get(&f.id).is_some_and(|d| !d.groups.is_empty() && d.scripts.is_empty() && d.external.is_empty()));
+        let mut alone = Scene { elements: vec![el], background: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, ..holder.clone() };
+        let at = At { ms: 500, fphs: alone.fphs, root_fphs: alone.fphs, nested: false };
+        let b = bounds_at(&alone, 0, assets, at);
+        let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
+        let loc = &mut alone.elements[0].transform.location;
+        let p = loc.value_at(0.0);
+        *loc = Keyable::constant([p[0] + bw / 2.0 - (b[0] + b[2]) / 2.0, p[1] + bh / 2.0 - (b[1] + b[3]) / 2.0, p[2]]);
+        let b = bounds_at(&alone, 0, assets, at);
+        let (w, h) = ((b[2] - b[0]).round(), (b[3] - b[1]).round());
+        if !(w >= 1.0 && h >= 1.0) {
+            return Ok(None);
+        }
+        let scale = &mut alone.elements[0].transform.scale;
+        let s = scale.value_at(0.0);
+        *scale = Keyable::constant([s[0] * 0.8, s[1] * 0.8]);
+        (alone.width, alone.height) = (w as i32, h as i32);
+        (alone.export_width, alone.export_height) = (w as i32, h as i32);
+        let k = max as f32 / w.max(h);
+        let (pw, ph) = (((w * k).round() as u32).max(1), ((h * k).round() as u32).max(1));
+        self.render_sized(&alone, assets, time as i64, pw, ph).map(Some)
     }
 
     /// The frame at `time_ms`, `w` x `h` (both even), as the YUV 4:2:0 bytes a video encoder takes:

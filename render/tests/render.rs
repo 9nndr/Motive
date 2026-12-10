@@ -1061,3 +1061,31 @@ fn shape_scripts_run_on_another_thread() {
     let Some(assets) = std::thread::spawn(assets).join().unwrap() else { return };
     assert!(!assets.menu_shapes().unwrap().is_empty());
 }
+
+#[test]
+fn thumbnail_frames_the_layer_alone() {
+    let Some(assets) = assets() else { return };
+    // An 80x40 red rect far off-centre, fading in and moving, under a green one that must not show.
+    let src = br##"<scene width="400" height="400" fps="30" bgcolor="#ff0000ff">
+      <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="200.0,200.0,0.0" /></transform>
+        <fillColor value="#ff00ff00" />
+        <property name="size" type="vec2" value="400.0,400.0" />
+      </shape>
+      <shape id="2" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform>
+          <location><kf t="0" v="300.0,50.0,0.0" /><kf t="1" v="350.0,50.0,0.0" /></location>
+          <opacity><kf t="0" v="0.0" /><kf t="1" v="1.0" /></opacity>
+        </transform>
+        <fillColor value="#ffff0000" />
+        <property name="size" type="vec2" value="40.0,20.0" />
+      </shape>
+    </scene>"##;
+    let (scene, _) = read_project(&Document::parse(src).unwrap()).unwrap();
+    let f = Renderer::new().unwrap().thumbnail(&scene, &assets, &[2], 256).unwrap().unwrap();
+    // The scene is the rect's bounds, which keep their 2:1 shape, scaled up to 256 wide.
+    assert_eq!((f.width, f.height), (256, 128));
+    assert_eq!(f.pixel(128, 64), [255, 0, 0, 255], "centred, at full opacity");
+    assert_eq!(f.pixel(5, 64)[3], 0, "the 80% scale leaves a transparent margin");
+    assert!(Renderer::new().unwrap().thumbnail(&scene, &assets, &[9], 256).is_err());
+}
