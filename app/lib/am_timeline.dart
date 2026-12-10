@@ -70,6 +70,9 @@ class AmTimeline extends StatefulWidget {
     required this.durationMs,
     required this.fphs,
     this.thumbs = const {},
+    this.bookmarks = const [],
+    this.onToggleBookmark,
+    this.onBookmarkMenu,
     required this.selected,
     required this.onSeek,
     required this.onSelect,
@@ -81,6 +84,14 @@ class AmTimeline extends StatefulWidget {
 
   /// Header pictures by layer path joined with '/'.
   final Map<String, ui.Image> thumbs;
+
+  /// The scene's bookmark times, ascending, on this timeline's clock.
+  final List<int> bookmarks;
+
+  /// AM's playheadTouchZone: a tap adds or removes the bookmark at the playhead, a long press
+  /// opens its menu at the given global position.
+  final VoidCallback? onToggleBookmark;
+  final ValueChanged<Offset>? onBookmarkMenu;
   final Layer? selected;
   final ValueChanged<int> onSeek;
   final ValueChanged<Layer> onSelect;
@@ -154,12 +165,39 @@ class _AmTimelineState extends State<AmTimeline> {
 
   void _onTapUp(TapUpDetails d, double width) {
     final p = d.localPosition;
-    if (p.dy < _rulerHeight) return;
+    if (p.dy < _rulerHeight) return _onRulerTap(p.dx, width);
     final row = ((p.dy + _scrollY - _rulerHeight) / _rowHeight).floor();
     if (row < 0 || row >= _rows.length) return;
     final l = _rows[row];
     final x0 = _x(l.startMs, width), x1 = _x(l.endMs, width);
     if (p.dx >= x0 && p.dx <= x1 && p.dx > _headerWidth - 8) widget.onSelect(l);
+  }
+
+  /// EditActivity.m8a: a tap on the ruler goes to the bookmark under it (within 21 dp), else to
+  /// the next bookmark on the right half or the previous one on the left half.
+  void _onRulerTap(double dx, double width) {
+    final marks = widget.bookmarks;
+    if (marks.isEmpty) return;
+    final at = widget.ms + (dx - width / 2) * 1000 / _pps;
+    final near = marks.reduce(
+      (a, b) => (a - at).abs() <= (b - at).abs() ? a : b,
+    );
+    if ((near - at).abs() * _pps / 1000 < 21) return widget.onSeek(near);
+    final ms = widget.ms;
+    final pick = dx > width / 2
+        ? marks
+              .where((m) => m > ms)
+              .fold<int?>(null, (a, m) => a == null || m < a ? m : a)
+        : marks
+              .where((m) => m < ms)
+              .fold<int?>(null, (a, m) => a == null || m > a ? m : a);
+    if (pick != null) widget.onSeek(pick);
+  }
+
+  /// `TimeKt.roundToFrame`: the middle of the frame [ms] falls in.
+  int _frameMid(int ms) {
+    final f = ms * widget.fphs ~/ 100000;
+    return (f * 100000 + 50000) ~/ math.max(1, widget.fphs);
   }
 
   double _x(int ms, double width) => (ms - widget.ms) * _pps / 1000 + width / 2;
@@ -170,6 +208,8 @@ class _AmTimelineState extends State<AmTimeline> {
       final w = box.maxWidth, h = box.maxHeight;
       final rows = _rows;
       final selected = widget.selected != null;
+      final here = _frameMid(widget.ms);
+      final onMark = widget.bookmarks.any((m) => _frameMid(m) == here);
       return ClipRect(
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
@@ -224,6 +264,7 @@ class _AmTimelineState extends State<AmTimeline> {
                       durationMs: widget.durationMs,
                       fphs: widget.fphs,
                       pps: _pps,
+                      bookmarks: widget.bookmarks,
                     ),
                   ),
                 ),
@@ -239,11 +280,13 @@ class _AmTimelineState extends State<AmTimeline> {
                     alignment: Alignment.center,
                     children: [
                       // Stretched to the bounds AM gives it; flutter_svg ignores BoxFit.fill.
-                      const SizedBox.expand(
+                      SizedBox.expand(
                         child: FittedBox(
                           fit: BoxFit.fill,
                           child: AmIcon(
-                            'ic_current_time_bg',
+                            onMark
+                                ? 'ic_current_time_bg_select'
+                                : 'ic_current_time_bg',
                             width: 69,
                             height: 18,
                           ),
@@ -263,6 +306,25 @@ class _AmTimelineState extends State<AmTimeline> {
                   ),
                 ),
               ),
+              // playheadTouchZone: 100 x 38 dp, 5 dp from the top.
+              if (widget.onToggleBookmark != null)
+                Positioned(
+                  left: w / 2 - 50,
+                  top: 5,
+                  width: 100,
+                  height: 38,
+                  child: Semantics(
+                    button: true,
+                    label: onMark ? 'Remove bookmark' : 'Add bookmark',
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: widget.onToggleBookmark,
+                      onLongPressStart: widget.onBookmarkMenu == null
+                          ? null
+                          : (d) => widget.onBookmarkMenu!(d.globalPosition),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
@@ -522,10 +584,12 @@ class _RulerPainter extends CustomPainter {
     required this.durationMs,
     required this.fphs,
     required this.pps,
+    required this.bookmarks,
   });
 
   final int ms, durationMs, fphs;
   final double pps;
+  final List<int> bookmarks;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -559,6 +623,30 @@ class _RulerPainter extends CustomPainter {
         canvas.drawRect(Rect.fromLTRB(x - 0.5, 0, x + 0.5, h), paint);
       }
     }
+    // TLM.dO's bookmarks: a 1 dp line down the ruler at alpha 150 and a flag at its top, wider
+    // on the playhead's frame. Appearance 0 is amTimeBookmark1, the only one AM creates.
+    if (fphs > 0) {
+      int mid(int t) => ((t * fphs ~/ 100000) * 100000 + 50000) ~/ fphs;
+      final rounded = mid(ms);
+      for (final b in bookmarks) {
+        final x = (mid(b) - rounded) * pps / 1000 + w / 2;
+        if (x < -4 || x > w + 4) continue;
+        canvas.drawRect(
+          Rect.fromLTRB(x - 0.5, 0, x + 0.5, _rulerHeight),
+          Paint()..color = const Color(0x96f16586),
+        );
+        final flag = mid(b) == rounded ? 4.0 : 2.0;
+        canvas.drawPath(
+          Path()
+            ..moveTo(x, 0)
+            ..lineTo(x, 5)
+            ..lineTo(x - flag, 5)
+            ..lineTo(x, 1)
+            ..close(),
+          Paint()..color = const Color(0xfff16586),
+        );
+      }
+    }
     final line = Paint()..color = AmColors.w1;
     canvas.drawRect(Rect.fromLTRB(w / 2 - 0.75, 0, w / 2 + 0.75, 19), line);
     canvas.drawRect(
@@ -569,5 +657,8 @@ class _RulerPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_RulerPainter old) =>
-      old.ms != ms || old.pps != pps || old.durationMs != durationMs;
+      old.ms != ms ||
+      old.pps != pps ||
+      old.durationMs != durationMs ||
+      old.bookmarks != bookmarks;
 }

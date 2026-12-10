@@ -189,6 +189,13 @@ pub enum Op {
     /// A new border after the others: AM's white 6 px inside border, switched on.
     AddBorder { path: Vec<i64> },
     RemoveBorder { path: Vec<i64>, index: usize },
+    /// AM's playhead tap: adds a bookmark at `ms` to the scene of the group at `parent` (empty
+    /// for the main scene), or removes the bookmarks there.
+    ToggleBookmark { parent: Vec<i64>, ms: i32 },
+    /// Set Thumbnail Frame (`ms`), or Clear Thumbnail Frame (-1), for the scene at `parent`.
+    SetThumbnailTime { parent: Vec<i64>, ms: i32 },
+    /// A group scene's retiming marks (Set Retiming In / Out Mark), in ms; 0 clears either.
+    SetRetimeMarks { parent: Vec<i64>, in_ms: i32, out_ms: i32 },
     /// Project settings. `background` is `[r, g, b, a]`; the export size follows the size.
     SetScene {
         title: Option<String>,
@@ -781,6 +788,19 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
                 scene.background = Color::from_floats(c).ok_or("background takes [r, g, b, a]")?;
             }
         }
+        Op::ToggleBookmark { parent, ms } => {
+            let s = layers(scene, parent)?;
+            let had = s.bookmarks.len();
+            s.bookmarks.retain(|b| b.0 != *ms);
+            if s.bookmarks.len() == had {
+                s.bookmarks.push((*ms, 0));
+            }
+        }
+        Op::SetThumbnailTime { parent, ms } => layers(scene, parent)?.thumbnail_time = (*ms).max(-1),
+        Op::SetRetimeMarks { parent, in_ms, out_ms } => {
+            let s = layers(scene, parent)?;
+            (s.retime_in, s.retime_out) = ((*in_ms).max(0), (*out_ms).max(0));
+        }
         Op::SetParent { path, parent } => {
             let (list, i) = find(scene, path)?;
             if let Some(p) = parent {
@@ -1021,6 +1041,14 @@ fn retime(e: &mut SceneElement, f: &dyn Fn(f32) -> f32) {
     }
 }
 
+/// A scene's bookmark times in ms, ascending, each once.
+pub fn bookmarks(scene: &Scene) -> Vec<i32> {
+    let mut t: Vec<i32> = scene.bookmarks.iter().map(|b| b.0).collect();
+    t.sort_unstable();
+    t.dedup();
+    t
+}
+
 /// The layer tree for the app's editor, top layer first in each list, with the editable values
 /// as they are at `t_ms` on the main timeline. Each layer has `path`, `id`, `label`, `kind`,
 /// `hidden`, `start_ms`, `end_ms`, `blending`, `children` (groups only) and `props`: for each
@@ -1149,6 +1177,9 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     // shortcut: group children are timed as if the group starts its scene at its start
                     // time; retiming (stretch, loop) is ignored for these displayed values.
                     v["children"] = layers(scene, &path, t_ms - e.start_time as f64).into();
+                    v["bookmarks"] = bookmarks(scene).into();
+                    v["thumbnail_ms"] = scene.thumbnail_time.into();
+                    v["retime"] = json!([scene.retime_in, scene.retime_out]);
                 }
                 v
             })
@@ -1441,6 +1472,25 @@ mod tests {
         assert!(p.apply(&op(r#"{"op":"remove_effect","path":[8],"index":1}"#)).is_err());
         assert!(serde_json::from_str::<Op>(r#"{"op":"add_effect","path":[8],"id":"x","params":[{"name":"a","kind":"int","value":[1,2]}]}"#)
             .map_or(true, |o| p.apply(&o).is_err()));
+    }
+
+    #[test]
+    fn bookmarks_and_thumbnail_frame() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"toggle_bookmark","parent":[],"ms":500}"#)).unwrap();
+        p.apply(&op(r#"{"op":"toggle_bookmark","parent":[],"ms":100}"#)).unwrap();
+        assert_eq!(bookmarks(&p.scene), vec![100, 500]);
+        p.apply(&op(r#"{"op":"toggle_bookmark","parent":[],"ms":500}"#)).unwrap();
+        assert_eq!(bookmarks(&p.scene), vec![100], "a second tap removes it");
+        p.undo();
+        assert_eq!(bookmarks(&p.scene), vec![100, 500], "one undo step each");
+        p.apply(&op(r#"{"op":"set_thumbnail_time","parent":[],"ms":250}"#)).unwrap();
+        assert_eq!(p.scene.thumbnail_time, 250);
+        p.apply(&op(r#"{"op":"set_thumbnail_time","parent":[],"ms":-1}"#)).unwrap();
+        assert_eq!(p.scene.thumbnail_time, -1);
+        assert!(p.apply(&op(r#"{"op":"toggle_bookmark","parent":[99],"ms":0}"#)).is_err());
+        p.apply(&op(r#"{"op":"set_retime_marks","parent":[],"in_ms":100,"out_ms":900}"#)).unwrap();
+        assert_eq!((p.scene.retime_in, p.scene.retime_out), (100, 900));
     }
 
     #[test]

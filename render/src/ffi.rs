@@ -7,7 +7,7 @@
 use crate::Renderer;
 use crate::shapes::Assets;
 use am_core::Document;
-use am_core::model::ops::{Op, Project, outline};
+use am_core::model::ops::{Op, Project, bookmarks, outline};
 use am_core::model::{Scene, read_project, write_project};
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char};
@@ -502,7 +502,7 @@ pub unsafe extern "C" fn am_viewer_layers(viewer: *mut Viewer, t_ms: i64) -> *mu
     let scene = |s: &am_core::model::Scene| {
         let c = s.background;
         json!({ "title": s.title, "width": s.width, "height": s.height, "fps": s.fphs as f64 / 100.0,
-                "background": [c.r, c.g, c.b, c.a] })
+                "background": [c.r, c.g, c.b, c.a], "bookmarks": bookmarks(s), "thumbnail_ms": s.thumbnail_time })
     };
     to_c(match catch_unwind(AssertUnwindSafe(|| (outline(&v.project.scene, t_ms as f64), scene(&v.project.scene)))) {
         Ok((layers, scene)) => json!({ "ok": true, "layers": layers, "scene": scene }),

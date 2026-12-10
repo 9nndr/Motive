@@ -68,7 +68,13 @@ final _thumbnail = _lib
         Pointer<Uint8>,
         Size,
       ),
-      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Uint8>, int)
+      Pointer<Utf8> Function(
+        Pointer<Void>,
+        Pointer<Utf8>,
+        int,
+        Pointer<Uint8>,
+        int,
+      )
     >('am_viewer_thumbnail');
 final _present = _lib
     .lookupFunction<
@@ -277,8 +283,16 @@ class Layer {
       children = [
         for (final c in j['children'] as List? ?? const [])
           Layer(c as Map<String, dynamic>),
-      ];
+      ],
+      bookmarks = List<int>.from(j['bookmarks'] as List? ?? const []),
+      thumbnailMs = j['thumbnail_ms'] as int? ?? -1,
+      retime = List<int>.from(j['retime'] as List? ?? const [0, 0]);
   final List<int> path;
+
+  /// A group scene's bookmark times (ascending), thumbnail frame (-1 when unset) and retiming
+  /// in and out marks, on the group's own clock.
+  final List<int> bookmarks, retime;
+  final int thumbnailMs;
   final String label, kind, blending;
   final bool hidden;
 

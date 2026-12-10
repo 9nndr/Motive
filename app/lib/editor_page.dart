@@ -179,6 +179,10 @@ class _EditorPageState extends State<EditorPage>
 
   /// The group opened with Edit Group (its path), or empty for the main timeline.
   List<int> _scope = const [];
+
+  /// The main scene's bookmarks and thumbnail frame; a group's come with its [Layer].
+  List<int> _rootMarks = const [];
+  int _rootThumb = -1;
   double _zoom = 1;
   bool _addOpen = false;
   List<MenuShape>? _menuShapes;
@@ -236,6 +240,7 @@ class _EditorPageState extends State<EditorPage>
             setState(() => _viewer = v);
             _show(0);
             _refreshThumbs();
+            _readScene();
             _readLoop();
           },
           onError: (Object e) {
@@ -347,11 +352,6 @@ class _EditorPageState extends State<EditorPage>
   void _stopPlay() {
     _ticker.stop();
     _viewer?.stop();
-  }
-
-  void _step(int by) {
-    if (_playing) _stopPlay();
-    _show((_ms + by).clamp(0, _endMs));
   }
 
   void _seek(int ms) {
@@ -508,6 +508,124 @@ class _EditorPageState extends State<EditorPage>
     });
     _keep();
     _refreshThumbs();
+    _readScene();
+  }
+
+  Future<void> _readScene() async {
+    final s = await _call((v) => v.settings());
+    if (_disposed) return;
+    setState(() {
+      _rootMarks = List<int>.from(s['bookmarks'] as List? ?? const []);
+      _rootThumb = s['thumbnail_ms'] as int? ?? -1;
+    });
+  }
+
+  // ---- Bookmarks and skipping, on the clock of the scene being edited ----
+
+  int get _fphs => math.max(1, _viewer?.fphs ?? 3000);
+
+  List<int> get _marks =>
+      _scope.isEmpty ? _rootMarks : _find(_scope)?.bookmarks ?? const [];
+
+  /// `TimeKt.roundToFrame`, `roundToFrameStartTime` and `roundToFrameEndTime`.
+  int _frameMid(int ms) => ((ms * _fphs ~/ 100000) * 100000 + 50000) ~/ _fphs;
+  int _frameStart(int ms) => (ms * _fphs ~/ 100000) * 100000 ~/ _fphs;
+  int _frameEnd(int ms) => ((ms * _fphs ~/ 100000) + 1) * 100000 ~/ _fphs - 1;
+
+  /// EditActivity.hbA: a bookmark at the playhead's frame, or none there.
+  void _toggleBookmark() => _edit({
+    'op': 'toggle_bookmark',
+    'parent': _scope,
+    'ms': _frameMid(_ms - _base(_scope)),
+  });
+
+  /// EditActivity.PVK / IDs: retiming marks inside a group, then the thumbnail frame.
+  Future<void> _bookmarkMenu(Offset at) async {
+    final local = _ms - _base(_scope);
+    final group = _scope.isEmpty ? null : _find(_scope);
+    final thumb = group?.thumbnailMs ?? _rootThumb;
+    final retime = group?.retime ?? const [0, 0];
+    final items = <(String, Map<String, Object?>)>[
+      if (group != null) ...[
+        (
+          'Mark end of intro',
+          {
+            'op': 'set_retime_marks',
+            'parent': _scope,
+            'in_ms': _frameStart(local),
+            'out_ms': retime[1] < _frameStart(local) ? 0 : retime[1],
+          },
+        ),
+        (
+          'Mark start of outro',
+          {
+            'op': 'set_retime_marks',
+            'parent': _scope,
+            'in_ms': retime[0] > _frameEnd(local) ? 0 : retime[0],
+            'out_ms': _frameEnd(local),
+          },
+        ),
+      ],
+      thumb == _frameStart(local)
+          ? (
+              'Clear thumbnail frame',
+              {'op': 'set_thumbnail_time', 'parent': _scope, 'ms': -1},
+            )
+          : (
+              'Set thumbnail frame',
+              {
+                'op': 'set_thumbnail_time',
+                'parent': _scope,
+                'ms': _frameStart(local),
+              },
+            ),
+    ];
+    final size = MediaQuery.sizeOf(context);
+    final op = await showMenu<Map<String, Object?>>(
+      context: context,
+      color: AmColors.s8,
+      constraints: const BoxConstraints.tightFor(width: 250),
+      position: RelativeRect.fromLTRB(
+        at.dx - 125,
+        at.dy,
+        size.width - at.dx - 125,
+        size.height - at.dy,
+      ),
+      items: [
+        for (final (label, op) in items)
+          PopupMenuItem(
+            value: op,
+            child: Text(label, style: const TextStyle(color: AmColors.w1)),
+          ),
+      ],
+    );
+    if (op != null) _edit(op);
+  }
+
+  /// EditActivity.B6: skip to the nearest of the scene's start and end, its bookmarks and,
+  /// with a layer selected, that layer's start, end and keyframes, beyond half a frame away.
+  void _skip(int dir) {
+    final base = _base(_scope);
+    final now = _ms - base;
+    final points = <int>{0, (_viewer?.durationMs ?? 0) - base, ..._marks};
+    final l = _selected == null ? null : _find(_selected!);
+    if (l != null) {
+      // A layer inside the scope sits on its own group's clock.
+      final off = _base(l.path.sublist(0, l.path.length - 1)) - base;
+      final span = l.endMs - l.startMs;
+      points.addAll([l.startMs + off, l.endMs + off]);
+      for (final p in l.props.values) {
+        for (final k in p.keys) {
+          points.add(l.startMs + off + (span * k.t).toInt());
+        }
+      }
+    }
+    final half = 50000 / _fphs;
+    final ahead = points.where(
+      (p) => dir > 0 ? p > now + half : p < now - half,
+    );
+    if (ahead.isEmpty) return;
+    _seek(base + ahead.reduce(dir > 0 ? math.min : math.max));
   }
 
   /// Renders every layer's header picture again, as AM does for a changed layer; a newer round
@@ -1357,10 +1475,10 @@ class _EditorPageState extends State<EditorPage>
               onToggleLoop: _toggleLoop,
               onUndo: _canUndo ? _undo : null,
               onRedo: _canRedo ? () => _undo(redo: true) : null,
-              // AM never dims these; at either end they do nothing.
-              onPrevFrame: () => _step(-_frameMs),
+              // AM never dims these; with nothing further they do nothing.
+              onPrevFrame: () => _skip(-1),
               onPlay: _togglePlay,
-              onNextFrame: () => _step(_frameMs),
+              onNextFrame: () => _skip(1),
               copyPaste: () => _copyPasteMenu(selected),
               previewOpen: _rail,
               onPreviewModes: () => setState(() => _rail = !_rail),
@@ -1375,6 +1493,9 @@ class _EditorPageState extends State<EditorPage>
                 durationMs: math.max(1, v.durationMs - base),
                 fphs: v.fphs,
                 thumbs: _thumbs,
+                bookmarks: _marks,
+                onToggleBookmark: _toggleBookmark,
+                onBookmarkMenu: _bookmarkMenu,
                 selected: selected,
                 onSeek: (ms) => _seek(ms + base),
                 onSelect: (l) => setState(() {
