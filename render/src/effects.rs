@@ -113,6 +113,70 @@ pub fn load(dir: &Path) -> Result<HashMap<String, EffectDef>, String> {
     Ok(out)
 }
 
+/// Every effect, for the app's Effects panel, sorted by name. Each has `id`, `name`, `category`,
+/// `browse` (false for those flagged internal, deprecated or experimental, which AM's browser
+/// leaves out but still renders) and `params`: `id`, `tag` (`slider`, `selector`, `section`, …), `label`,
+/// `kind` (`float`, `int`, `bool`, `color`, `vec2`, `vec3`, `quat`; none for text and textures),
+/// `default` as floats, the tag's other attributes in `attrs`, and `choices` for selectors.
+/// `@am:string/` names are looked up in `strings.json` beside the effects when it is there.
+pub fn catalog(dir: &Path) -> Result<serde_json::Value, String> {
+    use serde_json::{Map, Value, json};
+    let strings: HashMap<String, String> = std::fs::read(dir.join("strings.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let text = |s: Option<String>| -> String {
+        let s = s.unwrap_or_default();
+        match s.strip_prefix("@am:string/").or_else(|| s.strip_prefix("@string/")) {
+            Some(key) => strings.get(key).cloned().unwrap_or_else(|| key.replace('_', " ")),
+            None => s,
+        }
+    };
+    let mut out = Vec::new();
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|x| x != "xml") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let doc = Document::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let Some(root) = doc.root() else { continue };
+        let flagged = ["internal", "deprecated", "experimental"].iter().any(|f| root.attr(f).as_deref() == Some("true"));
+        let Some(id) = root.attr("id") else { continue };
+        let mut params = Vec::new();
+        for p in root.elements().filter(|c| c.name() == "params").flat_map(|c| c.elements()) {
+            let (kind, default) = match parse_param(p).map_err(|e| format!("{}: {e}", path.display()))?.map(|p| p.kind) {
+                Some(ParamKind::Float(v, _)) => ("float", vec![v]),
+                Some(ParamKind::Int(v)) => ("int", vec![v as f32]),
+                Some(ParamKind::Bool(v)) => ("bool", vec![if v { 1.0 } else { 0.0 }]),
+                Some(ParamKind::Color(c)) => ("color", vec![c.r, c.g, c.b, c.a]),
+                Some(ParamKind::Vec2(v)) => ("vec2", v.to_vec()),
+                Some(ParamKind::Vec3(v)) => ("vec3", v.to_vec()),
+                Some(ParamKind::Quat(v)) => ("quat", v.to_vec()),
+                Some(ParamKind::Fixed(_) | ParamKind::Texture { .. }) => continue,
+                None => ("", Vec::new()),
+            };
+            let attrs: Map<String, Value> = p.attrs().into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+            let choices: Vec<Value> = p
+                .elements()
+                .filter(|c| c.name() == "choice")
+                .map(|c| json!({ "label": text(c.attr("label")), "value": c.attr("value") }))
+                .collect();
+            params.push(json!({
+                "id": p.attr("id"), "tag": p.name(), "label": text(p.attr("label")),
+                "kind": kind, "default": default, "attrs": attrs, "choices": choices,
+            }));
+        }
+        out.push(json!({
+            "id": id, "name": text(root.attr("name")), "category": root.attr("category"),
+            "browse": !flagged, "params": params,
+        }));
+    }
+    out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Ok(Value::Array(out))
+}
+
 fn floats(s: &str) -> Option<Vec<f32>> {
     s.split(',').map(|x| x.trim().parse().ok()).collect()
 }
@@ -711,6 +775,24 @@ pub(crate) fn invert(m: &Affine) -> Affine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_lists_browser_effects_with_their_params() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../re/extracted/assets/effects");
+        if !dir.exists() {
+            return; // AM's assets are git-ignored.
+        }
+        let all = catalog(&dir).unwrap();
+        let all = all.as_array().unwrap();
+        let bend = all.iter().find(|e| e["id"] == "com.alightcreative.effects.bendwarp").unwrap();
+        let amount = bend["params"].as_array().unwrap().iter().find(|p| p["id"] == "amount").unwrap();
+        assert_eq!((amount["kind"].as_str(), amount["attrs"]["max"].as_str()), (Some("float"), Some("180")));
+        let origin = bend["params"].as_array().unwrap().iter().find(|p| p["id"] == "originType").unwrap();
+        assert_eq!(origin["choices"].as_array().unwrap().len(), 4);
+        let burn = all.iter().find(|e| e["id"] == "com.alightcreative.blend.colorburn").unwrap();
+        assert_eq!((bend["browse"].as_bool(), burn["browse"].as_bool()), (Some(true), Some(false)));
+        assert!(all.len() > 100, "{}", all.len());
+    }
 
     #[test]
     fn layer_space_maps_bounds_to_unit_square() {

@@ -89,6 +89,11 @@ final _shapes = _lib
       Pointer<Utf8> Function(Pointer<Void>),
       Pointer<Utf8> Function(Pointer<Void>)
     >('am_viewer_shapes');
+final _effectCatalog = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Utf8>)
+    >('am_effect_catalog');
 final _mediaFile = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>),
@@ -239,9 +244,17 @@ class Layer {
       live = j['live'] as bool? ?? false,
       edges = j['edges'] as Map<String, dynamic>? ?? const {},
       parent = j['parent'] as int?,
+      effects = [
+        for (final e in j['effects'] as List? ?? const [])
+          (id: e['id'] as String, hidden: e['hidden'] as bool),
+      ],
       props = {
         for (final e in (j['props'] as Map<String, dynamic>).entries)
           e.key: PropState(e.value as Map<String, dynamic>),
+        // Effect parameters as `effect.N.name`, the names the edit ops take.
+        for (final (i, fx) in (j['effects'] as List? ?? const []).indexed)
+          for (final e in (fx['props'] as Map<String, dynamic>).entries)
+            'effect.$i.${e.key}': PropState(e.value as Map<String, dynamic>),
       },
       children = [
         for (final c in j['children'] as List? ?? const [])
@@ -262,6 +275,9 @@ class Layer {
 
   /// The id of the layer this one is linked to, in the same list.
   final int? parent;
+
+  /// The layer's effects in the order they run; their parameters are in [props].
+  final List<({String id, bool hidden})> effects;
   final List<Layer> children;
 
   int get id => path.last;
@@ -276,7 +292,10 @@ class Viewer {
     this.durationMs,
     this.fphs,
     this.deviceMedia,
+    this.assetsDir,
   );
+
+  final String assetsDir;
 
   // The native pointer as an int, so it can cross into background isolates.
   final int _address;
@@ -309,6 +328,7 @@ class Viewer {
         j['duration_ms'] as int,
         j['fphs'] as int,
         (j['device_media'] as List).cast<String>(),
+        assetsDir,
       );
     } finally {
       malloc.free(buf);
@@ -417,6 +437,21 @@ class Viewer {
           _take(_layers(Pointer.fromAddress(address), 0))['scene']
               as Map<String, dynamic>,
     );
+  }
+
+  /// The effects AM's effect browser offers, by name: `id`, `name`, `category` and `params`
+  /// (see `effects::catalog` in render/src/effects.rs).
+  Future<List<Map<String, dynamic>>> effects() {
+    final dir = assetsDir;
+    return Isolate.run(() {
+      final p = dir.toNativeUtf8();
+      try {
+        return (_take(_effectCatalog(p))['effects'] as List)
+            .cast<Map<String, dynamic>>();
+      } finally {
+        malloc.free(p);
+      }
+    });
   }
 
   /// The live shapes AM's add menu offers, in its order.

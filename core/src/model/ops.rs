@@ -10,8 +10,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The animatable layer values an [`Op`] can change, named as in JSON: `location`, …,
-/// `fill_color`, then `stroke.color`, `shadow.offset` or `border.0.size` for the edges.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+/// `fill_color`, then `stroke.color`, `shadow.offset` or `border.0.size` for the edges, and
+/// `effect.0.amount` for the parameter `amount` of the layer's first effect.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(try_from = "String")]
 pub enum Prop {
     /// `[x, y, z]`
@@ -34,6 +35,37 @@ pub enum Prop {
     Gain,
     /// Color and size on every edge; opacity and offset on the shadow only, as AM writes them.
     Edge(Edge, EdgeField),
+    /// An animatable parameter of the effect at an index.
+    Effect(usize, String),
+}
+
+/// An effect parameter's value: `kind` is `float`, `color` (`[r, g, b, a]`), `vec2`, `vec3`,
+/// `vec4`, `quat`, `int` or `bool` (`[0]` or `[1]`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectParam {
+    pub name: String,
+    pub kind: String,
+    pub value: Vec<f32>,
+}
+
+impl EffectParam {
+    fn to_property(&self) -> R<Property> {
+        let bad = || format!("param `{}`: bad {} value {:?}", self.name, self.kind, self.value);
+        let v = &self.value;
+        let value = match (self.kind.as_str(), v.as_slice()) {
+            ("float", _) => PropValue::Float(Keyable::constant(f32::from_floats(v).ok_or_else(bad)?)),
+            ("color", _) => PropValue::Color(Keyable::constant(Color::from_floats(v).ok_or_else(bad)?)),
+            ("vec2", _) => PropValue::Vec2(Keyable::constant(Vec2::from_floats(v).ok_or_else(bad)?)),
+            ("vec3", _) => PropValue::Vec3(Keyable::constant(Vec3::from_floats(v).ok_or_else(bad)?)),
+            ("vec4", _) => PropValue::Vec4(Keyable::constant(Vec4::from_floats(v).ok_or_else(bad)?)),
+            ("quat", _) => PropValue::Quat(Keyable::constant(Vec4::from_floats(v).ok_or_else(bad)?)),
+            ("int", [n]) => PropValue::Int(*n as i32),
+            ("bool", [n]) => PropValue::Bool(*n != 0.0),
+            _ => return Err(bad()),
+        };
+        Ok(Property { name: self.name.clone(), value })
+    }
 }
 
 /// A layer's stroke, shadow or border (by index), the parts of AM's Border & Shadow panel.
@@ -78,6 +110,10 @@ impl TryFrom<String> for Prop {
             "fill_color" => Prop::FillColor,
             "speed" => Prop::Speed,
             "gain" => Prop::Gain,
+            _ if s.starts_with("effect.") => {
+                let (i, name) = s["effect.".len()..].split_once('.').ok_or(format!("unknown prop `{s}`"))?;
+                Prop::Effect(i.parse().map_err(|_| format!("bad effect `{s}`"))?, name.to_owned())
+            }
             _ => {
                 let (edge, field) = s.rsplit_once('.').ok_or(format!("unknown prop `{s}`"))?;
                 let edge = Edge::try_from(edge.to_owned())?;
@@ -146,6 +182,14 @@ pub enum Op {
     /// Parts: `color_fill`, `border_shadow`, `blending_opacity`, `transform`, `text`, `volume`,
     /// `effects`, `speed`.
     PasteStyle { path: Vec<i64>, xml: String, parts: Vec<String> },
+    /// An effect after the layer's others, with every parameter (AM writes them all).
+    AddEffect { path: Vec<i64>, id: String, params: Vec<EffectParam> },
+    /// Hides or shows an effect, and sets `params`: each one the effect lacks, and the selectors and
+    /// switches (`int`, `bool`). Animatable values already there change with `set_value`.
+    SetEffect { path: Vec<i64>, index: usize, hidden: Option<bool>, params: Vec<EffectParam> },
+    RemoveEffect { path: Vec<i64>, index: usize },
+    /// Moves an effect to `to` in the layer's list; effects run in list order.
+    MoveEffect { path: Vec<i64>, index: usize, to: usize },
     /// Several ops as one undo step, such as keying every value of a shadow at once.
     Batch { ops: Vec<Op> },
     /// An AM blend mode id such as `normal` or `soft-light`.
@@ -290,6 +334,16 @@ impl Floats for Vec3 {
     }
 }
 
+impl Floats for Vec4 {
+    fn from_floats(v: &[f32]) -> Option<Self> {
+        v.try_into().ok()
+    }
+
+    fn to_floats(&self) -> Vec<f32> {
+        self.to_vec()
+    }
+}
+
 impl Floats for Color {
     fn from_floats(v: &[f32]) -> Option<Self> {
         match v {
@@ -325,6 +379,18 @@ macro_rules! on_prop {
                     EdgeField::Offset => { let $k = &mut d.offset; $body }
                 }
             }
+            Prop::Effect(i, name) => {
+                let fx = $e.effects.get_mut(*i).ok_or(format!("no effect {i}"))?;
+                let p = fx.properties.iter_mut().find(|p| p.name == *name).ok_or(format!("effect {i} has no `{name}`"))?;
+                match &mut p.value {
+                    PropValue::Float($k) => $body,
+                    PropValue::Color($k) => $body,
+                    PropValue::Vec2($k) => $body,
+                    PropValue::Vec3($k) => $body,
+                    PropValue::Vec4($k) | PropValue::Quat($k) => $body,
+                    _ => Err(format!("`{name}` is not animatable; set it with set_effect")),
+                }
+            }
         }
     };
 }
@@ -354,7 +420,7 @@ fn check_time(at: f32) -> R<f32> {
     if at.is_finite() { Ok(at) } else { Err(format!("bad keyframe time {at}")) }
 }
 
-fn set_value<T: Floats>(k: &mut Keyable<T>, prop: Prop, value: &[f32], at: Option<f32>) -> R<()> {
+fn set_value<T: Floats>(k: &mut Keyable<T>, prop: &Prop, value: &[f32], at: Option<f32>) -> R<()> {
     let value = T::from_floats(value)
         .filter(|_| value.iter().all(|v| v.is_finite()))
         .ok_or(format!("{prop:?} takes a different value than {value:?}"))?;
@@ -516,6 +582,47 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             }
             e.borders.remove(*index);
         }
+        Op::AddEffect { path, id, params } => {
+            let e = element(scene, path)?;
+            if matches!(e.kind, ElementKind::Audio) {
+                return Err("sound layers take no effects".into());
+            }
+            if id.trim().is_empty() {
+                return Err("empty effect id".into());
+            }
+            let properties = params.iter().map(EffectParam::to_property).collect::<R<_>>()?;
+            e.effects.push(Effect { id: id.clone(), hidden: false, locally_applied: false, properties });
+        }
+        Op::SetEffect { path, index, hidden, params } => {
+            let e = element(scene, path)?;
+            let fx = e.effects.get_mut(*index).ok_or(format!("no effect {index}"))?;
+            if let Some(h) = hidden {
+                fx.hidden = *h;
+            }
+            for p in params {
+                let new = p.to_property()?;
+                match fx.properties.iter_mut().find(|q| q.name == p.name) {
+                    None => fx.properties.push(new),
+                    Some(q) if matches!(q.value, PropValue::Int(_) | PropValue::Bool(_)) => *q = new,
+                    Some(_) => {}
+                }
+            }
+        }
+        Op::RemoveEffect { path, index } => {
+            let e = element(scene, path)?;
+            if *index >= e.effects.len() {
+                return Err(format!("no effect {index}"));
+            }
+            e.effects.remove(*index);
+        }
+        Op::MoveEffect { path, index, to } => {
+            let e = element(scene, path)?;
+            if *index >= e.effects.len() || *to >= e.effects.len() {
+                return Err(format!("no effect {index} or {to}"));
+            }
+            let fx = e.effects.remove(*index);
+            e.effects.insert(*to, fx);
+        }
         Op::Batch { ops } => {
             for op in ops {
                 apply(scene, op)?;
@@ -618,7 +725,7 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
         }
         Op::SetValue { path, prop, value, at } => {
             let e = element(scene, path)?;
-            on_prop!(e, prop, k => set_value(k, *prop, value, *at))?;
+            on_prop!(e, prop, k => set_value(k, prop, value, *at))?;
         }
         Op::SetKeyed { path, prop, keyed, at } => {
             let e = element(scene, path)?;
@@ -844,6 +951,31 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     }
                     edges.insert("borders".into(), borders.into());
                 }
+                let effects: Vec<Value> = e
+                    .effects
+                    .iter()
+                    .map(|fx| {
+                        let props: serde_json::Map<String, Value> = fx
+                            .properties
+                            .iter()
+                            .filter_map(|p| {
+                                let fixed = |n: f32| json!({ "value": [n], "keyed": false, "keys": [] });
+                                let v = match &p.value {
+                                    PropValue::Float(k) => prop(k, t),
+                                    PropValue::Color(k) => prop(k, t),
+                                    PropValue::Vec2(k) => prop(k, t),
+                                    PropValue::Vec3(k) => prop(k, t),
+                                    PropValue::Vec4(k) | PropValue::Quat(k) => prop(k, t),
+                                    PropValue::Int(n) => fixed(*n as f32),
+                                    PropValue::Bool(b) => fixed(if *b { 1.0 } else { 0.0 }),
+                                    PropValue::Uri(_) | PropValue::String(_) => return None,
+                                };
+                                Some((p.name.clone(), v))
+                            })
+                            .collect();
+                        json!({ "id": fx.id, "hidden": fx.hidden, "props": props })
+                    })
+                    .collect();
                 let mut v = json!({
                     "path": path,
                     "id": e.id,
@@ -855,6 +987,7 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     "blending": e.blending,
                     "props": props,
                     "edges": edges,
+                    "effects": effects,
                     "parent": e.parent,
                 });
                 if let ElementKind::Shape { live, .. } = &e.kind {
@@ -1084,6 +1217,42 @@ mod tests {
             let failed = serde_json::from_str::<Op>(bad).map_or(true, |o| p.apply(&o).is_err());
             assert!(failed, "{bad}");
         }
+    }
+
+    #[test]
+    fn effects_are_added_edited_moved_and_removed() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"a"}"#)).unwrap();
+        let add = |id: &str| {
+            op(&format!(
+                r#"{{"op":"add_effect","path":[8],"id":"{id}","params":[
+                {{"name":"amount","kind":"float","value":[0]}},{{"name":"originType","kind":"int","value":[3]}}]}}"#
+            ))
+        };
+        p.apply(&add("com.alightcreative.effects.bendwarp")).unwrap();
+        p.apply(&add("com.alightcreative.effects.curl")).unwrap();
+        p.apply(&op(r#"{"op":"set_value","path":[8],"prop":"effect.0.amount","value":[45]}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_keyed","path":[8],"prop":"effect.0.amount","keyed":true,"at":0}"#)).unwrap();
+        assert!(p.apply(&op(r#"{"op":"set_value","path":[8],"prop":"effect.0.originType","value":[1]}"#)).is_err());
+        p.apply(&op(r#"{"op":"set_effect","path":[8],"index":0,"hidden":true,"params":[
+            {"name":"originType","kind":"int","value":[1]},{"name":"amount","kind":"float","value":[9]},
+            {"name":"offset","kind":"float","value":[0.5]}]}"#))
+            .unwrap();
+        let fx = &outline(&p.scene, 0.0)[0]["effects"][0];
+        assert_eq!(fx["hidden"], json!(true));
+        assert_eq!(fx["props"]["originType"]["value"], json!([1.0]));
+        assert_eq!((fx["props"]["amount"]["value"].clone(), fx["props"]["amount"]["keyed"].clone()), (json!([45.0]), json!(true)), "kept");
+        assert_eq!(fx["props"]["offset"]["value"], json!([0.5]), "filled in");
+        let xml = write::write_project(&p.scene);
+        assert!(xml.contains(r#"<effect id="com.alightcreative.effects.bendwarp" hidden="true""#), "{xml}");
+
+        p.apply(&op(r#"{"op":"move_effect","path":[8],"index":1,"to":0}"#)).unwrap();
+        assert_eq!(p.scene.elements.last().unwrap().effects[0].id, "com.alightcreative.effects.curl");
+        p.apply(&op(r#"{"op":"remove_effect","path":[8],"index":0}"#)).unwrap();
+        assert_eq!(p.scene.elements.last().unwrap().effects.len(), 1);
+        assert!(p.apply(&op(r#"{"op":"remove_effect","path":[8],"index":1}"#)).is_err());
+        assert!(serde_json::from_str::<Op>(r#"{"op":"add_effect","path":[8],"id":"x","params":[{"name":"a","kind":"int","value":[1,2]}]}"#)
+            .map_or(true, |o| p.apply(&o).is_err()));
     }
 
     #[test]

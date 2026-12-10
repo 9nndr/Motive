@@ -406,4 +406,57 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 100)),
     );
   }, skip: skip != false);
+
+  testWidgets('adds, sets, hides and deletes an effect', (t) async {
+    final kept = <String>[];
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect" />',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    await settle(t, () => tip('Hide'));
+    await tapFirstBar(t);
+    await settle(t, () => shows('Effects'));
+    await t.tap(find.text('Effects'));
+    await settle(t, () => shows('Add Effect'));
+    await t.tap(find.text('Add Effect'));
+    await t.pumpAndSettle();
+    expect(find.text('Distortion/Warp'), findsOneWidget);
+    await t.tap(find.byTooltip('Search'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'bend name');
+    await t.pumpAndSettle();
+    // AM's names come from strings.json, which only the app's assets hold.
+    await t.tap(find.text('effect bend name'));
+    await settle(t, () => kept.isNotEmpty);
+    expect(
+      kept.last,
+      contains('<effect id="com.alightcreative.effects.bendwarp"'),
+    );
+    expect(kept.last, contains('name="originType" type="int" value="3"'));
+
+    await settle(t, () => tip('effect param origin: effect param right'));
+    await t.tap(find.byTooltip('effect param origin: effect param right'));
+    await settle(t, () => kept.length == 2);
+    expect(kept.last, contains('name="originType" type="int" value="1"'));
+
+    await t.tap(find.byTooltip('Close effect'));
+    await t.pump();
+    await t.tap(find.byTooltip('Hide effect'));
+    await settle(t, () => kept.length == 3);
+    expect(kept.last, contains('hidden="true"'));
+
+    await t.tap(find.byTooltip('effect bend name'));
+    await settle(t, () => tip('Delete effect'));
+    await t.tap(find.byTooltip('Delete effect'));
+    await settle(t, () => kept.length == 4);
+    expect(kept.last, isNot(contains('<effect')));
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
 }

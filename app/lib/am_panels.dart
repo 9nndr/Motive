@@ -19,6 +19,7 @@ enum AmTool {
   blendingOpacity,
   speed,
   volume,
+  effects,
 }
 
 /// The 42 dp bar that replaces the project bar while a layer is selected
@@ -393,10 +394,10 @@ class AmElementPanel extends StatelessWidget {
                   gap,
                   slot(
                     true,
-                    const _PanelButton(
+                    _PanelButton(
                       icon: 'ac_ic_effects',
                       label: 'Effects',
-                      onPressed: null,
+                      onPressed: () => onTool(AmTool.effects),
                     ),
                   ),
                 ],

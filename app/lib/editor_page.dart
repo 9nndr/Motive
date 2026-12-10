@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'am_add_popup.dart';
+import 'am_effect_browser.dart';
 import 'am_editor_bars.dart';
 import 'am_panels.dart';
 import 'am_timeline.dart';
@@ -74,6 +75,7 @@ const _toolTabs = {
   ],
   AmTool.speed: [AmSettingTab('ac_ic_speed', 'Speed', 'speed')],
   AmTool.volume: [AmSettingTab('ac_ic_audio', 'Volume', 'gain')],
+  AmTool.effects: [AmSettingTab('ac_ic_effects', 'Effects', '')],
 };
 
 /// What Reset puts back, for the values with one plain default.
@@ -99,6 +101,7 @@ const _toolTitles = {
   AmTool.borderShadow: 'Border & Shadow',
   AmTool.speed: 'Speed',
   AmTool.volume: 'Volume',
+  AmTool.effects: 'Effects',
   AmTool.blendingOpacity: 'Blending & Opacity',
 };
 
@@ -141,6 +144,12 @@ class _EditorPageState extends State<EditorPage>
 
   /// The border opened in the Borders tab, or null for the list.
   int? _border;
+
+  /// The effect opened in the Effects panel, or null for the list.
+  int? _effect;
+
+  /// Every effect by id, read when the Effects panel first opens.
+  Map<String, Map<String, dynamic>>? _fx;
 
   // Preview modes (AM's right rail): the rail, nearest-pixel scaling, a thirds grid, zoom.
   bool _rail = false, _pixel = false, _grid = false;
@@ -677,7 +686,17 @@ class _EditorPageState extends State<EditorPage>
   List<String> _keyProps(Layer l, AmSettingTab tab) {
     if (tab.prop.isNotEmpty) return [tab.prop];
     final borders = (l.edges['borders'] as List?)?.length ?? 0;
+    final fx = _effect;
     return switch (tab.tooltip) {
+      'Effects' when fx == null || fx >= l.effects.length => const [],
+      // Selectors and switches take no keyframes.
+      'Effects' => [
+        for (final p in _fxParams(l, fx!))
+          if (p['kind'] != 'int' &&
+              p['kind'] != 'bool' &&
+              l.props.containsKey('effect.$fx.${p['id']}'))
+            'effect.$fx.${p['id']}',
+      ],
       'Stroke' => ['stroke.color', 'stroke.size'],
       'Shadow' => [
         'shadow.color',
@@ -1058,11 +1077,15 @@ class _EditorPageState extends State<EditorPage>
                 ? AmElementPanel(
                     layer: selected,
                     inRange: _ms > selected.startMs && _ms < selected.endMs,
-                    onTool: (t) => setState(() {
-                      _tool = t;
-                      _tab = 0;
-                      _border = null;
-                    }),
+                    onTool: (t) {
+                      setState(() {
+                        _tool = t;
+                        _tab = 0;
+                        _border = null;
+                        _effect = null;
+                      });
+                      if (t == AmTool.effects && _fx == null) _loadEffects();
+                    },
                     onTrimStart: () => _edit({
                       'op': 'trim_start',
                       'path': selected.path,
@@ -1260,7 +1283,11 @@ class _EditorPageState extends State<EditorPage>
       onBack: () => setState(() => _tool = null),
       keyframeHere: here >= 0,
       onKeyframe: props.isEmpty
-          ? () => _message('Add a border first')
+          ? () => _message(
+              tool == AmTool.effects
+                  ? 'Open an effect first'
+                  : 'Add a border first',
+            )
           : () => _toggleKeyframes(l, props),
       easing: here >= 0 ? state!.keys[here].easing : null,
       onEasing: (e) => _edit({
@@ -1328,6 +1355,7 @@ class _EditorPageState extends State<EditorPage>
           min: 0.1,
           max: 10,
         ),
+        (AmTool.effects, _) => _effectsTab(l),
         (AmTool.volume, _) => _scalarTab(
           l,
           'gain',
@@ -1707,6 +1735,367 @@ class _EditorPageState extends State<EditorPage>
     ]);
   }
 
+  // ---- Effects (fragment_effects.xml) ----
+
+  Future<void> _loadEffects() async {
+    try {
+      final all = await _call((v) => v.effects());
+      if (mounted) setState(() => _fx = {for (final e in all) e['id']: e});
+    } on RenderFailure catch (e) {
+      _message('Effects not read: $e');
+    }
+  }
+
+  /// The parameters the effect at [i] has by its definition; none if it is unknown.
+  List<Map<String, dynamic>> _fxParams(Layer l, int i) =>
+      ((_fx?[l.effects[i].id]?['params'] as List?) ?? const [])
+          .cast<Map<String, dynamic>>();
+
+  String _fxName(Layer l, int i) =>
+      _fx?[l.effects[i].id]?['name'] as String? ?? l.effects[i].id;
+
+  static Map<String, Object> _param(Map<String, dynamic> p, List<num> v) => {
+    'name': p['id'] as String,
+    'kind': p['kind'] as String,
+    'value': v,
+  };
+
+  /// Opens the effect at [i], first giving it the parameters it lacks, as AM does when it reads one.
+  void _openEffect(Layer l, int i) {
+    final missing = [
+      for (final p in _fxParams(l, i))
+        if ((p['kind'] as String).isNotEmpty &&
+            !l.props.containsKey('effect.$i.${p['id']}'))
+          _param(p, (p['default'] as List).cast<num>()),
+    ];
+    setState(() => _effect = i);
+    if (missing.isNotEmpty) {
+      _edit({
+        'op': 'set_effect',
+        'path': l.path,
+        'index': i,
+        'params': missing,
+      });
+    }
+  }
+
+  Future<void> _addEffect(Layer l) async {
+    final all = _fx;
+    if (all == null) return;
+    final e = await showEffectBrowser(context, all.values.toList());
+    if (e == null || !mounted) return;
+    setState(() => _effect = l.effects.length);
+    _edit({
+      'op': 'add_effect',
+      'path': l.path,
+      'id': e['id'],
+      'params': [
+        for (final p in (e['params'] as List).cast<Map<String, dynamic>>())
+          if ((p['kind'] as String).isNotEmpty)
+            _param(p, (p['default'] as List).cast<num>()),
+      ],
+    });
+  }
+
+  /// A selector or switch, which only `set_effect` changes.
+  void _setChoice(Layer l, int i, Map<String, dynamic> p, num v) => _edit({
+    'op': 'set_effect',
+    'path': l.path,
+    'index': i,
+    'params': [
+      _param(p, [v]),
+    ],
+  });
+
+  Widget _effectsTab(Layer l) {
+    if (_fx == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final open = _effect;
+    if (open == null || open >= l.effects.length) {
+      return ReorderableListView(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        buildDefaultDragHandles: false,
+        onReorderItem: (from, to) => _edit({
+          'op': 'move_effect',
+          'path': l.path,
+          'index': from,
+          'to': to,
+        }),
+        footer: _ListItem(
+          tooltip: 'Add Effect',
+          onTap: () => _addEffect(l),
+          children: const [
+            Expanded(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  AmIcon('ic_ac_add_mini'),
+                  SizedBox(width: 6),
+                  Text(
+                    'Add Effect',
+                    style: TextStyle(fontSize: 15, color: AmColors.w1),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        children: [
+          for (final (i, fx) in l.effects.indexed)
+            _ListItem(
+              key: ValueKey(i),
+              tooltip: _fxName(l, i),
+              onTap: () => _openEffect(l, i),
+              children: [
+                const AmIcon('ac_ic_expandable', color: AmColors.w1),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _fxName(l, i),
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: fx.hidden ? AmColors.s1 : AmColors.w1,
+                    ),
+                  ),
+                ),
+                AmIconButton(
+                  icon: fx.hidden ? 'ic_visibility_off' : 'ic_visibility',
+                  tooltip: fx.hidden ? 'Show effect' : 'Hide effect',
+                  color: AmColors.w1,
+                  width: 40,
+                  onPressed: () => _edit({
+                    'op': 'set_effect',
+                    'path': l.path,
+                    'index': i,
+                    'hidden': !fx.hidden,
+                    'params': const [],
+                  }),
+                ),
+                ReorderableDragStartListener(
+                  index: i,
+                  child: const Tooltip(
+                    message: 'Drag to reorder',
+                    child: SizedBox(
+                      width: 40,
+                      height: 44,
+                      child: Center(child: AmIcon('ac_grip')),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+        ],
+      );
+    }
+    return _edgeList([
+      _ListItem(
+        tooltip: 'Close effect',
+        onTap: () => setState(() => _effect = null),
+        children: [
+          const AmIcon('ac_ic_expanded', color: AmColors.w1),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _fxName(l, open),
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: AmColors.w1),
+            ),
+          ),
+          AmIconButton(
+            icon: 'ac_ic_delete',
+            tooltip: 'Delete effect',
+            color: AmColors.w1,
+            width: 36,
+            onPressed: () {
+              setState(() => _effect = null);
+              _edit({'op': 'remove_effect', 'path': l.path, 'index': open});
+            },
+          ),
+        ],
+      ),
+      if (_fxParams(l, open).isEmpty)
+        const Padding(
+          padding: EdgeInsets.all(12),
+          child: Text(
+            'This effect has no settings',
+            style: TextStyle(color: AmColors.s1),
+          ),
+        ),
+      for (final p in _fxParams(l, open)) ?_fxRow(l, open, p),
+    ]);
+  }
+
+  /// One parameter row, after AM's effect_setting_*.xml; null for those AM shows no row for.
+  Widget? _fxRow(Layer l, int i, Map<String, dynamic> p) {
+    final label = p['label'] as String;
+    final attrs = (p['attrs'] as Map).cast<String, String>();
+    final prop = 'effect.$i.${p['id']}';
+    final value = _value(l, prop);
+    const small = TextStyle(fontSize: 13, color: AmColors.w1);
+    switch ((p['tag'], p['kind'])) {
+      case ('section', _):
+        return Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Container(
+            height: 40,
+            color: AmColors.a9w5p,
+            alignment: Alignment.centerLeft,
+            padding: const EdgeInsets.symmetric(horizontal: 13),
+            child: Text(label, style: const TextStyle(color: AmColors.w1)),
+          ),
+        );
+      case ('tip', _):
+        return Padding(
+          padding: const EdgeInsets.all(8),
+          child: Text(
+            label.isNotEmpty ? label : (attrs['text'] ?? ''),
+            style: const TextStyle(fontSize: 12, color: AmColors.s1),
+          ),
+        );
+      case (_, 'float'):
+        if (value.isEmpty) return null;
+        final percent = attrs['type'] == 'percent';
+        final unit = percent ? '%' : (attrs['type'] == 'angle' ? '°' : '');
+        final shown = value[0] * (percent ? 100 : 1);
+        final min = double.tryParse(attrs['min'] ?? '');
+        final max = double.tryParse(attrs['max'] ?? '');
+        return SizedBox(
+          height: 51,
+          child: Row(
+            children: [
+              SizedBox(width: 90, child: Text(label, style: small)),
+              Expanded(
+                child: min != null && max != null && min < max
+                    ? Slider(
+                        value: value[0].clamp(min, max),
+                        min: min,
+                        max: max,
+                        activeColor: AmColors.y1,
+                        label: label,
+                        onChanged: (v) => setState(() => _drag = (prop, [v])),
+                        onChangeEnd: (_) => _dragEnd(l),
+                      )
+                    : const SizedBox(),
+              ),
+              _ValueBox(
+                text: '${_number(shown, 2)}$unit',
+                tooltip: 'Edit $label',
+                onTap: () async {
+                  final x = await _askNumber(label, shown);
+                  if (x != null) _setValue(l, prop, [x / (percent ? 100 : 1)]);
+                },
+              ),
+            ],
+          ),
+        );
+      case (_, 'int'):
+        if (value.isEmpty) return null;
+        final choices = (p['choices'] as List).cast<Map<String, dynamic>>();
+        final now = value[0].round();
+        final current = choices
+            .where((c) => int.tryParse('${c['value']}') == now)
+            .firstOrNull;
+        return SizedBox(
+          height: 48,
+          child: Row(
+            children: [
+              SizedBox(width: 90, child: Text(label, style: small)),
+              if (choices.length <= 4)
+                for (final c in choices)
+                  Expanded(
+                    child: _Choice(
+                      tooltip: '$label: ${c['label']}',
+                      selected: c == current,
+                      onTap: () => _setChoice(
+                        l,
+                        i,
+                        p,
+                        int.tryParse('${c['value']}') ?? 0,
+                      ),
+                      child: Text(
+                        c['label'] as String,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: c == current ? AmColors.y1 : AmColors.w1,
+                        ),
+                      ),
+                    ),
+                  )
+              else
+                Expanded(
+                  child: PopupMenuButton<int>(
+                    tooltip: label,
+                    color: AmColors.s8,
+                    onSelected: (v) => _setChoice(l, i, p, v),
+                    itemBuilder: (_) => [
+                      for (final c in choices)
+                        PopupMenuItem(
+                          value: int.tryParse('${c['value']}') ?? 0,
+                          child: Text(c['label'] as String, style: small),
+                        ),
+                    ],
+                    child: Text(
+                      '${current?['label'] ?? now}  ▾',
+                      style: const TextStyle(color: AmColors.y1),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      case (_, 'bool'):
+        if (value.isEmpty) return null;
+        return SizedBox(
+          height: 48,
+          child: Row(
+            children: [
+              Expanded(child: Text(label, style: small)),
+              Switch(
+                value: value[0] != 0,
+                activeTrackColor: AmColors.y1,
+                onChanged: (v) => _setChoice(l, i, p, v ? 1 : 0),
+              ),
+            ],
+          ),
+        );
+      case (_, 'color'):
+        if (value.isEmpty) return null;
+        return Row(
+          children: [
+            Expanded(child: Text(label, style: small)),
+            _Swatch(
+              color: _color(value),
+              tooltip: '$label color',
+              onTap: () => _askColor(l, prop),
+            ),
+          ],
+        );
+      case (_, 'vec2' || 'vec3' || 'quat'):
+        if (value.isEmpty) return null;
+        return SizedBox(
+          height: 48,
+          child: Row(
+            children: [
+              Expanded(child: Text(label, style: small)),
+              for (final (n, axis) in ['X', 'Y', 'Z', 'W'].indexed)
+                if (n < value.length)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: _ValueBox(
+                      text: '$axis ${_number(value[n], 2)}',
+                      tooltip: 'Edit $label $axis',
+                      onTap: () => _askValue(l, prop, '$label $axis', index: n),
+                    ),
+                  ),
+            ],
+          ),
+        );
+    }
+    return null;
+  }
+
   Widget _colorTab(Layer l) {
     final value = _value(l, 'fill_color');
     if (value.length < 4) return const SizedBox();
@@ -1914,8 +2303,40 @@ class _Choice extends StatelessWidget {
 }
 
 /// border_list_item.xml: a rounded S9 row.
+/// A value in AM's small dark box; tapping asks for a new one.
+class _ValueBox extends StatelessWidget {
+  const _ValueBox({
+    required this.text,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final String text, tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: tooltip,
+    child: Material(
+      color: AmColors.a11,
+      borderRadius: BorderRadius.circular(4),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(4),
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 56, minHeight: 44),
+          alignment: Alignment.centerRight,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Text(text, style: const TextStyle(color: AmColors.w1)),
+        ),
+      ),
+    ),
+  );
+}
+
 class _ListItem extends StatelessWidget {
   const _ListItem({
+    super.key,
     required this.tooltip,
     required this.onTap,
     required this.children,

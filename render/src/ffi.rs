@@ -411,6 +411,24 @@ pub unsafe extern "C" fn am_viewer_copy(viewer: *mut Viewer, path: *const c_char
     })
 }
 
+/// Every effect and its parameters, in `effects`; see `effects::catalog`.
+///
+/// # Safety
+/// `assets` is null or a NUL-terminated path to AM's extracted assets.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_effect_catalog(assets: *const c_char) -> *mut c_char {
+    if assets.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let dir = PathBuf::from(unsafe { CStr::from_ptr(assets) }.to_string_lossy().into_owned()).join("effects");
+    to_c(match catch_unwind(|| crate::effects::catalog(&dir)) {
+        Ok(Ok(effects)) => json!({ "ok": true, "effects": effects }),
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    })
+}
+
 /// The live shapes the add menu offers, in `shapes`: each with `id` (the short id `add_shape`
 /// takes), `closed` and `path`, its default outline as SVG path data in shape units.
 ///
