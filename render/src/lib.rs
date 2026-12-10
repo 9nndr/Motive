@@ -272,6 +272,8 @@ pub struct Renderer {
     composite: [wgpu::RenderPipeline; 5],
     fullscreen: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
+    /// Effects' image textures, which AM uploads with `GL_REPEAT`.
+    repeat: wgpu::Sampler,
     dummy: wgpu::Texture,
     /// 1x1 white: the fill texture of solid fills.
     white: wgpu::Texture,
@@ -338,6 +340,13 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let repeat = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let dummy = new_texture(&device, 1, 1, 1, wgpu::TextureUsages::TEXTURE_BINDING);
         let white = upload(&device, &queue, 1, 1, &[255; 4]);
         Ok(Renderer {
@@ -349,6 +358,7 @@ impl Renderer {
             composite,
             fullscreen,
             sampler,
+            repeat,
             dummy,
             white,
             media_dir: None,
@@ -709,9 +719,17 @@ impl Renderer {
                     skip("app-code effect, not run yet");
                 }
                 continue;
-            } else if textures().any(|s| matches!(s, TexSrc::Image | TexSrc::User)) {
-                skip("image texture, not loaded yet");
+            } else if textures().any(|s| s == TexSrc::User) {
+                // `kU0` throws NotImplementedError for these.
+                skip("user texture, which AM does not run either");
                 continue;
+            }
+            for p in &def.params {
+                if let ParamKind::Texture { src: TexSrc::Image, file: Some(f), .. } = &p.kind
+                    && self.effect_image(f).is_none()
+                {
+                    skip(&format!("image {} could not be loaded", f.display()));
+                }
             }
             let off = layer.disabled.get(&idx);
             let enabled = def.groups.keys().filter(|g| !off.is_some_and(|d| d.contains(g)));
@@ -734,16 +752,24 @@ impl Renderer {
                 None => (1, false),
             };
             // `OT2.Ub` runs a pass's own effect with the outer effect's render group and parameter
-            // values, so the inner effect takes the outer values by name and its own defaults.
+            // values, so the inner effect takes the outer values by name, the outer defaults
+            // included (exp-031: grunge's blur takes grunge's default strength), and its own
+            // defaults for the rest.
             let inner = |g: i32| -> Result<Rc<Vec<(usize, Entry)>>, String> {
                 let runs = def.passes.iter().enumerate().filter_map(|(pi, p)| p.effect.as_ref().map(|id| (pi, id)));
                 let runs = runs.map(|(pi, id)| {
                     let idef = assets.effects.get(id).ok_or(format!("pass effect {id} not in assets"))?;
-                    if idef.passes.iter().any(|p| p.effect.is_some()) || idef.params.iter().any(|p| matches!(p.kind, ParamKind::Texture { src: TexSrc::Image | TexSrc::User, .. })) {
-                        return Err(format!("pass effect {id} runs another effect or loads an image, not run yet"));
+                    if idef.passes.iter().any(|p| p.effect.is_some()) || idef.params.iter().any(|p| matches!(p.kind, ParamKind::Texture { src: TexSrc::User, .. })) {
+                        return Err(format!("pass effect {id} runs another effect or takes a user texture, not run yet"));
                     }
                     let ig = if idef.groups.contains_key(&g) { g } else { *idef.groups.keys().next().ok_or(format!("pass effect {id} has no shader"))? };
-                    let params = Rc::new(effects::param_values(idef, &fx.properties, &layer.env));
+                    let mut own = effects::param_values(idef, &[], &layer.env);
+                    for (name, v) in &mut own {
+                        if let Some((_, outer)) = params.iter().find(|(n, _)| n == name) {
+                            *v = outer.clone();
+                        }
+                    }
+                    let params = Rc::new(own);
                     Ok((pi, Entry { def: idef, prog: self.program(idef, ig)?, params, iter: -1, inner: Rc::default() }))
                 });
                 runs.collect::<Result<Vec<_>, String>>().map(Rc::new)
@@ -869,24 +895,27 @@ impl Renderer {
             for (name, v) in entry.params.iter() {
                 set(name, v.clone());
             }
-            let views: Vec<(wgpu::TextureView, [f32; 2])> = entry
+            let views: Vec<(wgpu::TextureView, &wgpu::Sampler)> = entry
                 .def
                 .params
                 .iter()
-                .filter_map(|p| match p.kind {
-                    ParamKind::Texture { src: kind, .. } => Some((p, kind)),
+                .filter_map(|p| match &p.kind {
+                    ParamKind::Texture { src: kind, file, .. } => Some((p, *kind, file)),
                     _ => None,
                 })
-                .map(|(p, kind)| {
+                .map(|(p, kind, file)| {
+                    let image = file.as_ref().filter(|_| kind == TexSrc::Image).and_then(|f| self.effect_image(f));
                     let tex = match kind {
                         TexSrc::Content => src,
                         TexSrc::Buffer if pass.target.as_deref() != Some(p.id.as_str()) => buffers.get(p.id.as_str()),
                         TexSrc::Comp => comp,
+                        TexSrc::Image => image.as_deref(),
                         _ => None,
                     };
                     let size = tex.map_or([0.0, 0.0], |t| [t.width() as f32, t.height() as f32]);
                     set(&format!("{}_size", p.id), UValue::F(size.to_vec()));
-                    (tex.unwrap_or(&self.dummy).create_view(&Default::default()), size)
+                    let sampler = if kind == TexSrc::Image { &self.repeat } else { &self.sampler };
+                    (tex.unwrap_or(&self.dummy).create_view(&Default::default()), sampler)
                 })
                 .collect();
             let ub = self.buffer(&ub, wgpu::BufferUsages::UNIFORM);
@@ -898,10 +927,10 @@ impl Renderer {
             let tex_entries: Vec<wgpu::BindGroupEntry> = views
                 .iter()
                 .enumerate()
-                .flat_map(|(i, (v, _))| {
+                .flat_map(|(i, (v, sampler))| {
                     [
                         wgpu::BindGroupEntry { binding: 2 * i as u32, resource: wgpu::BindingResource::TextureView(v) },
-                        wgpu::BindGroupEntry { binding: 2 * i as u32 + 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                        wgpu::BindGroupEntry { binding: 2 * i as u32 + 1, resource: wgpu::BindingResource::Sampler(sampler) },
                     ]
                 })
                 .collect();
@@ -938,6 +967,17 @@ impl Renderer {
         let times = self.video_times.borrow_mut().entry(uri.to_owned()).or_insert_with(|| video::frame_times(&file).map(Rc::from)).clone()?;
         let pts = video::pick(&times, ms);
         self.texture(&format!("{uri}#{pts}"), || video::frame(&file, pts))
+    }
+
+    /// An effect's `src` image. `loadImageFromUri(.., true)` mirrors it left to right first. GL
+    /// uploads a bitmap's top row as row 0, which effect shaders here read as the bottom row, as
+    /// they read the render targets, so it is turned upside down as well.
+    fn effect_image(&self, file: &std::path::Path) -> Option<Rc<wgpu::Texture>> {
+        self.texture(&format!("effect:{}", file.display()), || {
+            let mut px = image::open(file).ok()?.to_rgba8();
+            image::imageops::rotate180_in_place(&mut px);
+            Some(px)
+        })
     }
 
     /// Cached texture `key`, premultiplied from what `load` decodes.

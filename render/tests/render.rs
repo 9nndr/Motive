@@ -994,3 +994,25 @@ fn premultiplied_frames_scale_color_by_alpha() {
     }
     assert_eq!(straight[0], 255, "straight keeps the full color");
 }
+
+/// Effects that sample an image from the effects folder load it and change the layer.
+#[test]
+fn image_texture_effects_run() {
+    let Some(assets) = assets() else { return };
+    let r = Renderer::new().unwrap();
+    let frame = |fx: &str| {
+        let src = format!(
+            r##"<scene width="64" height="64" fps="30" bgcolor="#ff202020"><shape id="1" startTime="0" endTime="2000" fillType="gradient" s=".rect">
+              <transform><location value="32.0,32.0,0.0" /></transform><property name="size" type="vec2" value="20.0,20.0" />
+              <gradient type="linear" startColor="#ffe53935" endColor="#ff1e88e5" start="0.0,0.0" end="1.0,1.0" />{fx}</shape></scene>"##
+        );
+        let (scene, _) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+        r.render(&scene, &assets, 500).unwrap()
+    };
+    let plain = frame("").rgba;
+    for id in ["bumpmap", "bumpmap2", "grunge", "volumetricclouds", "test2"] {
+        let f = frame(&format!(r#"<effect id="com.alightcreative.effects.{id}" />"#));
+        assert!(f.skipped.is_empty(), "{id}: {:?}", f.skipped);
+        assert!(f.rgba != plain, "{id} left the layer as it was");
+    }
+}

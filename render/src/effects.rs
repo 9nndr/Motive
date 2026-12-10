@@ -40,7 +40,8 @@ pub enum ParamKind {
     Vec3(Vec3),
     /// orient: x, y, z, w.
     Quat(Vec4),
-    Texture { src: TexSrc, downsample: u32 },
+    /// `file`: the `src` image, relative to the effects folder until `load` joins it.
+    Texture { src: TexSrc, downsample: u32, file: Option<std::path::PathBuf> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -97,7 +98,13 @@ pub fn load(dir: &Path) -> Result<HashMap<String, EffectDef>, String> {
             continue;
         }
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let def = parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut def = parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        // AM appends `src` to the effect's URI, the folder its XML is in.
+        for p in &mut def.params {
+            if let ParamKind::Texture { file: Some(f), .. } = &mut p.kind {
+                *f = dir.join(&*f);
+            }
+        }
         if out.contains_key(&def.id) {
             return Err(format!("{}: duplicate effect id {}", path.display(), def.id));
         }
@@ -241,7 +248,7 @@ fn parse_param(p: &am_core::Element) -> Result<Option<Param>, String> {
                 Some(_) => return Err(bad("srcType")),
             };
             let downsample = p.attr("downsample").map_or(Ok(1), |d| d.trim().parse()).map_err(|_| bad("downsample"))?;
-            ParamKind::Texture { src, downsample: downsample.max(1) }
+            ParamKind::Texture { src, downsample: downsample.max(1), file: p.attr("src").map(Into::into) }
         }
         _ => return Ok(None),
     };

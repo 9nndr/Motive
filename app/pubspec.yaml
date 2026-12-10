@@ -27,6 +27,9 @@ flutter:
   # (git-ignored).
   assets:
     - assets/am/effects/
+    # Images effects sample; Flutter lists each folder on its own.
+    - assets/am/effects/resource/
+    - assets/am/effects/textures/
     - assets/am/shapes/
     - assets/am/fonts/
     # AM's own icons, converted by tools/am_icons.py (git-ignored).

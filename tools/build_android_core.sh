@@ -20,6 +20,12 @@ for d in effects shapes; do
   mkdir -p "$dst/$d"
   cp "$src/$d"/*.xml "$dst/$d/"
 done
+# Images effects sample (`<texture src>`), at their paths under effects/.
+grep -ho '<texture[^>]* src="[^"]*"' "$src/effects"/*.xml | sed -E 's/.* src="([^"]*)".*/\1/' | sort -u |
+  while read -r f; do
+    mkdir -p "$dst/effects/$(dirname "$f")"
+    cp "$src/effects/$f" "$dst/effects/$f"
+  done
 # Fonts text layers name (AM's default Roboto); see render/src/text.rs `font_file`.
 mkdir -p "$dst/fonts"
 cp "$src/fonts"/*.ttf "$dst/fonts/"
