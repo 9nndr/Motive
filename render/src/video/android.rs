@@ -11,22 +11,22 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 // Key names as text: the AMEDIAFORMAT_KEY_* symbols only exist from API 28 on.
-fn int(f: *mut n::AMediaFormat, key: &CStr) -> Option<i32> {
+pub(crate) fn int(f: *mut n::AMediaFormat, key: &CStr) -> Option<i32> {
     let mut v = 0;
     unsafe { n::AMediaFormat_getInt32(f, key.as_ptr(), &mut v) }.then_some(v)
 }
 
-struct Format(*mut n::AMediaFormat);
+pub(crate) struct Format(pub(crate) *mut n::AMediaFormat);
 impl Drop for Format {
     fn drop(&mut self) {
         unsafe { n::AMediaFormat_delete(self.0) };
     }
 }
 
-/// The file's extractor with its first video track selected, and that track's format.
-struct Track {
-    ex: *mut n::AMediaExtractor,
-    format: Format,
+/// The file's extractor with its first track of one kind selected, and that track's format.
+pub(crate) struct Track {
+    pub(crate) ex: *mut n::AMediaExtractor,
+    pub(crate) format: Format,
     _file: std::fs::File,
 }
 impl Drop for Track {
@@ -35,7 +35,8 @@ impl Drop for Track {
     }
 }
 
-fn open(file: &Path) -> Option<Track> {
+/// `kind` is the MIME prefix: `video/` or `audio/`.
+pub(crate) fn open(file: &Path, kind: &[u8]) -> Option<Track> {
     let f = std::fs::File::open(file).ok()?;
     let len = f.metadata().ok()?.len() as i64;
     let ex = unsafe { n::AMediaExtractor_new() };
@@ -50,7 +51,7 @@ fn open(file: &Path) -> Option<Track> {
         let format = Format(unsafe { n::AMediaExtractor_getTrackFormat(ex, i) });
         let mut mime: *const c_char = null();
         if unsafe { n::AMediaFormat_getString(format.0, c"mime".as_ptr(), &mut mime) }
-            && unsafe { CStr::from_ptr(mime) }.to_bytes().starts_with(b"video/")
+            && unsafe { CStr::from_ptr(mime) }.to_bytes().starts_with(kind)
         {
             unsafe { n::AMediaExtractor_selectTrack(ex, i) };
             t.format = format;
@@ -62,7 +63,7 @@ fn open(file: &Path) -> Option<Track> {
 
 /// The presentation time of every video sample in `file`, in µs, sorted.
 pub fn frame_times(file: &Path) -> Option<Vec<i64>> {
-    let t = open(file)?;
+    let t = open(file, b"video/")?;
     let mut times = Vec::new();
     loop {
         let pts = unsafe { n::AMediaExtractor_getSampleTime(t.ex) };
@@ -78,7 +79,7 @@ pub fn frame_times(file: &Path) -> Option<Vec<i64>> {
     (!times.is_empty()).then_some(times)
 }
 
-struct Codec(*mut n::AMediaCodec);
+pub(crate) struct Codec(pub(crate) *mut n::AMediaCodec);
 impl Drop for Codec {
     fn drop(&mut self) {
         unsafe {
@@ -90,7 +91,7 @@ impl Drop for Codec {
 
 /// The frame presented at `pts` µs, turned as the file says.
 pub fn frame(file: &Path, pts: i64) -> Option<image::RgbaImage> {
-    let t = open(file)?;
+    let t = open(file, b"video/")?;
     let (width, height) = (int(t.format.0, c"width")? as usize, int(t.format.0, c"height")? as usize);
     let rotation = int(t.format.0, c"rotation-degrees").unwrap_or(0);
     let mut mime: *const c_char = null();

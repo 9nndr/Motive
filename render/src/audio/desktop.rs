@@ -24,3 +24,13 @@ pub fn pcm(file: &Path) -> Option<Pcm> {
     let samples = out.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
     Some(Pcm { rate, channels, samples })
 }
+
+/// No sound output on desktop yet.
+// shortcut: desktop preview stays silent; add an output (cpal or similar) when desktop playback matters.
+pub fn output(_mixer: &super::Mixer, _from: i64, _shared: &super::Shared) -> bool {
+    false
+}
+
+pub fn now_ns() -> i64 {
+    0
+}

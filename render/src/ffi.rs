@@ -15,8 +15,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
-/// An opened project, ready to render frames and take edits.
-pub struct Viewer(Mutex<Inner>);
+/// An opened project, ready to render frames and take edits. Its sound has a lock of its own,
+/// so the playback clock can be read while a frame renders.
+pub struct Viewer(Mutex<Inner>, Mutex<Option<crate::audio::Playback>>);
 
 struct Inner {
     project: Project,
@@ -49,7 +50,7 @@ fn open(bytes: &[u8], assets: PathBuf, media: Option<PathBuf>) -> Result<(Viewer
         // Media on the device the project was made on, for the app to open (am_viewer_media_file).
         "device_media": scene.media.iter().map(|m| &m.uri).filter(|u| u.starts_with("content://")).collect::<Vec<_>>(),
     });
-    Ok((Viewer(Mutex::new(Inner { project: Project::new(scene), assets, renderer })), info))
+    Ok((Viewer(Mutex::new(Inner { project: Project::new(scene), assets, renderer }), Mutex::new(None)), info))
 }
 
 fn duration_ms(scene: &Scene) -> i32 {
@@ -222,6 +223,56 @@ pub unsafe extern "C" fn am_viewer_media_file(viewer: *mut Viewer, uri: *const c
     let mut v = unsafe { lock(viewer) };
     v.renderer.media_files.insert(uri.to_string_lossy().into_owned(), path);
     to_c(json!({ "ok": true }))
+}
+
+/// Starts the project's sound from `t_ms`, replacing any that plays. Read where it is with
+/// `am_viewer_play_ms` and stop it with `am_viewer_stop`.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_play(viewer: *mut Viewer, t_ms: i64) -> *mut c_char {
+    if viewer.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let (scene, files) = {
+        let v = unsafe { lock(viewer) };
+        let scene = v.project.scene.clone();
+        let uris = scene.elements.iter().flat_map(|e| [e.src.as_deref(), e.fill_video.as_deref()]).flatten();
+        let files = uris.filter_map(|u| Some((u.to_owned(), v.renderer.media_file(u)?))).collect();
+        (scene, files)
+    };
+    // SAFETY: guaranteed by the caller.
+    let mut sound = unsafe { &*viewer }.1.lock().unwrap_or_else(|e| e.into_inner());
+    *sound = Some(crate::audio::Playback::start(scene, files, t_ms));
+    to_c(json!({ "ok": true }))
+}
+
+/// Where the sound is on the timeline in ms, or -1 when nothing plays and the app keeps time.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_play_ms(viewer: *mut Viewer) -> i64 {
+    if viewer.is_null() {
+        return -1;
+    }
+    // SAFETY: guaranteed by the caller.
+    let sound = unsafe { &*viewer }.1.lock().unwrap_or_else(|e| e.into_inner());
+    sound.as_ref().and_then(|p| p.ms()).unwrap_or(-1)
+}
+
+/// Stops the project's sound.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_stop(viewer: *mut Viewer) {
+    if !viewer.is_null() {
+        // SAFETY: guaranteed by the caller.
+        *unsafe { &*viewer }.1.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 /// The project as AM XML, in `xml`.

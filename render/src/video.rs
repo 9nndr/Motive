@@ -6,7 +6,7 @@ use am_core::model::SceneElement;
 use am_core::model::eval::frame_middle_ms;
 
 #[cfg(target_os = "android")]
-mod android;
+pub(crate) mod android;
 #[cfg(not(target_os = "android"))]
 mod desktop;
 #[cfg(target_os = "android")]

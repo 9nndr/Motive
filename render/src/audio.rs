@@ -6,14 +6,15 @@ use am_core::model::eval::Env;
 use am_core::model::{ElementKind, Scene, SceneElement};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "android")]
 #[path = "audio/android.rs"]
-mod decode;
+mod platform;
 #[cfg(not(target_os = "android"))]
 #[path = "audio/desktop.rs"]
-mod decode;
+mod platform;
 
 /// AM's output rate (`RG/Tuh.java:22`); two channels.
 pub const RATE: u32 = 48_000;
@@ -31,14 +32,19 @@ impl Pcm {
     }
 }
 
-/// The file's first audio track, decoded once per path.
+/// The file's first audio track, decoded once per file. The key holds the size and time, since
+/// a `/proc/self/fd/N` path names another file once the app reopens the phone's media.
+// shortcut: decoded sound stays cached until the app exits; evict when long songs use too much memory.
 fn pcm(file: &Path) -> Option<Arc<Pcm>> {
-    static CACHE: Mutex<Option<HashMap<PathBuf, Option<Arc<Pcm>>>>> = Mutex::new(None);
-    if let Some(p) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(file) {
+    type Key = (PathBuf, u64, Option<std::time::SystemTime>);
+    static CACHE: Mutex<Option<HashMap<Key, Option<Arc<Pcm>>>>> = Mutex::new(None);
+    let meta = std::fs::metadata(file).ok()?;
+    let key = (file.to_owned(), meta.len(), meta.modified().ok());
+    if let Some(p) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(&key) {
         return p.clone();
     }
-    let p = decode::pcm(file).filter(|p| p.channels > 0 && p.rate > 0).map(Arc::new);
-    CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(file.to_owned(), p.clone());
+    let p = platform::pcm(file).filter(|p| p.channels > 0 && p.rate > 0).map(Arc::new);
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(key, p.clone());
     p
 }
 
@@ -143,6 +149,65 @@ impl Mixer {
             }
         }
         out
+    }
+}
+
+/// Sound playing on the device's output, and the clock the preview follows while it plays.
+/// Dropping it stops the sound.
+pub struct Playback {
+    shared: Arc<Shared>,
+    from_ms: i64,
+}
+
+struct Shared {
+    stop: AtomicBool,
+    clock: Mutex<Clock>,
+}
+
+#[derive(Clone, Copy)]
+enum Clock {
+    /// Decoding and opening the output: time stands at the start.
+    Starting,
+    /// The output had played `frame` frames at `ns` on CLOCK_MONOTONIC.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    Played { frame: i64, ns: i64 },
+    /// Nothing sounds or no output opened: the preview keeps its own clock.
+    Off,
+}
+
+impl Playback {
+    /// Plays from `from_ms` on a thread of its own. `files` maps the scene's media URIs to files.
+    // shortcut: the sound is the scene as it was at the start; edits made while playing are heard
+    // from the next start.
+    pub fn start(scene: Scene, files: HashMap<String, PathBuf>, from_ms: i64) -> Playback {
+        let shared = Arc::new(Shared { stop: AtomicBool::new(false), clock: Mutex::new(Clock::Starting) });
+        let s = shared.clone();
+        std::thread::spawn(move || {
+            let mixer = Mixer::new(&scene, |u| files.get(u).cloned());
+            let from = (from_ms as f64 / 1000.0 * RATE as f64).round() as i64;
+            if mixer.clips.is_empty() || s.stop.load(Ordering::Relaxed) || !platform::output(&mixer, from, &s) {
+                *s.clock.lock().unwrap_or_else(|e| e.into_inner()) = Clock::Off;
+            }
+        });
+        Playback { shared, from_ms }
+    }
+
+    /// Where the sound is on the timeline, in ms; None when the preview must keep its own clock.
+    pub fn ms(&self) -> Option<i64> {
+        match *self.shared.clock.lock().unwrap_or_else(|e| e.into_inner()) {
+            Clock::Starting => Some(self.from_ms),
+            Clock::Played { frame, ns } => {
+                let frames = frame as f64 + (platform::now_ns() - ns) as f64 * RATE as f64 / 1e9;
+                Some(self.from_ms + (frames * 1000.0 / RATE as f64) as i64)
+            }
+            Clock::Off => None,
+        }
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
     }
 }
 

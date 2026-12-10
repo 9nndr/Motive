@@ -19,7 +19,8 @@ android {
         applicationId = "com.coflyn.motive"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // AAudio (sound output) needs Android 8.0; tools/build_android_core.sh builds for the same level.
+        minSdk = 26
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName

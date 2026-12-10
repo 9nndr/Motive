@@ -110,8 +110,8 @@ class _EditorPageState extends State<EditorPage>
   // A value being dragged on a trackpad: shown at once, applied as one edit when the drag ends.
   (String, List<double>)? _drag;
 
-  // Playback follows the wall clock from where it started; frames the renderer cannot keep up
-  // with are skipped, because `_show` only keeps the latest time asked for.
+  // Playback follows the project's sound, or the wall clock when nothing sounds; frames the
+  // renderer cannot keep up with are skipped, because `_show` only keeps the latest time asked for.
   late final Ticker _ticker;
   int _playFrom = 0;
 
@@ -188,30 +188,39 @@ class _EditorPageState extends State<EditorPage>
   void _togglePlay() {
     if (_viewer == null) return;
     if (_playing) {
-      _ticker.stop();
+      _stopPlay();
       // Brings the layer values back up to date, which playback leaves alone.
       _show(_ms);
       return;
     }
     _playFrom = _ms >= _endMs ? 0 : _ms;
     _ticker.start();
+    // Without sound (none in the project, or it failed) the ticker keeps the wall clock.
+    _call((v) => v.play(_playFrom)).then((_) {
+      if (!_disposed && !_playing) _viewer!.stop();
+    }, onError: (Object _) {});
     setState(() {});
   }
 
+  void _stopPlay() {
+    _ticker.stop();
+    _viewer?.stop();
+  }
+
   void _step(int by) {
-    if (_playing) _ticker.stop();
+    if (_playing) _stopPlay();
     _show((_ms + by).clamp(0, _endMs));
   }
 
   void _seek(int ms) {
-    if (_playing) _ticker.stop();
+    if (_playing) _stopPlay();
     _show(ms.clamp(0, _endMs));
   }
 
   void _tick(Duration elapsed) {
-    final ms = _playFrom + elapsed.inMilliseconds;
+    final ms = _viewer?.playMs ?? _playFrom + elapsed.inMilliseconds;
     if (ms >= _endMs) {
-      _ticker.stop();
+      _stopPlay();
       _show(_endMs);
       return;
     }

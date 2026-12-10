@@ -87,6 +87,19 @@ final _mediaFile = _lib
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>),
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>)
     >('am_viewer_media_file');
+final _play = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Int64),
+      Pointer<Utf8> Function(Pointer<Void>, int)
+    >('am_viewer_play');
+final _playMs = _lib
+    .lookupFunction<Int64 Function(Pointer<Void>), int Function(Pointer<Void>)>(
+      'am_viewer_play_ms',
+    );
+final _stop = _lib
+    .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
+      'am_viewer_stop',
+    );
 final _close = _lib
     .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
       'am_viewer_close',
@@ -350,6 +363,21 @@ class Viewer {
       malloc.free(p);
     }
   }
+
+  /// Starts the project's sound from [ms] on a background isolate, since it waits for any frame
+  /// being rendered.
+  Future<void> play(int ms) {
+    final address = _address;
+    return Isolate.run(() => _take(_play(Pointer.fromAddress(address), ms)));
+  }
+
+  /// Where the sound is on the timeline, or null when nothing plays and the caller keeps time.
+  int? get playMs {
+    final ms = _playMs(Pointer.fromAddress(_address));
+    return ms < 0 ? null : ms;
+  }
+
+  void stop() => _stop(Pointer.fromAddress(_address));
 
   void close() => _close(Pointer.fromAddress(_address));
 }

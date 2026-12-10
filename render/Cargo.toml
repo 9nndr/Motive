@@ -26,4 +26,4 @@ wgpu = { version = "31.0.1", features = ["naga-ir"] }
 [target.'cfg(target_os = "android")'.dependencies]
 rquickjs = { version = "0.15.0", features = ["bindgen"] }
 # MediaExtractor and MediaCodec decode video fills.
-ndk-sys = { version = "0.6.0", features = ["media"] }
+ndk-sys = { version = "0.6.0", features = ["audio", "media"] }

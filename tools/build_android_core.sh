@@ -9,7 +9,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 : "${ANDROID_NDK_HOME:=$(ls -d "$HOME"/Library/Android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)}"
 export ANDROID_NDK_HOME
 for crate in core render; do
-  (cd "$root/$crate" && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+  (cd "$root/$crate" && cargo ndk -P 26 -t arm64-v8a -t armeabi-v7a -t x86_64 \
     -o "$root/app/android/app/src/main/jniLibs" build --release --lib)
 done
 src="$root/re/extracted/assets"
