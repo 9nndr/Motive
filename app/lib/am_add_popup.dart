@@ -13,21 +13,28 @@ class AmAddPopup extends StatelessWidget {
     super.key,
     required this.shapes,
     required this.onShape,
+    required this.onText,
     required this.onClose,
   });
 
   /// Null while the list loads.
   final List<MenuShape>? shapes;
   final ValueChanged<MenuShape> onShape;
+  final VoidCallback onText;
   final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) {
-    Widget item(String icon, String label, {bool active = false}) {
+    Widget item(
+      String icon,
+      String label, {
+      bool active = false,
+      VoidCallback? onTap,
+    }) {
       final color = active ? AmColors.y1 : AmColors.w1;
-      // shortcut: only the Shape tab is built; the others have no import or op yet.
-      return Opacity(
-        opacity: active ? 1 : 0.35,
+      // shortcut: Media, Audio, Object, Template and the drawing tabs have no import or op yet.
+      final body = Opacity(
+        opacity: active || onTap != null ? 1 : 0.35,
         child: Column(
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
@@ -52,6 +59,12 @@ class AmAddPopup extends StatelessWidget {
           ],
         ),
       );
+      return onTap == null
+          ? body
+          : Tooltip(
+              message: label,
+              child: InkResponse(onTap: onTap, child: body),
+            );
     }
 
     return Material(
@@ -109,7 +122,10 @@ class AmAddPopup extends StatelessWidget {
                   Expanded(
                     child: item('ic_add_vectordrawing', 'Vector Drawing'),
                   ),
-                  SizedBox(height: 58, child: item('ic_add_text', 'Text')),
+                  SizedBox(
+                    height: 58,
+                    child: item('ic_add_text', 'Text', onTap: onText),
+                  ),
                   SizedBox(
                     height: 50,
                     child: Tooltip(

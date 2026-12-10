@@ -140,6 +140,12 @@ pub enum Op {
     /// A live shape such as `rect` or `ellipse`, on top of the layers in `parent` (group ids;
     /// empty for the main scene). It is centered and lasts as long as the longest layer there.
     AddShape { parent: Vec<i64>, shape: String, label: String },
+    /// A text layer as AM adds one: 18 pt Roboto, left aligned, wrapping at 512, white and
+    /// centered, timed as [`Op::AddShape`] times a shape; `size`, `align` and `color`
+    /// (`[r, g, b, a]`) change those.
+    AddText { parent: Vec<i64>, content: String, size: Option<f32>, align: Option<String>, color: Option<Vec<f32>> },
+    /// A text layer's content, size (AM points) and alignment (`left`, `center`, `right`).
+    SetText { path: Vec<i64>, content: Option<String>, size: Option<f32>, align: Option<String> },
     Remove { path: Vec<i64> },
     /// Moves a layer to `index` among its siblings; 0 is the bottom.
     Move { path: Vec<i64>, index: usize },
@@ -509,6 +515,47 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
                 path: Vec::new(),
             };
             target.elements.push(e);
+        }
+        Op::AddText { parent, content, size, align, color } => {
+            let id = max_id(scene) + 1;
+            let target = layers(scene, parent)?;
+            let end_time = target.elements.iter().map(|e| e.end_time).max().filter(|t| *t > 0).unwrap_or(5000);
+            let mut e = new_layer(id, "", end_time);
+            e.transform.location = Keyable::constant([target.width as f32 / 2.0, target.height as f32 / 2.0, 0.0]);
+            e.fill_color = Keyable::constant(Color::WHITE);
+            e.kind = ElementKind::Text(Text {
+                size: 18.0,
+                font: "googlefonts?name=Roboto&weight=400".into(),
+                wrap_width: 512,
+                align: Align::Left,
+                content: content.clone(),
+            });
+            if let Some(c) = color {
+                e.fill_color = Keyable::constant(Color::from_floats(c).ok_or(format!("bad color {c:?}"))?);
+            }
+            target.elements.push(e);
+            let path: Vec<i64> = parent.iter().copied().chain([id]).collect();
+            apply(scene, &Op::SetText { path, content: None, size: *size, align: align.clone() })?;
+        }
+        Op::SetText { path, content, size, align } => {
+            let ElementKind::Text(t) = &mut element(scene, path)?.kind else { return Err("not a text layer".into()) };
+            if let Some(c) = content {
+                t.content = c.clone();
+            }
+            if let Some(s) = size {
+                if !(s.is_finite() && *s > 0.0) {
+                    return Err(format!("bad text size {s}"));
+                }
+                t.size = *s;
+            }
+            if let Some(a) = align {
+                t.align = match a.as_str() {
+                    "left" => Align::Left,
+                    "center" => Align::Center,
+                    "right" => Align::Right,
+                    _ => return Err(format!("bad align `{a}`")),
+                };
+            }
         }
         Op::Remove { path } => {
             let (list, i) = find(scene, path)?;
@@ -1017,6 +1064,14 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     v["live"] = live.is_some().into();
                     v["shape"] = live.clone().into();
                 }
+                if let ElementKind::Text(t) = &e.kind {
+                    let align = match t.align {
+                        Align::Left | Align::Justify => "left",
+                        Align::Center => "center",
+                        Align::Right => "right",
+                    };
+                    v["text"] = json!({ "content": t.content, "size": t.size, "align": align, "font": t.font });
+                }
                 if let ElementKind::Nested { scene, .. } = &e.kind {
                     // shortcut: group children are timed as if the group starts its scene at its start
                     // time; retiming (stretch, loop) is ignored for these displayed values.
@@ -1275,6 +1330,16 @@ mod tests {
         let l = &outline(&p.scene, 0.0)[0];
         assert_eq!((l["props"]["shape.size"]["value"].clone(), l["shape"].clone()), (json!([150.0, 60.0]), json!("com.alightcreative.shapes.rect")));
         assert!(p.apply(&op(r#"{"op":"set_shape","path":[7],"params":[]}"#)).is_err(), "a group");
+
+        p.apply(&op(r#"{"op":"add_text","parent":[],"content":"hi","align":"right","color":[1,0,0,1]}"#)).unwrap();
+        assert_eq!(outline(&p.scene, 0.0)[0]["text"]["align"], "right");
+        assert_eq!(outline(&p.scene, 0.0)[0]["props"]["fill_color"]["value"], json!([1.0, 0.0, 0.0, 1.0]));
+        p.apply(&op(r#"{"op":"set_text","path":[9],"content":"hello\nthere","size":30,"align":"center"}"#)).unwrap();
+        let text = &outline(&p.scene, 0.0)[0]["text"];
+        assert_eq!(text, &json!({ "content": "hello\nthere", "size": 30.0, "align": "center", "font": "googlefonts?name=Roboto&weight=400" }));
+        assert!(p.apply(&op(r#"{"op":"set_text","path":[8],"content":"x"}"#)).is_err(), "a shape");
+        assert!(p.apply(&op(r#"{"op":"set_text","path":[9],"size":0}"#)).is_err());
+        p.apply(&op(r#"{"op":"remove","path":[9]}"#)).unwrap();
 
         p.apply(&op(r#"{"op":"move_effect","path":[8],"index":1,"to":0}"#)).unwrap();
         assert_eq!(p.scene.elements.last().unwrap().effects[0].id, "com.alightcreative.effects.curl");

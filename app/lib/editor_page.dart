@@ -13,6 +13,7 @@ import 'am_add_popup.dart';
 import 'am_effect_browser.dart';
 import 'am_editor_bars.dart';
 import 'am_panels.dart';
+import 'am_text_editor.dart';
 import 'am_timeline.dart';
 import 'am_ui.dart';
 import 'new_project.dart';
@@ -885,16 +886,75 @@ class _EditorPageState extends State<EditorPage>
   }
 
   Future<void> _askColor(Layer l, String prop) async {
-    final text = await _ask('Color (#AARRGGBB)', _hex(_value(l, prop)));
-    if (text == null) return;
+    final c = await _pickColor(_value(l, prop));
+    if (c != null) _setValue(l, prop, c);
+  }
+
+  /// Asks for `#AARRGGBB`; null if cancelled or not a color.
+  Future<List<double>?> _pickColor(List<double> current) async {
+    final text = await _ask('Color (#AARRGGBB)', _hex(current));
+    if (text == null) return null;
     final m = RegExp(r'^#?([0-9a-fA-F]{8})$').firstMatch(text.trim());
     if (m == null) {
       _message('Not changed: use #AARRGGBB');
-      return;
+      return null;
     }
     final n = int.parse(m.group(1)!, radix: 16);
     double ch(int shift) => ((n >> shift) & 0xff) / 255;
-    _setValue(l, prop, [ch(16), ch(8), ch(0), ch(24)]);
+    return [ch(16), ch(8), ch(0), ch(24)];
+  }
+
+  /// AM's text editor for the text layer [l], or for a new one when [l] is null.
+  Future<void> _editText(Layer? l) async {
+    final t = l?.text;
+    final picked = await showTextEditor(
+      context,
+      start: (
+        content: t?['content'] as String? ?? '',
+        size: (t?['size'] as num?)?.toDouble() ?? 18,
+        align: t?['align'] as String? ?? 'left',
+        color: l == null ? [1.0, 1.0, 1.0, 1.0] : _value(l, 'fill_color'),
+      ),
+      font: t?['font'] as String? ?? 'googlefonts?name=Roboto&weight=400',
+      askNumber: _askNumber,
+      askColor: _pickColor,
+    );
+    if (picked == null || !mounted) return;
+    if (l == null) {
+      if (picked.content.isEmpty) return;
+      _edit({
+        'op': 'add_text',
+        'parent': <int>[],
+        'content': picked.content,
+        'size': picked.size,
+        'align': picked.align,
+        'color': picked.color,
+      });
+      return;
+    }
+    final state = l.props['fill_color'];
+    _edit({
+      'op': 'batch',
+      'ops': [
+        {
+          'op': 'set_text',
+          'path': l.path,
+          'content': picked.content,
+          'size': picked.size,
+          'align': picked.align,
+        },
+        if (state != null)
+          {
+            'op': 'set_value',
+            'path': l.path,
+            'prop': 'fill_color',
+            'value': picked.color,
+            'at': _keyHere(l, state) >= 0
+                ? state.keys[_keyHere(l, state)].t
+                : _t(l),
+          },
+      ],
+    });
   }
 
   Future<void> _askValue(
@@ -1087,6 +1147,10 @@ class _EditorPageState extends State<EditorPage>
                     layer: selected,
                     inRange: _ms > selected.startMs && _ms < selected.endMs,
                     onTool: (t) {
+                      if (t == AmTool.editText) {
+                        _editText(selected);
+                        return;
+                      }
                       setState(() {
                         _tool = t;
                         _tab = 0;
@@ -1124,6 +1188,10 @@ class _EditorPageState extends State<EditorPage>
             child: AmAddPopup(
               shapes: _menuShapes,
               onClose: () => setState(() => _addOpen = false),
+              onText: () {
+                setState(() => _addOpen = false);
+                _editText(null);
+              },
               onShape: (s) {
                 setState(() => _addOpen = false);
                 _edit({
@@ -1368,6 +1436,8 @@ class _EditorPageState extends State<EditorPage>
         ),
         (AmTool.effects, _) => _effectsTab(l),
         (AmTool.editShape, _) => _shapeTab(l),
+        // Opens its own page instead (_editText).
+        (AmTool.editText, _) => const SizedBox(),
         (AmTool.volume, _) => _scalarTab(
           l,
           'gain',

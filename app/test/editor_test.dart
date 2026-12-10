@@ -442,6 +442,14 @@ void main() {
     await settle(t, () => kept.length == 2);
     expect(kept.last, contains('name="originType" type="int" value="1"'));
 
+    // One drag of a slider is one edit.
+    await t.drag(find.byType(Slider).first, const Offset(40, 0));
+    await settle(t, () => kept.length >= 3);
+    // Lets the dragged value's 300 ms hold run out.
+    await t.pump(const Duration(milliseconds: 400));
+    expect(kept.length, 3);
+    kept.removeLast();
+
     await t.tap(find.byTooltip('Close effect'));
     await t.pump();
     await t.tap(find.byTooltip('Hide effect'));
@@ -484,6 +492,46 @@ void main() {
     await answer(t, '150');
     await settle(t, () => kept.length == 2);
     expect(kept.last, contains('value="150.000000,100.000000"'));
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
+
+  testWidgets('adds text from the add menu and edits it', (t) async {
+    final kept = <String>[];
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect" />',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    await settle(t, () => tip('Add layer'));
+    await t.tap(find.byTooltip('Add layer'));
+    await settle(t, () => tip('Text'));
+    await t.tap(find.byTooltip('Text'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'Hello');
+    await t.tap(find.byTooltip('Align left'));
+    await t.pump();
+    await t.tap(find.byTooltip('OK'));
+    await settle(t, () => kept.isNotEmpty);
+    expect(kept.last, contains('align="center"'));
+    expect(kept.last, contains('<content>Hello</content>'));
+
+    // The new text is the top row.
+    await settle(t, () => shows('Hello') || tip('Hide'));
+    await tapFirstBar(t);
+    await settle(t, () => shows('Edit Text'));
+    await t.tap(find.text('Edit Text'));
+    await t.pumpAndSettle();
+    expect(find.text('Hello'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'Bye');
+    await t.tap(find.byTooltip('OK'));
+    await settle(t, () => kept.length == 2);
+    expect(kept.last, contains('<content>Bye</content>'));
 
     await t.pumpWidget(const SizedBox());
     await t.runAsync(

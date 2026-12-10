@@ -243,6 +243,7 @@ class Layer {
       blending = j['blending'] as String,
       live = j['live'] as bool? ?? false,
       shape = j['shape'] as String?,
+      text = j['text'] as Map<String, dynamic>?,
       edges = j['edges'] as Map<String, dynamic>? ?? const {},
       parent = j['parent'] as int?,
       effects = [
@@ -271,6 +272,9 @@ class Layer {
   /// A live shape's id, such as `com.alightcreative.shapes.rect`; its parameters are in [props]
   /// as `shape.name`.
   final String? shape;
+
+  /// A text layer's `content`, `size`, `align` and `font`.
+  final Map<String, dynamic>? text;
   final int startMs, endMs;
   final Map<String, PropState> props;
 

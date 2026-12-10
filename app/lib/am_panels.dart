@@ -21,6 +21,7 @@ enum AmTool {
   volume,
   effects,
   editShape,
+  editText,
 }
 
 /// The 42 dp bar that replaces the project bar while a layer is selected
@@ -388,9 +389,13 @@ class AmElementPanel extends StatelessWidget {
                         icon: middle.$1,
                         label: middle.$2,
                         iconSize: middle.$3,
-                        onPressed: layer.live
-                            ? () => onTool(AmTool.editShape)
-                            : null,
+                        onPressed: switch (k) {
+                          'shape' when layer.live => () => onTool(
+                            AmTool.editShape,
+                          ),
+                          'text' => () => onTool(AmTool.editText),
+                          _ => null,
+                        },
                       ),
                     ),
                   ],
