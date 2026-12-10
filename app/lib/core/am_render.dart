@@ -89,11 +89,11 @@ final _shapes = _lib
       Pointer<Utf8> Function(Pointer<Void>),
       Pointer<Utf8> Function(Pointer<Void>)
     >('am_viewer_shapes');
-final _effectCatalog = _lib
+final _catalog = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Utf8>),
       Pointer<Utf8> Function(Pointer<Utf8>)
-    >('am_effect_catalog');
+    >('am_catalog');
 final _mediaFile = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>),
@@ -242,6 +242,7 @@ class Layer {
       endMs = j['end_ms'] as int,
       blending = j['blending'] as String,
       live = j['live'] as bool? ?? false,
+      shape = j['shape'] as String?,
       edges = j['edges'] as Map<String, dynamic>? ?? const {},
       parent = j['parent'] as int?,
       effects = [
@@ -266,6 +267,10 @@ class Layer {
 
   /// A shape drawn by a live shape script (images and videos are live rects too).
   final bool live;
+
+  /// A live shape's id, such as `com.alightcreative.shapes.rect`; its parameters are in [props]
+  /// as `shape.name`.
+  final String? shape;
   final int startMs, endMs;
   final Map<String, PropState> props;
 
@@ -439,15 +444,21 @@ class Viewer {
     );
   }
 
-  /// The effects AM's effect browser offers, by name: `id`, `name`, `category` and `params`
+  /// Every effect and live shape, by name: `id`, `name`, `category`, `browse` and `params`
   /// (see `effects::catalog` in render/src/effects.rs).
-  Future<List<Map<String, dynamic>>> effects() {
+  Future<
+    ({List<Map<String, dynamic>> effects, List<Map<String, dynamic>> shapes})
+  >
+  catalog() {
     final dir = assetsDir;
     return Isolate.run(() {
       final p = dir.toNativeUtf8();
       try {
-        return (_take(_effectCatalog(p))['effects'] as List)
-            .cast<Map<String, dynamic>>();
+        final j = _take(_catalog(p));
+        return (
+          effects: (j['effects'] as List).cast<Map<String, dynamic>>(),
+          shapes: (j['shapes'] as List).cast<Map<String, dynamic>>(),
+        );
       } finally {
         malloc.free(p);
       }
@@ -563,8 +574,13 @@ Future<String> extractAmAssets() async {
       '(run tools/build_android_core.sh).',
     );
   }
+  // The file count alone misses a file whose content changed, such as strings.json.
+  final version = keys.contains('${prefix}effects/version.txt')
+      ? await rootBundle.loadString('${prefix}effects/version.txt')
+      : '';
+  final stamp = '${keys.length} ${version.trim()}';
   final marker = File('${dir.path}/.count');
-  if (marker.existsSync() && marker.readAsStringSync() == '${keys.length}') {
+  if (marker.existsSync() && marker.readAsStringSync() == stamp) {
     return dir.path;
   }
   for (final key in keys) {
@@ -573,6 +589,6 @@ Future<String> extractAmAssets() async {
     await file.parent.create(recursive: true);
     await file.writeAsBytes(data.buffer.asUint8List(), flush: true);
   }
-  await marker.writeAsString('${keys.length}');
+  await marker.writeAsString(stamp);
   return dir.path;
 }

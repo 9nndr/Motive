@@ -459,4 +459,35 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 100)),
     );
   }, skip: skip != false);
+
+  testWidgets('edits a live shape', (t) async {
+    final kept = <String>[];
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect" />',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    await settle(t, () => tip('Hide'));
+    await tapFirstBar(t);
+    await settle(t, () => shows('Edit Shape'));
+    await t.tap(find.text('Edit Shape'));
+    // Opening gives the shape AM's default size, as AM does when it reads one.
+    await settle(t, () => kept.isNotEmpty);
+    expect(
+      kept.last,
+      contains('name="size" type="vec2" value="100.000000,100.000000"'),
+    );
+    await settle(t, () => tip('Edit effect param size X'));
+    await t.tap(find.byTooltip('Edit effect param size X'));
+    await answer(t, '150');
+    await settle(t, () => kept.length == 2);
+    expect(kept.last, contains('value="150.000000,100.000000"'));
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
 }

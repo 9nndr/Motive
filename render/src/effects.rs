@@ -113,15 +113,16 @@ pub fn load(dir: &Path) -> Result<HashMap<String, EffectDef>, String> {
     Ok(out)
 }
 
-/// Every effect, for the app's Effects panel, sorted by name. Each has `id`, `name`, `category`,
+/// Every effect in `dir`, or every live shape, for the app's Effects and Edit Shape panels,
+/// sorted by name. Each has `id`, `name`, `category`,
 /// `browse` (false for those flagged internal, deprecated or experimental, which AM's browser
 /// leaves out but still renders) and `params`: `id`, `tag` (`slider`, `selector`, `section`, …), `label`,
 /// `kind` (`float`, `int`, `bool`, `color`, `vec2`, `vec3`, `quat`; none for text and textures),
 /// `default` as floats, the tag's other attributes in `attrs`, and `choices` for selectors.
-/// `@am:string/` names are looked up in `strings.json` beside the effects when it is there.
-pub fn catalog(dir: &Path) -> Result<serde_json::Value, String> {
+/// `@am:string/` names are looked up in the JSON file `strings` when it is there.
+pub fn catalog(dir: &Path, strings: &Path) -> Result<serde_json::Value, String> {
     use serde_json::{Map, Value, json};
-    let strings: HashMap<String, String> = std::fs::read(dir.join("strings.json"))
+    let strings: HashMap<String, String> = std::fs::read(strings)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
@@ -782,7 +783,10 @@ mod tests {
         if !dir.exists() {
             return; // AM's assets are git-ignored.
         }
-        let all = catalog(&dir).unwrap();
+        let all = catalog(&dir, &dir.join("strings.json")).unwrap();
+        let shapes = catalog(&dir.join("../shapes"), &dir.join("strings.json")).unwrap();
+        let rect = shapes.as_array().unwrap().iter().find(|e| e["id"] == "com.alightcreative.shapes.rect").unwrap();
+        assert_eq!(rect["params"][0]["kind"], "vec2");
         let all = all.as_array().unwrap();
         let bend = all.iter().find(|e| e["id"] == "com.alightcreative.effects.bendwarp").unwrap();
         let amount = bend["params"].as_array().unwrap().iter().find(|p| p["id"] == "amount").unwrap();

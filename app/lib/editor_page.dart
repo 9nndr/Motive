@@ -76,6 +76,7 @@ const _toolTabs = {
   AmTool.speed: [AmSettingTab('ac_ic_speed', 'Speed', 'speed')],
   AmTool.volume: [AmSettingTab('ac_ic_audio', 'Volume', 'gain')],
   AmTool.effects: [AmSettingTab('ac_ic_effects', 'Effects', '')],
+  AmTool.editShape: [AmSettingTab('ac_add_shape', 'Edit Shape', '')],
 };
 
 /// What Reset puts back, for the values with one plain default.
@@ -102,6 +103,7 @@ const _toolTitles = {
   AmTool.speed: 'Speed',
   AmTool.volume: 'Volume',
   AmTool.effects: 'Effects',
+  AmTool.editShape: 'Edit Shape',
   AmTool.blendingOpacity: 'Blending & Opacity',
 };
 
@@ -148,8 +150,8 @@ class _EditorPageState extends State<EditorPage>
   /// The effect opened in the Effects panel, or null for the list.
   int? _effect;
 
-  /// Every effect by id, read when the Effects panel first opens.
-  Map<String, Map<String, dynamic>>? _fx;
+  /// Every effect and live shape by id, read when the Effects or Edit Shape panel first opens.
+  Map<String, Map<String, dynamic>>? _fx, _shapeDefs;
 
   // Preview modes (AM's right rail): the rail, nearest-pixel scaling, a thirds grid, zoom.
   bool _rail = false, _pixel = false, _grid = false;
@@ -688,6 +690,13 @@ class _EditorPageState extends State<EditorPage>
     final borders = (l.edges['borders'] as List?)?.length ?? 0;
     final fx = _effect;
     return switch (tab.tooltip) {
+      'Edit Shape' => [
+        for (final p in _shapeParams(l))
+          if (p['kind'] != 'int' &&
+              p['kind'] != 'bool' &&
+              l.props.containsKey('shape.${p['id']}'))
+            'shape.${p['id']}',
+      ],
       'Effects' when fx == null || fx >= l.effects.length => const [],
       // Selectors and switches take no keyframes.
       'Effects' => [
@@ -1084,7 +1093,9 @@ class _EditorPageState extends State<EditorPage>
                         _border = null;
                         _effect = null;
                       });
-                      if (t == AmTool.effects && _fx == null) _loadEffects();
+                      if (t == AmTool.effects || t == AmTool.editShape) {
+                        _openParams(selected, t);
+                      }
                     },
                     onTrimStart: () => _edit({
                       'op': 'trim_start',
@@ -1283,11 +1294,11 @@ class _EditorPageState extends State<EditorPage>
       onBack: () => setState(() => _tool = null),
       keyframeHere: here >= 0,
       onKeyframe: props.isEmpty
-          ? () => _message(
-              tool == AmTool.effects
-                  ? 'Open an effect first'
-                  : 'Add a border first',
-            )
+          ? () => _message(switch (tool) {
+              AmTool.effects => 'Open an effect first',
+              AmTool.editShape => 'This shape has no settings',
+              _ => 'Add a border first',
+            })
           : () => _toggleKeyframes(l, props),
       easing: here >= 0 ? state!.keys[here].easing : null,
       onEasing: (e) => _edit({
@@ -1356,6 +1367,7 @@ class _EditorPageState extends State<EditorPage>
           max: 10,
         ),
         (AmTool.effects, _) => _effectsTab(l),
+        (AmTool.editShape, _) => _shapeTab(l),
         (AmTool.volume, _) => _scalarTab(
           l,
           'gain',
@@ -1737,13 +1749,66 @@ class _EditorPageState extends State<EditorPage>
 
   // ---- Effects (fragment_effects.xml) ----
 
-  Future<void> _loadEffects() async {
-    try {
-      final all = await _call((v) => v.effects());
-      if (mounted) setState(() => _fx = {for (final e in all) e['id']: e});
-    } on RenderFailure catch (e) {
-      _message('Effects not read: $e');
+  /// Reads the catalog once, then gives an opened live shape the parameters it lacks, as AM
+  /// does when it reads one.
+  Future<void> _openParams(Layer l, AmTool tool) async {
+    if (_fx == null) {
+      try {
+        final all = await _call((v) => v.catalog());
+        if (!mounted) return;
+        setState(() {
+          _fx = {for (final e in all.effects) e['id']: e};
+          _shapeDefs = {for (final e in all.shapes) e['id']: e};
+        });
+      } on RenderFailure catch (e) {
+        _message('Not read: $e');
+        return;
+      }
     }
+    if (tool != AmTool.editShape) return;
+    final missing = [
+      for (final p in _shapeParams(l))
+        if ((p['kind'] as String).isNotEmpty &&
+            !l.props.containsKey('shape.${p['id']}'))
+          _param(p, (p['default'] as List).cast<num>()),
+    ];
+    if (missing.isNotEmpty) {
+      _edit({'op': 'set_shape', 'path': l.path, 'params': missing});
+    }
+  }
+
+  List<Map<String, dynamic>> _shapeParams(Layer l) =>
+      ((_shapeDefs?[l.shape]?['params'] as List?) ?? const [])
+          .cast<Map<String, dynamic>>();
+
+  Widget _shapeTab(Layer l) {
+    if (_shapeDefs == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final params = _shapeParams(l);
+    return _edgeList([
+      if (params.isEmpty)
+        const Padding(
+          padding: EdgeInsets.all(12),
+          child: Text(
+            'This shape has no settings',
+            style: TextStyle(color: AmColors.s1),
+          ),
+        ),
+      for (final p in params)
+        ?_paramRow(
+          l,
+          'shape.',
+          p,
+          (v) => _edit({
+            'op': 'set_shape',
+            'path': l.path,
+            'params': [
+              _param(p, [v]),
+            ],
+          }),
+        ),
+    ]);
   }
 
   /// The parameters the effect at [i] has by its definition; none if it is unknown.
@@ -1922,15 +1987,22 @@ class _EditorPageState extends State<EditorPage>
             style: TextStyle(color: AmColors.s1),
           ),
         ),
-      for (final p in _fxParams(l, open)) ?_fxRow(l, open, p),
+      for (final p in _fxParams(l, open))
+        ?_paramRow(l, 'effect.$open.', p, (v) => _setChoice(l, open, p, v)),
     ]);
   }
 
   /// One parameter row, after AM's effect_setting_*.xml; null for those AM shows no row for.
-  Widget? _fxRow(Layer l, int i, Map<String, dynamic> p) {
+  /// The value is the prop [prefix] + id; [choose] sets a selector or switch.
+  Widget? _paramRow(
+    Layer l,
+    String prefix,
+    Map<String, dynamic> p,
+    void Function(num) choose,
+  ) {
     final label = p['label'] as String;
     final attrs = (p['attrs'] as Map).cast<String, String>();
-    final prop = 'effect.$i.${p['id']}';
+    final prop = '$prefix${p['id']}';
     final value = _value(l, prop);
     const small = TextStyle(fontSize: 13, color: AmColors.w1);
     switch ((p['tag'], p['kind'])) {
@@ -2007,12 +2079,7 @@ class _EditorPageState extends State<EditorPage>
                     child: _Choice(
                       tooltip: '$label: ${c['label']}',
                       selected: c == current,
-                      onTap: () => _setChoice(
-                        l,
-                        i,
-                        p,
-                        int.tryParse('${c['value']}') ?? 0,
-                      ),
+                      onTap: () => choose(int.tryParse('${c['value']}') ?? 0),
                       child: Text(
                         c['label'] as String,
                         overflow: TextOverflow.ellipsis,
@@ -2028,7 +2095,7 @@ class _EditorPageState extends State<EditorPage>
                   child: PopupMenuButton<int>(
                     tooltip: label,
                     color: AmColors.s8,
-                    onSelected: (v) => _setChoice(l, i, p, v),
+                    onSelected: choose,
                     itemBuilder: (_) => [
                       for (final c in choices)
                         PopupMenuItem(
@@ -2055,7 +2122,7 @@ class _EditorPageState extends State<EditorPage>
               Switch(
                 value: value[0] != 0,
                 activeTrackColor: AmColors.y1,
-                onChanged: (v) => _setChoice(l, i, p, v ? 1 : 0),
+                onChanged: (v) => choose(v ? 1 : 0),
               ),
             ],
           ),

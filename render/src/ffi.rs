@@ -411,19 +411,22 @@ pub unsafe extern "C" fn am_viewer_copy(viewer: *mut Viewer, path: *const c_char
     })
 }
 
-/// Every effect and its parameters, in `effects`; see `effects::catalog`.
+/// Every effect and every live shape with their parameters, in `effects` and `shapes`; see
+/// `effects::catalog`.
 ///
 /// # Safety
 /// `assets` is null or a NUL-terminated path to AM's extracted assets.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn am_effect_catalog(assets: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn am_catalog(assets: *const c_char) -> *mut c_char {
     if assets.is_null() {
         return to_c(error("null argument"));
     }
     // SAFETY: guaranteed by the caller.
-    let dir = PathBuf::from(unsafe { CStr::from_ptr(assets) }.to_string_lossy().into_owned()).join("effects");
-    to_c(match catch_unwind(|| crate::effects::catalog(&dir)) {
-        Ok(Ok(effects)) => json!({ "ok": true, "effects": effects }),
+    let dir = PathBuf::from(unsafe { CStr::from_ptr(assets) }.to_string_lossy().into_owned());
+    let strings = dir.join("effects/strings.json");
+    let read = || Ok::<_, String>((crate::effects::catalog(&dir.join("effects"), &strings)?, crate::effects::catalog(&dir.join("shapes"), &strings)?));
+    to_c(match catch_unwind(read) {
+        Ok(Ok((effects, shapes))) => json!({ "ok": true, "effects": effects, "shapes": shapes }),
         Ok(Err(e)) => error(e),
         Err(_) => error("internal error"),
     })

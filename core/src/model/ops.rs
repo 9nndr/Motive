@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 
 /// The animatable layer values an [`Op`] can change, named as in JSON: `location`, …,
 /// `fill_color`, then `stroke.color`, `shadow.offset` or `border.0.size` for the edges, and
-/// `effect.0.amount` for the parameter `amount` of the layer's first effect.
+/// `effect.0.amount` for the parameter `amount` of the layer's first effect, and `shape.size`
+/// for a live shape's parameter.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(try_from = "String")]
 pub enum Prop {
@@ -37,9 +38,11 @@ pub enum Prop {
     Edge(Edge, EdgeField),
     /// An animatable parameter of the effect at an index.
     Effect(usize, String),
+    /// An animatable parameter of a live shape.
+    Shape(String),
 }
 
-/// An effect parameter's value: `kind` is `float`, `color` (`[r, g, b, a]`), `vec2`, `vec3`,
+/// An effect or live shape parameter's value: `kind` is `float`, `color` (`[r, g, b, a]`), `vec2`, `vec3`,
 /// `vec4`, `quat`, `int` or `bool` (`[0]` or `[1]`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,6 +113,7 @@ impl TryFrom<String> for Prop {
             "fill_color" => Prop::FillColor,
             "speed" => Prop::Speed,
             "gain" => Prop::Gain,
+            _ if s.starts_with("shape.") => Prop::Shape(s["shape.".len()..].to_owned()),
             _ if s.starts_with("effect.") => {
                 let (i, name) = s["effect.".len()..].split_once('.').ok_or(format!("unknown prop `{s}`"))?;
                 Prop::Effect(i.parse().map_err(|_| format!("bad effect `{s}`"))?, name.to_owned())
@@ -188,6 +192,8 @@ pub enum Op {
     /// switches (`int`, `bool`). Animatable values already there change with `set_value`.
     SetEffect { path: Vec<i64>, index: usize, hidden: Option<bool>, params: Vec<EffectParam> },
     RemoveEffect { path: Vec<i64>, index: usize },
+    /// A live shape's `params`, as `set_effect` sets them.
+    SetShape { path: Vec<i64>, params: Vec<EffectParam> },
     /// Moves an effect to `to` in the layer's list; effects run in list order.
     MoveEffect { path: Vec<i64>, index: usize, to: usize },
     /// Several ops as one undo step, such as keying every value of a shadow at once.
@@ -379,9 +385,15 @@ macro_rules! on_prop {
                     EdgeField::Offset => { let $k = &mut d.offset; $body }
                 }
             }
-            Prop::Effect(i, name) => {
-                let fx = $e.effects.get_mut(*i).ok_or(format!("no effect {i}"))?;
-                let p = fx.properties.iter_mut().find(|p| p.name == *name).ok_or(format!("effect {i} has no `{name}`"))?;
+            Prop::Effect(_, name) | Prop::Shape(name) => {
+                let props = match $prop {
+                    Prop::Effect(i, _) => &mut $e.effects.get_mut(*i).ok_or(format!("no effect {i}"))?.properties,
+                    _ => match &mut $e.kind {
+                        ElementKind::Shape { live: Some(_), properties, .. } => properties,
+                        _ => return Err("not a live shape".into()),
+                    },
+                };
+                let p = props.iter_mut().find(|p| p.name == *name).ok_or(format!("no parameter `{name}`"))?;
                 match &mut p.value {
                     PropValue::Float($k) => $body,
                     PropValue::Color($k) => $body,
@@ -599,15 +611,12 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             if let Some(h) = hidden {
                 fx.hidden = *h;
             }
-            for p in params {
-                let new = p.to_property()?;
-                match fx.properties.iter_mut().find(|q| q.name == p.name) {
-                    None => fx.properties.push(new),
-                    Some(q) if matches!(q.value, PropValue::Int(_) | PropValue::Bool(_)) => *q = new,
-                    Some(_) => {}
-                }
-            }
+            set_params(&mut fx.properties, params)?;
         }
+        Op::SetShape { path, params } => match &mut element(scene, path)?.kind {
+            ElementKind::Shape { live: Some(_), properties, .. } => set_params(properties, params)?,
+            _ => return Err("not a live shape".into()),
+        },
         Op::RemoveEffect { path, index } => {
             let e = element(scene, path)?;
             if *index >= e.effects.len() {
@@ -738,6 +747,19 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
         Op::SetEasing { path, prop, index, easing } => {
             let e = element(scene, path)?;
             on_prop!(e, prop, k => set_easing(k, *index, easing))?;
+        }
+    }
+    Ok(())
+}
+
+/// Adds the `params` missing from `props` and sets the selectors and switches; see `SetEffect`.
+fn set_params(props: &mut Vec<Property>, params: &[EffectParam]) -> R<()> {
+    for p in params {
+        let new = p.to_property()?;
+        match props.iter_mut().find(|q| q.name == p.name) {
+            None => props.push(new),
+            Some(q) if matches!(q.value, PropValue::Int(_) | PropValue::Bool(_)) => *q = new,
+            Some(_) => {}
         }
     }
     Ok(())
@@ -951,31 +973,32 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     }
                     edges.insert("borders".into(), borders.into());
                 }
+                let params = |list: &[Property], prefix: &str| -> serde_json::Map<String, Value> {
+                    list.iter()
+                        .filter_map(|p| {
+                            let fixed = |n: f32| json!({ "value": [n], "keyed": false, "keys": [] });
+                            let v = match &p.value {
+                                PropValue::Float(k) => prop(k, t),
+                                PropValue::Color(k) => prop(k, t),
+                                PropValue::Vec2(k) => prop(k, t),
+                                PropValue::Vec3(k) => prop(k, t),
+                                PropValue::Vec4(k) | PropValue::Quat(k) => prop(k, t),
+                                PropValue::Int(n) => fixed(*n as f32),
+                                PropValue::Bool(b) => fixed(if *b { 1.0 } else { 0.0 }),
+                                PropValue::Uri(_) | PropValue::String(_) => return None,
+                            };
+                            Some((format!("{prefix}{}", p.name), v))
+                        })
+                        .collect()
+                };
                 let effects: Vec<Value> = e
                     .effects
                     .iter()
-                    .map(|fx| {
-                        let props: serde_json::Map<String, Value> = fx
-                            .properties
-                            .iter()
-                            .filter_map(|p| {
-                                let fixed = |n: f32| json!({ "value": [n], "keyed": false, "keys": [] });
-                                let v = match &p.value {
-                                    PropValue::Float(k) => prop(k, t),
-                                    PropValue::Color(k) => prop(k, t),
-                                    PropValue::Vec2(k) => prop(k, t),
-                                    PropValue::Vec3(k) => prop(k, t),
-                                    PropValue::Vec4(k) | PropValue::Quat(k) => prop(k, t),
-                                    PropValue::Int(n) => fixed(*n as f32),
-                                    PropValue::Bool(b) => fixed(if *b { 1.0 } else { 0.0 }),
-                                    PropValue::Uri(_) | PropValue::String(_) => return None,
-                                };
-                                Some((p.name.clone(), v))
-                            })
-                            .collect();
-                        json!({ "id": fx.id, "hidden": fx.hidden, "props": props })
-                    })
+                    .map(|fx| json!({ "id": fx.id, "hidden": fx.hidden, "props": params(&fx.properties, "") }))
                     .collect();
+                if let ElementKind::Shape { live: Some(_), properties, .. } = &e.kind {
+                    props.extend(params(properties, "shape."));
+                }
                 let mut v = json!({
                     "path": path,
                     "id": e.id,
@@ -992,6 +1015,7 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                 });
                 if let ElementKind::Shape { live, .. } = &e.kind {
                     v["live"] = live.is_some().into();
+                    v["shape"] = live.clone().into();
                 }
                 if let ElementKind::Nested { scene, .. } = &e.kind {
                     // shortcut: group children are timed as if the group starts its scene at its start
@@ -1245,6 +1269,12 @@ mod tests {
         assert_eq!(fx["props"]["offset"]["value"], json!([0.5]), "filled in");
         let xml = write::write_project(&p.scene);
         assert!(xml.contains(r#"<effect id="com.alightcreative.effects.bendwarp" hidden="true""#), "{xml}");
+
+        p.apply(&op(r#"{"op":"set_shape","path":[8],"params":[{"name":"size","kind":"vec2","value":[100,100]}]}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_value","path":[8],"prop":"shape.size","value":[150,60]}"#)).unwrap();
+        let l = &outline(&p.scene, 0.0)[0];
+        assert_eq!((l["props"]["shape.size"]["value"].clone(), l["shape"].clone()), (json!([150.0, 60.0]), json!("com.alightcreative.shapes.rect")));
+        assert!(p.apply(&op(r#"{"op":"set_shape","path":[7],"params":[]}"#)).is_err(), "a group");
 
         p.apply(&op(r#"{"op":"move_effect","path":[8],"index":1,"to":0}"#)).unwrap();
         assert_eq!(p.scene.elements.last().unwrap().effects[0].id, "com.alightcreative.effects.curl");

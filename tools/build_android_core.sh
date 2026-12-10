@@ -27,12 +27,12 @@ grep -ho '<texture[^>]* src="[^"]*"' "$src/effects"/*.xml | sed -E 's/.* src="([
     mkdir -p "$dst/effects/$(dirname "$f")"
     cp "$src/effects/$f" "$dst/effects/$f"
   done
-# The names and labels effects use (`@am:string/…`), for the Effects panel (render/src/effects.rs
-# `catalog`).
+# The names and labels effects and shapes use (`@am:string/…`), for the Effects and Edit Shape
+# panels (render/src/effects.rs `catalog`).
 python3 - "$root/re/res-out/res/values/strings.xml" "$dst/effects" <<'PY'
 import json, pathlib, re, sys, xml.etree.ElementTree as ET
 used = set()
-for f in pathlib.Path(sys.argv[2]).glob('*.xml'):
+for f in [*pathlib.Path(sys.argv[2]).glob('*.xml'), *pathlib.Path(sys.argv[2], '../shapes').glob('*.xml')]:
     used |= set(re.findall(r'@(?:am:)?string/([A-Za-z0-9_]+)', f.read_text()))
 strings = {e.get('name'): ''.join(e.itertext()).replace("\\'", "'")
            for e in ET.parse(sys.argv[1]).getroot().iter('string') if e.get('name') in used}
@@ -41,6 +41,8 @@ PY
 # Fonts text layers name (AM's default Roboto); see render/src/text.rs `font_file`.
 mkdir -p "$dst/fonts"
 cp "$src/fonts"/*.ttf "$dst/fonts/"
+# A hash of what the app extracts, so it extracts again when any of it changes (am_render.dart).
+find "$dst/effects" "$dst/shapes" "$dst/fonts" -type f | LC_ALL=C sort | xargs cat | shasum | cut -c1-16 > "$dst/effects/version.txt"
 # AM's own icons, only those the app's Dart code names: quoted ic_* and ac_* drawable names and
 # add_layer_button. Resources come from apktool's decode of the base APK.
 names=$(grep -rhoE "'((ic|ac|cap|join)_[a-z0-9_]+|add_layer_button)'" "$root/app/lib" | tr -d "'" | sort -u | paste -sd, -)
