@@ -32,7 +32,7 @@ cp "$src/fonts"/*.ttf "$dst/fonts/"
 # AM's own icons, only those the app's Dart code names: quoted ic_* and ac_* drawable names and
 # add_layer_button. Resources come from apktool's decode of the base APK.
 [ -d "$root/re/res-out/res" ] || apktool d -s -f "$(ls "$root"/re/apk/*/base.apk | tail -1)" -o "$root/re/res-out"
-names=$(grep -rhoE "'((ic|ac)_[a-z0-9_]+|add_layer_button)'" "$root/app/lib" | tr -d "'" | sort -u | paste -sd, -)
+names=$(grep -rhoE "'((ic|ac|cap|join)_[a-z0-9_]+|add_layer_button)'" "$root/app/lib" | tr -d "'" | sort -u | paste -sd, -)
 python3 "$root/tools/am_icons.py" --only "$names" "$root/re/res-out/res" "$dst/icons"
 # Space Grotesk, the face of AM's project list, for the app's own start screen (pubspec fonts).
 mkdir -p "$dst/ui-fonts"

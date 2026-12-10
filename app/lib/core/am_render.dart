@@ -226,6 +226,7 @@ class Layer {
       endMs = j['end_ms'] as int,
       blending = j['blending'] as String,
       live = j['live'] as bool? ?? false,
+      edges = j['edges'] as Map<String, dynamic>? ?? const {},
       props = {
         for (final e in (j['props'] as Map<String, dynamic>).entries)
           e.key: PropState(e.value as Map<String, dynamic>),
@@ -242,6 +243,10 @@ class Layer {
   final bool live;
   final int startMs, endMs;
   final Map<String, PropState> props;
+
+  /// `stroke` (shapes) and `shadow` with `enabled`; `borders`, each with `enabled` and
+  /// `direction`. Only on layers AM gives a Border & Shadow panel.
+  final Map<String, dynamic> edges;
   final List<Layer> children;
 
   int get id => path.last;

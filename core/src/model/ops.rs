@@ -9,9 +9,10 @@ use super::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// The animatable layer values an [`Op`] can change.
+/// The animatable layer values an [`Op`] can change, named as in JSON: `location`, …,
+/// `fill_color`, then `stroke.color`, `shadow.offset` or `border.0.size` for the edges.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(try_from = "String")]
 pub enum Prop {
     /// `[x, y, z]`
     Location,
@@ -27,6 +28,64 @@ pub enum Prop {
     Opacity,
     /// `[r, g, b, a]`, each 0..1
     FillColor,
+    /// Color and size on every edge; opacity and offset on the shadow only, as AM writes them.
+    Edge(Edge, EdgeField),
+}
+
+/// A layer's stroke, shadow or border (by index), the parts of AM's Border & Shadow panel.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(try_from = "String")]
+pub enum Edge {
+    Stroke,
+    Shadow,
+    Border(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EdgeField {
+    Color,
+    Size,
+    Opacity,
+    Offset,
+}
+
+impl TryFrom<String> for Edge {
+    type Error = String;
+    fn try_from(s: String) -> R<Edge> {
+        match s.split_once('.') {
+            None if s == "stroke" => Ok(Edge::Stroke),
+            None if s == "shadow" => Ok(Edge::Shadow),
+            Some(("border", n)) => n.parse().map(Edge::Border).map_err(|_| format!("bad border `{s}`")),
+            _ => Err(format!("unknown edge `{s}`")),
+        }
+    }
+}
+
+impl TryFrom<String> for Prop {
+    type Error = String;
+    fn try_from(s: String) -> R<Prop> {
+        Ok(match s.as_str() {
+            "location" => Prop::Location,
+            "pivot" => Prop::Pivot,
+            "scale" => Prop::Scale,
+            "skew" => Prop::Skew,
+            "rotation" => Prop::Rotation,
+            "opacity" => Prop::Opacity,
+            "fill_color" => Prop::FillColor,
+            _ => {
+                let (edge, field) = s.rsplit_once('.').ok_or(format!("unknown prop `{s}`"))?;
+                let edge = Edge::try_from(edge.to_owned())?;
+                let field = match field {
+                    "color" => EdgeField::Color,
+                    "size" => EdgeField::Size,
+                    "opacity" if edge == Edge::Shadow => EdgeField::Opacity,
+                    "offset" if edge == Edge::Shadow => EdgeField::Offset,
+                    _ => return Err(format!("unknown prop `{s}`")),
+                };
+                Prop::Edge(edge, field)
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -51,6 +110,20 @@ pub enum Op {
     TrimEnd { path: Vec<i64>, ms: i32 },
     /// AM's split: the layer ends at `ms` and a copy with a new id, directly above it, starts there.
     Split { path: Vec<i64>, ms: i32 },
+    /// Switches the stroke, shadow or a border on or off, or changes its direction (`inside`,
+    /// `centered`, `outside`; borders only), cap (`butt`, `round`, `square`) or join (`miter`,
+    /// `round`, `bevel`; both stroke only). A missing stroke or shadow starts from AM's defaults.
+    SetEdge {
+        path: Vec<i64>,
+        edge: Edge,
+        enabled: Option<bool>,
+        direction: Option<String>,
+        cap: Option<String>,
+        join: Option<String>,
+    },
+    /// A new border after the others: AM's white 6 px inside border, switched on.
+    AddBorder { path: Vec<i64> },
+    RemoveBorder { path: Vec<i64>, index: usize },
     /// An AM blend mode id such as `normal` or `soft-light`.
     SetBlending { path: Vec<i64>, mode: String },
     /// On a keyframed value, sets the keyframe at `at` (adding one if none is there) and needs
@@ -217,8 +290,38 @@ macro_rules! on_prop {
             Prop::Rotation => { let $k = &mut $e.transform.rotation; $body }
             Prop::Opacity => { let $k = &mut $e.transform.opacity; $body }
             Prop::FillColor => { let $k = &mut $e.fill_color; $body }
+            Prop::Edge(edge, field) => {
+                let d = edge_mut($e, *edge)?;
+                match field {
+                    EdgeField::Color => { let $k = &mut d.color; $body }
+                    EdgeField::Size => { let $k = &mut d.size; $body }
+                    EdgeField::Opacity => { let $k = &mut d.opacity; $body }
+                    EdgeField::Offset => { let $k = &mut d.offset; $body }
+                }
+            }
         }
     };
+}
+
+/// The edge to change. A missing stroke or shadow is added, switched off, as AM shows its
+/// settings before it is on.
+fn edge_mut(e: &mut SceneElement, edge: Edge) -> R<&mut EdgeDecoration> {
+    let (kind, takes_stroke, takes_edges) = match &e.kind {
+        ElementKind::Shape { .. } => ("shape", true, true),
+        ElementKind::Text(_) | ElementKind::Drawing(_) | ElementKind::Nested { .. } => ("layer", false, true),
+        _ => ("layer", false, false),
+    };
+    let missing = || format!("{edge:?} is not on this {kind}");
+    match edge {
+        Edge::Stroke if takes_stroke => {
+            Ok(e.stroke.get_or_insert_with(|| EdgeDecoration::default_for(EdgeKind::PathStroke, Direction::Centered)))
+        }
+        Edge::Shadow if takes_edges => {
+            Ok(e.shadow.get_or_insert_with(|| EdgeDecoration::default_for(EdgeKind::Shadow, Direction::Outside)))
+        }
+        Edge::Border(i) => e.borders.get_mut(i).ok_or_else(missing),
+        _ => Err(missing()),
+    }
 }
 
 fn check_time(at: f32) -> R<f32> {
@@ -344,6 +447,47 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             trim_start(&mut second, *ms)?;
             trim_end(&mut list[i], *ms)?;
             list.insert(i + 1, second);
+        }
+        Op::SetEdge { path, edge, enabled, direction, cap, join } => {
+            let d = edge_mut(element(scene, path)?, *edge)?;
+            if let Some(on) = enabled {
+                d.enabled = *on;
+            }
+            if let Some(dir) = direction {
+                if !matches!(edge, Edge::Border(_)) {
+                    return Err(format!("{edge:?} has a fixed direction"));
+                }
+                d.direction = match dir.as_str() {
+                    "inside" => Direction::Inside,
+                    "centered" => Direction::Centered,
+                    "outside" => Direction::Outside,
+                    _ => return Err(format!("unknown direction `{dir}`")),
+                };
+            }
+            for (value, allowed, field) in [(cap, CAPS, &mut d.cap), (join, JOINS, &mut d.join)] {
+                if let Some(v) = value {
+                    if *edge != Edge::Stroke || !allowed.contains(&v.as_str()) {
+                        return Err(format!("{edge:?} cannot take `{v}`"));
+                    }
+                    *field = v.clone();
+                }
+            }
+        }
+        Op::AddBorder { path } => {
+            let e = element(scene, path)?;
+            if matches!(e.kind, ElementKind::Audio | ElementKind::Camera(_) | ElementKind::NullObject) {
+                return Err("this layer has no borders".into());
+            }
+            let id = e.borders.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+            let border = EdgeDecoration { enabled: true, id, ..EdgeDecoration::default_for(EdgeKind::Border, Direction::Inside) };
+            e.borders.push(border);
+        }
+        Op::RemoveBorder { path, index } => {
+            let e = element(scene, path)?;
+            if *index >= e.borders.len() {
+                return Err(format!("no border {index}"));
+            }
+            e.borders.remove(*index);
         }
         Op::SetBlending { path, mode } => {
             if !scene::BLEND_MODES.contains(&mode.as_str()) {
@@ -517,6 +661,33 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                 if visual {
                     props.insert("fill_color".into(), prop(&e.fill_color, t));
                 }
+                let mut edges = serde_json::Map::new();
+                if matches!(e.kind, ElementKind::Shape { .. }) {
+                    let d = e.stroke.clone().unwrap_or_else(|| EdgeDecoration::default_for(EdgeKind::PathStroke, Direction::Centered));
+                    props.insert("stroke.color".into(), prop(&d.color, t));
+                    props.insert("stroke.size".into(), prop(&d.size, t));
+                    edges.insert("stroke".into(), json!({ "enabled": d.enabled, "cap": d.cap, "join": d.join }));
+                }
+                if visual {
+                    let d = e.shadow.clone().unwrap_or_else(|| EdgeDecoration::default_for(EdgeKind::Shadow, Direction::Outside));
+                    props.insert("shadow.color".into(), prop(&d.color, t));
+                    props.insert("shadow.size".into(), prop(&d.size, t));
+                    props.insert("shadow.opacity".into(), prop(&d.opacity, t));
+                    props.insert("shadow.offset".into(), prop(&d.offset, t));
+                    edges.insert("shadow".into(), json!({ "enabled": d.enabled }));
+                    let mut borders = Vec::new();
+                    for (i, b) in e.borders.iter().enumerate() {
+                        props.insert(format!("border.{i}.color"), prop(&b.color, t));
+                        props.insert(format!("border.{i}.size"), prop(&b.size, t));
+                        let direction = match b.direction {
+                            Direction::Inside => "inside",
+                            Direction::Centered => "centered",
+                            Direction::Outside => "outside",
+                        };
+                        borders.push(json!({ "enabled": b.enabled, "direction": direction }));
+                    }
+                    edges.insert("borders".into(), borders.into());
+                }
                 let mut v = json!({
                     "path": path,
                     "id": e.id,
@@ -527,6 +698,7 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     "end_ms": e.end_time,
                     "blending": e.blending,
                     "props": props,
+                    "edges": edges,
                 });
                 if let ElementKind::Shape { live, .. } = &e.kind {
                     v["live"] = live.is_some().into();
@@ -710,6 +882,51 @@ mod tests {
         trim_start(&mut e, 1000).unwrap();
         trim_end(&mut e, 3000).unwrap();
         assert_eq!((e.in_time, e.out_time), (2200, 6200));
+    }
+
+    #[test]
+    fn edges_are_switched_added_animated_and_removed() {
+        let mut p = project();
+        let at = |p: &Project, prop: &str| outline(&p.scene, 0.0)[0]["props"][prop]["value"].clone();
+        let group = |p: &Project, ms: f64| outline(&p.scene, ms).as_array().unwrap().last().unwrap().clone();
+        // Unset edges show AM's defaults.
+        assert_eq!(at(&p, "shadow.offset"), json!([3.0, 3.0]));
+        // Layer 7 is a group: no stroke. A rect, id 8, has one.
+        assert_eq!(outline(&p.scene, 0.0)[0]["edges"].get("stroke"), None);
+        p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"r"}"#)).unwrap();
+        assert_eq!(outline(&p.scene, 0.0)[0]["edges"]["stroke"], json!({"enabled": false, "cap": "round", "join": "bevel"}));
+
+        p.apply(&op(r#"{"op":"set_edge","path":[7],"edge":"shadow","enabled":true}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_value","path":[7],"prop":"shadow.opacity","value":[0.5]}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_edge","path":[8],"edge":"stroke","enabled":true,"cap":"square"}"#)).unwrap();
+        p.apply(&op(r#"{"op":"add_border","path":[7]}"#)).unwrap();
+        p.apply(&op(r#"{"op":"add_border","path":[7]}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_edge","path":[7],"edge":"border.1","direction":"outside"}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_keyed","path":[7],"prop":"border.1.size","keyed":true,"at":0}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_value","path":[7],"prop":"border.1.size","value":[10],"at":1}"#)).unwrap();
+        p.apply(&op(r#"{"op":"remove_border","path":[7],"index":0}"#)).unwrap();
+
+        assert_eq!(p.scene.elements[1].stroke.as_ref().unwrap().cap, "square");
+        let e = &p.scene.elements[0];
+        let shadow = e.shadow.as_ref().unwrap();
+        assert!(shadow.enabled && shadow.opacity.keyframes[0].value == 0.5);
+        assert_eq!(e.borders.len(), 1);
+        assert_eq!((e.borders[0].id, e.borders[0].direction), (2, Direction::Outside));
+        assert_eq!(group(&p, 1000.0)["props"]["border.0.size"]["value"], json!([8.0]));
+        let xml = write_project(&p.scene);
+        assert!(xml.contains(r#"<border direction="outside" id="2">"#), "{xml}");
+        assert!(xml.contains(r#"<shadow direction="outside">"#), "{xml}");
+
+        for bad in [
+            r#"{"op":"set_value","path":[7],"prop":"border.3.size","value":[1]}"#,
+            r#"{"op":"set_value","path":[8],"prop":"stroke.offset","value":[1,1]}"#,
+            r#"{"op":"set_edge","path":[7],"edge":"stroke","enabled":true}"#,
+            r#"{"op":"set_edge","path":[7],"edge":"shadow","direction":"inside"}"#,
+            r#"{"op":"set_edge","path":[8],"edge":"stroke","join":"blob"}"#,
+        ] {
+            let failed = serde_json::from_str::<Op>(bad).map_or(true, |o| p.apply(&o).is_err());
+            assert!(failed, "{bad}");
+        }
     }
 
     #[test]

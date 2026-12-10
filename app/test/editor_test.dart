@@ -275,4 +275,56 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 100)),
     );
   }, skip: skip != false);
+
+  testWidgets(
+    'switches on a shadow and adds, edits and deletes a border',
+    (t) async {
+      final kept = <String>[];
+      await open(
+        t,
+        scene(
+          '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect" />',
+        ),
+        onChanged: (xml) async => kept.add(utf8.decode(xml)),
+      );
+      await settle(t, () => tip('Hide'));
+      await tapFirstBar(t);
+      await settle(t, () => tip('Border & Shadow'));
+      await t.tap(find.byTooltip('Border & Shadow'));
+      await t.pump();
+      // A shape gets AM's three tabs, the stroke first.
+      expect(find.text('Stroke'), findsOneWidget);
+      await t.tap(find.byTooltip('Cap: square'));
+      await settle(t, () => kept.isNotEmpty);
+      expect(kept.last, contains('cap="square"'));
+
+      await t.tap(find.byTooltip('Shadow'));
+      await t.pump();
+      await t.tap(find.byType(Switch));
+      await settle(t, () => kept.length == 2);
+      expect(kept.last, contains('<shadow direction="outside" />'));
+
+      await t.tap(find.byTooltip('Borders'));
+      await t.pump();
+      await t.tap(find.byTooltip('Add Border'));
+      await settle(t, () => kept.length == 3 && tip('Delete border'));
+      expect(kept.last, contains('<border direction="inside" id="1" />'));
+      await t.tap(find.byTooltip('Border OUTSIDE'));
+      await settle(t, () => kept.length == 4);
+      await t.tap(find.byTooltip('Edit Size'));
+      await answer(t, '9');
+      await settle(t, () => kept.length == 5);
+      expect(kept.last, contains('<border direction="outside" id="1">'));
+      expect(kept.last, contains('<size value="9.000000" />'));
+      await t.tap(find.byTooltip('Delete border'));
+      await settle(t, () => kept.length == 6 && tip('Add Border'));
+      expect(kept.last, isNot(contains('<border')));
+
+      await t.pumpWidget(const SizedBox());
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+    },
+    skip: skip != false,
+  );
 }

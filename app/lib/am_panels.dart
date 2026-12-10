@@ -12,7 +12,7 @@ const _p6 = Color(0xff9d9fa5);
 const _subPanelBg = Color(0x1affffff);
 
 /// The tools a layer's panel opens.
-enum AmTool { moveTransform, colorFill, blendingOpacity }
+enum AmTool { moveTransform, colorFill, borderShadow, blendingOpacity }
 
 /// The 42 dp bar that replaces the project bar while a layer is selected
 /// (fragment_element_actionbar.xml).
@@ -295,10 +295,12 @@ class AmElementPanel extends StatelessWidget {
                   gap,
                   slot(
                     true,
-                    const _PanelButton(
+                    _PanelButton(
                       icon: 'ac_ic_bordersh',
                       label: 'Border & Shadow',
-                      onPressed: null,
+                      onPressed: layer.edges.containsKey('shadow')
+                          ? () => onTool(AmTool.borderShadow)
+                          : null,
                     ),
                   ),
                   gap,
@@ -420,7 +422,7 @@ class AmSettingsFrame extends StatelessWidget {
 
   /// Whether the current tab's value has a keyframe at the playhead.
   final bool keyframeHere;
-  final VoidCallback onKeyframe;
+  final VoidCallback? onKeyframe;
 
   /// The easing of the keyframe at the playhead, or null.
   final String? easing;

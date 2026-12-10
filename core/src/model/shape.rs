@@ -283,8 +283,8 @@ pub struct EdgeDecoration {
     pub offset: Keyable<Vec2>,
 }
 
-const CAPS: &[&str] = &["butt", "round", "square"];
-const JOINS: &[&str] = &["miter", "round", "bevel"];
+pub(crate) const CAPS: &[&str] = &["butt", "round", "square"];
+pub(crate) const JOINS: &[&str] = &["miter", "round", "bevel"];
 const STROKE_ENDS: &[&str] = &[
     "none", "arrow", "t-line", "square", "square-filled", "diamond", "diamond-filled", "arrow-hollow",
     "arrow-filled", "circle-hollow", "circle-filled", "teardrop-hollow", "teardrop-filled",
