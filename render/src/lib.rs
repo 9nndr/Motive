@@ -280,6 +280,8 @@ pub struct Renderer {
     white: wgpu::Texture,
     /// Where `am:` and `amproj:` media names are looked up.
     pub media_dir: Option<std::path::PathBuf>,
+    /// Files for other media URIs, such as the phone's `content://` ones, which the app opens.
+    pub media_files: HashMap<String, std::path::PathBuf>,
     /// Frames come out with premultiplied alpha, as Flutter's `decodeImageFromPixels` takes them,
     /// instead of straight alpha, as PNG files store them.
     pub premultiplied: bool,
@@ -363,6 +365,7 @@ impl Renderer {
             dummy,
             white,
             media_dir: None,
+            media_files: HashMap::new(),
             premultiplied: false,
             video_times: Default::default(),
             images: Default::default(),
@@ -952,14 +955,19 @@ impl Renderer {
     }
 
     /// `am:` and `amproj:` name a file in the project's media; other URIs (`content://` on the
-    /// phone) cannot be opened here. Images upload premultiplied, as Android bitmaps do.
+    /// phone) are found in `media_files`. Images upload premultiplied, as Android bitmaps do.
     fn media_file(&self, uri: &str) -> Option<std::path::PathBuf> {
+        if let Some(f) = self.media_files.get(uri) {
+            return Some(f.clone());
+        }
         let name = uri.strip_prefix("am:").or_else(|| uri.strip_prefix("amproj:"));
         name.zip(self.media_dir.as_ref()).map(|(n, dir)| dir.join(n))
     }
 
     fn image(&self, uri: &str) -> Option<Rc<wgpu::Texture>> {
-        self.texture(uri, || image::open(self.media_file(uri)?).ok().map(|i| i.into_rgba8()))
+        // Guessed from the bytes: a file the app opened is /proc/self/fd/N, with no extension.
+        let decode = |f| image::ImageReader::open(f).ok()?.with_guessed_format().ok()?.decode().ok();
+        self.texture(uri, || decode(self.media_file(uri)?).map(|i| i.into_rgba8()))
     }
 
     /// The frame of video `uri` that AM shows at media time `ms`.

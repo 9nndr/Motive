@@ -46,6 +46,8 @@ fn open(bytes: &[u8], assets: PathBuf, media: Option<PathBuf>) -> Result<(Viewer
         "duration_ms": duration_ms(&scene),
         "fphs": scene.fphs,
         "unread": unread,
+        // Media on the device the project was made on, for the app to open (am_viewer_media_file).
+        "device_media": scene.media.iter().map(|m| &m.uri).filter(|u| u.starts_with("content://")).collect::<Vec<_>>(),
     });
     Ok((Viewer(Mutex::new(Inner { project: Project::new(scene), assets, renderer })), info))
 }
@@ -200,6 +202,26 @@ pub unsafe extern "C" fn am_viewer_undo(viewer: *mut Viewer, redo: bool) -> *mut
     let mut value = state(p);
     value["changed"] = changed.into();
     to_c(value)
+}
+
+/// Draws media `uri` from the file at `path`: the app opens the phone's `content://` media.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `uri` and `path` are null or
+/// NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_media_file(viewer: *mut Viewer, uri: *const c_char, path: *const c_char) -> *mut c_char {
+    // SAFETY: guaranteed by the caller.
+    let (Some(uri), Some(path)) = (unsafe { self::path(uri) }, unsafe { self::path(path) }) else {
+        return to_c(error("null argument"));
+    };
+    if viewer.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let mut v = unsafe { lock(viewer) };
+    v.renderer.media_files.insert(uri.to_string_lossy().into_owned(), path);
+    to_c(json!({ "ok": true }))
 }
 
 /// The project as AM XML, in `xml`.

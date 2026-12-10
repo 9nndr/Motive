@@ -82,6 +82,11 @@ final _shapes = _lib
       Pointer<Utf8> Function(Pointer<Void>),
       Pointer<Utf8> Function(Pointer<Void>)
     >('am_viewer_shapes');
+final _mediaFile = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>)
+    >('am_viewer_media_file');
 final _close = _lib
     .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
       'am_viewer_close',
@@ -198,11 +203,21 @@ class Layer {
 
 /// An opened project. Calls may overlap; the native side runs them one at a time.
 class Viewer {
-  Viewer._(this._address, this.width, this.height, this.durationMs, this.fphs);
+  Viewer._(
+    this._address,
+    this.width,
+    this.height,
+    this.durationMs,
+    this.fphs,
+    this.deviceMedia,
+  );
 
   // The native pointer as an int, so it can cross into background isolates.
   final int _address;
   final int width, height, fphs;
+
+  /// The phone media (`content://`) the project names, to open and hand to [mediaFile].
+  final List<String> deviceMedia;
 
   /// Updated by the edit calls.
   int durationMs;
@@ -227,6 +242,7 @@ class Viewer {
         j['height'] as int,
         j['duration_ms'] as int,
         j['fphs'] as int,
+        (j['device_media'] as List).cast<String>(),
       );
     } finally {
       malloc.free(buf);
@@ -321,6 +337,18 @@ class Viewer {
           ),
       ],
     );
+  }
+
+  /// Draws media [uri] from the file at [path].
+  void mediaFile(String uri, String path) {
+    final u = uri.toNativeUtf8();
+    final p = path.toNativeUtf8();
+    try {
+      _take(_mediaFile(Pointer.fromAddress(_address), u, p));
+    } finally {
+      malloc.free(u);
+      malloc.free(p);
+    }
   }
 
   void close() => _close(Pointer.fromAddress(_address));

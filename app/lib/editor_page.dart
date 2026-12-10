@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -20,8 +21,21 @@ import 'core/project_source.dart';
 typedef EditorOpener =
     Future<Viewer> Function(Uint8List bytes, String? mediaDir);
 
-Future<Viewer> openEditor(Uint8List bytes, String? mediaDir) async =>
-    Viewer.open(bytes, await extractAmAssets(), mediaDir: mediaDir);
+Future<Viewer> openEditor(Uint8List bytes, String? mediaDir) async {
+  final viewer = await Viewer.open(
+    bytes,
+    await extractAmAssets(),
+    mediaDir: mediaDir,
+  );
+  // MainActivity asks for media access and opens what it can; the rest stays undrawn.
+  if (Platform.isAndroid && viewer.deviceMedia.isNotEmpty) {
+    final files = await const MethodChannel(
+      'motive/media',
+    ).invokeMapMethod<String, String>('openAll', viewer.deviceMedia);
+    files?.forEach(viewer.mediaFile);
+  }
+  return viewer;
+}
 
 /// Lets the user store a file; false if they cancel.
 typedef ProjectSaver = Future<bool> Function(String name, Uint8List bytes);
