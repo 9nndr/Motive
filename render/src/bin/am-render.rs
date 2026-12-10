@@ -1,7 +1,10 @@
-//! am-render <project.xml | package.amproj> --assets <apk assets dir> [--media <dir>] [--ms N | --frame N] --out <frame.png>
+//! am-render <project.xml | package.amproj> --assets <apk assets dir> [--media <dir>]
+//!     [--media-file URI=PATH]... [--ms N | --frame N] --out <frame.png> [--wav <sound.wav>]
 //!
 //! `--media` is the folder holding the project's `am:` and `amproj:` media files. A package's
 //! media are unpacked there, or into a temporary folder when `--media` is not given.
+//! `--media-file` gives the file for any other URI, such as a phone's `content://` ones.
+//! `--wav` also writes the whole project's sound, mixed as AM mixes it.
 
 use am_core::Document;
 use am_core::model::{eval::frame_time_ms, read_project};
@@ -18,6 +21,7 @@ fn main() {
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let (mut input, mut assets, mut media, mut out, mut ms, mut frame) = (None, None, None, None, None, None);
+    let (mut wav, mut media_files) = (None, std::collections::HashMap::new());
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
@@ -26,6 +30,12 @@ fn run() -> Result<(), String> {
             "--out" => out = Some(PathBuf::from(val()?)),
             "--ms" => ms = Some(val()?.parse::<i64>().map_err(|e| e.to_string())?),
             "--frame" => frame = Some(val()?.parse::<i64>().map_err(|e| e.to_string())?),
+            "--wav" => wav = Some(PathBuf::from(val()?)),
+            "--media-file" => {
+                let v = val()?;
+                let (uri, path) = v.split_once('=').ok_or("--media-file needs URI=PATH")?;
+                media_files.insert(uri.to_owned(), PathBuf::from(path));
+            }
             _ if input.is_none() && !a.starts_with("--") => input = Some(PathBuf::from(a)),
             _ => return Err(format!("unknown argument {a}")),
         }
@@ -50,6 +60,14 @@ fn run() -> Result<(), String> {
     };
     let mut renderer = Renderer::new()?;
     renderer.media_dir = media;
+    renderer.media_files = media_files;
+    if let Some(wav) = wav {
+        let mixer = am_render::audio::Mixer::new(&scene, |u| renderer.media_file(u));
+        let ms = scene.elements.iter().map(|e| e.end_time).max().unwrap_or(0).max(0) as usize;
+        let pcm = mixer.render(0, ms * am_render::audio::RATE as usize / 1000);
+        std::fs::write(&wav, am_render::audio::wav(&pcm)).map_err(|e| format!("{}: {e}", wav.display()))?;
+        println!("{} -> {} ({ms} ms of sound)", input.display(), wav.display());
+    }
     let frame = renderer.render(&scene, &Assets::load(&assets)?, t)?;
     for s in &frame.skipped {
         eprintln!("not drawn: {s}");

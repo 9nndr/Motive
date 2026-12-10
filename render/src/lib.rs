@@ -4,6 +4,7 @@
 //! (spec 04 Part B), and composited over the frame with its opacity. What is not drawn is listed
 //! in [`Frame::skipped`] instead of being drawn wrong without notice.
 
+pub mod audio;
 pub mod effects;
 mod nanovg;
 pub mod ffi;
@@ -956,7 +957,7 @@ impl Renderer {
 
     /// `am:` and `amproj:` name a file in the project's media; other URIs (`content://` on the
     /// phone) are found in `media_files`. Images upload premultiplied, as Android bitmaps do.
-    fn media_file(&self, uri: &str) -> Option<std::path::PathBuf> {
+    pub fn media_file(&self, uri: &str) -> Option<std::path::PathBuf> {
         if let Some(f) = self.media_files.get(uri) {
             return Some(f.clone());
         }

@@ -1016,3 +1016,37 @@ fn image_texture_effects_run() {
         assert!(f.rgba != plain, "{id} left the layer as it was");
     }
 }
+
+/// exp-032: the mix of fixture 39 (a sweep with a gain ramp, plus a video's tone that starts
+/// late, trimmed and at half gain) must match the sound of AM's MP4 export. AM's AAC keeps the
+/// encoder's 2048 priming samples, and AAC itself limits the match to about 45 dB. Skipped
+/// without the export or ffmpeg.
+#[test]
+fn am_audio_export_matches_when_present() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
+    let generated = root.join("generated/android/5.0.273.1028427");
+    let export = root.join("raw/android/5.0.273.1028427/39-audio [01B3499].mp4");
+    let Ok(am) = std::process::Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&export).args(["-f", "s16le", "-"]).output() else { return };
+    if !am.status.success() {
+        return;
+    }
+    let am: Vec<i16> = am.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let (scene, _) = read_project(&Document::parse(&std::fs::read(generated.join("39-audio.xml")).unwrap()).unwrap()).unwrap();
+    let mixer = am_render::audio::Mixer::new(&scene, |u| match u {
+        "content://media/external/audio/media/144783" => Some(generated.join("39-sweep.wav")),
+        "content://media/external/video/media/144784" => Some(generated.join("39-tone.mp4")),
+        _ => None,
+    });
+    let ours = mixer.render(0, 4 * 48_000);
+    for c in 0..2 {
+        let (mut sig, mut err) = (0f64, 0f64);
+        for f in 0..(4 * 48_000).min(am.len() / 2 - 2048) {
+            let (x, y) = (ours[f * 2 + c] as f64, am[(f + 2048) * 2 + c] as f64);
+            sig += x * x;
+            err += (x - y) * (x - y);
+        }
+        let snr = 10.0 * (sig / err).log10();
+        eprintln!("fixture 39 channel {c}: {snr:.1} dB against AM's export");
+        assert!(snr > 43.0, "channel {c}: {snr:.1} dB");
+    }
+}
