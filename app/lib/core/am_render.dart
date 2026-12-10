@@ -109,7 +109,7 @@ Map<String, dynamic> _take(Pointer<Utf8> p) {
 class Frame {
   Frame(this.rgba, this.width, this.height, this.skipped);
 
-  /// Straight-alpha RGBA, rows from the top.
+  /// Premultiplied-alpha RGBA, rows from the top, as `decodeImageFromPixels` takes it.
   final Uint8List rgba;
   final int width, height;
 

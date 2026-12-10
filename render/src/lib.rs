@@ -277,6 +277,9 @@ pub struct Renderer {
     white: wgpu::Texture,
     /// Where `am:` and `amproj:` media names are looked up.
     pub media_dir: Option<std::path::PathBuf>,
+    /// Frames come out with premultiplied alpha, as Flutter's `decodeImageFromPixels` takes them,
+    /// instead of straight alpha, as PNG files store them.
+    pub premultiplied: bool,
     /// Video frame times in µs by URI; `None` when the video could not be read.
     video_times: RefCell<HashMap<String, Option<Rc<[i64]>>>>,
     /// Decoded fill images by URI, and video frames by URI and `#` pts; `None` when loading failed.
@@ -349,6 +352,7 @@ impl Renderer {
             dummy,
             white,
             media_dir: None,
+            premultiplied: false,
             video_times: Default::default(),
             images: Default::default(),
             programs: Default::default(),
@@ -1057,6 +1061,10 @@ impl Renderer {
         *self.readback.borrow_mut() = Some(readback);
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);
         for row in data.chunks(padded as usize) {
+            if self.premultiplied {
+                rgba.extend_from_slice(&row[..(w * 4) as usize]);
+                continue;
+            }
             for px in row[..(w * 4) as usize].chunks(4) {
                 let a = px[3] as u32;
                 let un = |c: u8| ((c as u32 * 255 + a / 2).checked_div(a).unwrap_or(0)).min(255) as u8;

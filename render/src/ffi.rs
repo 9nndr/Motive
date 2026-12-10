@@ -38,6 +38,7 @@ fn open(bytes: &[u8], assets: PathBuf, media: Option<PathBuf>) -> Result<(Viewer
     let assets = Assets::load(&assets)?;
     let mut renderer = Renderer::new()?;
     renderer.media_dir = media;
+    renderer.premultiplied = true;
     let info = json!({
         "ok": true,
         "width": scene.width,
@@ -113,7 +114,7 @@ pub unsafe extern "C" fn am_viewer_open(
     to_c(value)
 }
 
-/// Renders the frame at `t_ms` at `w` x `h` pixels into `rgba`: w × h × 4 bytes, straight alpha,
+/// Renders the frame at `t_ms` at `w` x `h` pixels into `rgba`: w × h × 4 bytes, premultiplied alpha,
 /// rows from the top. A size below the scene's draws a smaller preview, as AM does. The JSON
 /// lists in `skipped` what was not drawn.
 ///

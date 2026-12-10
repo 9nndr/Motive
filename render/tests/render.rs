@@ -969,3 +969,28 @@ fn add_menu_lists_live_shapes_in_am_order() {
     let (_, line) = &shapes[8];
     assert!(shapes[0].1.closed && !line.closed, "line is open");
 }
+
+/// The editor's frames come premultiplied, as Flutter takes them: color times alpha.
+#[test]
+fn premultiplied_frames_scale_color_by_alpha() {
+    let Some(assets) = assets() else { return };
+    let src = br##"<scene width="20" height="20" fps="30" bgcolor="#00000000">
+      <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="10.0,10.0,0.0" /><opacity value="0.5" /></transform>
+        <fillColor value="#ffff8000" />
+        <property name="size" type="vec2" value="20.0,20.0" />
+      </shape>
+    </scene>"##;
+    let (scene, _) = read_project(&Document::parse(src).unwrap()).unwrap();
+    let mut r = Renderer::new().unwrap();
+    let straight = r.render(&scene, &assets, 500).unwrap().pixel(10, 10);
+    r.premultiplied = true;
+    let pre = r.render(&scene, &assets, 500).unwrap().pixel(10, 10);
+    assert!(straight[3].abs_diff(128) <= 1, "half opacity: {straight:?}");
+    assert_eq!(pre[3], straight[3]);
+    for c in 0..3 {
+        let want = (straight[c] as u32 * straight[3] as u32 + 127) / 255;
+        assert!((pre[c] as u32).abs_diff(want) <= 1, "channel {c}: {pre:?} from {straight:?}");
+    }
+    assert_eq!(straight[0], 255, "straight keeps the full color");
+}
