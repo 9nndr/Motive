@@ -8,6 +8,7 @@ import 'am_ui.dart';
 import 'core/am_core.dart';
 import 'core/am_render.dart';
 import 'core/project_source.dart';
+import 'core/project_store.dart';
 import 'editor_page.dart';
 import 'new_project.dart';
 
@@ -16,6 +17,7 @@ void main() {
     MotiveApp(
       source: FilePickerSource(),
       inspector: inspectInBackground,
+      store: DiskProjectStore.open(),
       thumbnailer: renderThumbnail,
     ),
   );
@@ -51,12 +53,14 @@ class MotiveApp extends StatelessWidget {
     super.key,
     required this.source,
     required this.inspector,
+    required this.store,
     this.opener = openEditor,
     this.thumbnailer,
   });
 
   final ProjectSource source;
   final Inspector inspector;
+  final Future<ProjectStore> store;
   final EditorOpener opener;
 
   /// Draws project card thumbnails; without one the cards show a plain square.
@@ -80,6 +84,7 @@ class MotiveApp extends StatelessWidget {
       home: ProjectsPage(
         source: source,
         inspector: inspector,
+        store: store,
         opener: opener,
         thumbnailer: thumbnailer,
       ),
@@ -111,26 +116,16 @@ abstract final class _Home {
   );
 }
 
-sealed class _State {}
+/// A stored project as the list shows it.
+class _Entry {
+  _Entry(this.project);
+  final StoredProject project;
+  Uint8List bytes = Uint8List(0);
 
-class _Empty extends _State {}
-
-class _Loading extends _State {
-  _Loading(this.name);
-  final String name;
-}
-
-class _Failed extends _State {
-  _Failed(this.message);
-  final String message;
-}
-
-class _Loaded extends _State {
-  _Loaded(this.name, this.bytes, this.inspection, this.mediaDir);
-  final String name;
-  final Uint8List bytes;
-  final String? mediaDir;
-  final Inspection inspection;
+  /// Null while it is read, or when it cannot be read ([error] says why).
+  Inspection? inspection;
+  String? error;
+  ui.Image? thumbnail;
 }
 
 class ProjectsPage extends StatefulWidget {
@@ -138,12 +133,14 @@ class ProjectsPage extends StatefulWidget {
     super.key,
     required this.source,
     required this.inspector,
+    required this.store,
     this.opener = openEditor,
     this.thumbnailer,
   });
 
   final ProjectSource source;
   final Inspector inspector;
+  final Future<ProjectStore> store;
   final EditorOpener opener;
   final Thumbnailer? thumbnailer;
 
@@ -152,89 +149,182 @@ class ProjectsPage extends StatefulWidget {
 }
 
 class _ProjectsPageState extends State<ProjectsPage> {
-  _State _state = _Empty();
-  ui.Image? _thumbnail;
+  /// Null until the stored projects are listed.
+  List<_Entry>? _entries;
+  String? _busy, _failure;
+
+  // Saves run one after another, so an older one never lands last.
+  Future<void> _writes = Future.value();
+
+  @override
+  void initState() {
+    super.initState();
+    _list();
+  }
 
   @override
   void dispose() {
-    _thumbnail?.dispose();
+    for (final e in _entries ?? const <_Entry>[]) {
+      e.thumbnail?.dispose();
+    }
     super.dispose();
   }
 
-  Future<void> _open() => _load(widget.source.pick);
+  Future<void> _list() async {
+    try {
+      final all = await (await widget.store).list();
+      final entries = [for (final p in all) _Entry(p)];
+      if (!mounted) return;
+      setState(() => _entries = entries);
+      for (final e in entries) {
+        await _read(e);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _entries = [];
+          _failure = 'Could not list your projects: $e';
+        });
+      }
+    }
+  }
+
+  /// Reads [e]'s file again and redraws its card.
+  Future<void> _read(_Entry e) async {
+    try {
+      e.bytes = await (await widget.store).read(e.project);
+      e.inspection = await widget.inspector(e.bytes);
+      e.error = null;
+    } catch (err) {
+      e.inspection = null;
+      e.error = 'Cannot read this project: $err';
+    }
+    if (!mounted) return;
+    setState(() {});
+    await _thumb(e);
+  }
+
+  Future<void> _thumb(_Entry e) async {
+    final draw = widget.thumbnailer;
+    if (draw == null || e.inspection == null) return;
+    try {
+      final image = await draw(e.bytes, e.project.mediaDir);
+      if (!mounted) return image.dispose();
+      setState(() {
+        e.thumbnail?.dispose();
+        e.thumbnail = image;
+      });
+    } catch (_) {} // A thumbnail that fails to draw leaves the plain square.
+  }
+
+  Future<void> _open() => _import(widget.source.pick);
 
   /// AM's New Project: an empty project, opened in the editor at once as AM does.
   Future<void> _create() async {
-    final loaded = await _load(() => showNewProjectSheet(context));
-    if (loaded != null && mounted) _edit(loaded);
+    final e = await _import(() => showNewProjectSheet(context));
+    if (e != null && mounted) await _edit(e);
   }
 
-  /// Reads the project [pick] gives and shows its card; null if cancelled or failed.
-  Future<_Loaded?> _load(Future<PickedProject?> Function() pick) async {
+  /// Keeps the project [pick] gives as a new stored project; null if cancelled or unreadable.
+  Future<_Entry?> _import(Future<PickedProject?> Function() pick) async {
     try {
       final picked = await pick();
       if (picked == null) return null; // Cancelled: keep what was shown.
-      setState(() => _state = _Loading(picked.name));
-      final inspection = await widget.inspector(picked.bytes);
-      if (!mounted) return null;
-      final loaded = _Loaded(
-        picked.name,
-        picked.bytes,
-        inspection,
-        picked.mediaDir,
-      );
       setState(() {
-        _state = loaded;
-        _thumbnail?.dispose();
-        _thumbnail = null;
+        _busy = 'Reading ${picked.name}…';
+        _failure = null;
       });
-      _drawThumbnail(loaded);
-      return loaded;
+      final inspection = await widget.inspector(picked.bytes);
+      final project = await (await widget.store).add(picked);
+      final e = _Entry(project)
+        ..bytes = picked.bytes
+        ..inspection = inspection;
+      if (!mounted) return null;
+      setState(() {
+        _busy = null;
+        _entries = [e, ...?_entries];
+      });
+      _thumb(e);
+      return e;
     } on InspectFailure catch (e) {
-      if (mounted) {
-        setState(
-          () => _state = _Failed('Not a readable Alight Motion XML export: $e'),
-        );
-      }
+      _fail('Not a readable Alight Motion XML export: $e');
     } on ProjectTooLarge catch (e) {
-      if (mounted) setState(() => _state = _Failed(e.toString()));
+      _fail(e.toString());
     } catch (e) {
-      if (mounted) {
-        setState(() => _state = _Failed('Could not open the file: $e'));
-      }
+      _fail('Could not open the file: $e');
     }
     return null;
   }
 
-  /// A thumbnail that fails to draw leaves the plain square.
-  Future<void> _drawThumbnail(_Loaded loaded) async {
-    final draw = widget.thumbnailer;
-    if (draw == null) return;
-    try {
-      final image = await draw(loaded.bytes, loaded.mediaDir);
-      if (!mounted || !identical(_state, loaded)) {
-        image.dispose();
-        return;
-      }
-      setState(() => _thumbnail = image);
-    } catch (_) {}
+  void _fail(String message) {
+    if (mounted) {
+      setState(() {
+        _busy = null;
+        _failure = message;
+      });
+    }
   }
 
-  void _edit(_Loaded p) {
-    Navigator.of(context).push(
+  Future<void> _edit(_Entry e) async {
+    final store = await widget.store;
+    if (!mounted) return;
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => EditorPage(
-          name: p.name,
-          bytes: p.bytes,
-          mediaDir: p.mediaDir,
+          name: '${_title(e)}.xml',
+          bytes: e.bytes,
+          mediaDir: e.project.mediaDir,
           opener: widget.opener,
+          onChanged: (xml) =>
+              _writes = _writes.then((_) => store.write(e.project, xml)),
         ),
       ),
     );
+    await _writes.catchError(
+      (Object err) => _fail('Could not keep edits: $err'),
+    );
+    if (!mounted) return;
+    // The edited project goes to the top, as the list is by last change.
+    setState(() => _entries = [e, ...?_entries?.where((x) => x != e)]);
+    await _read(e);
   }
+
+  Future<void> _delete(_Entry e) async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Delete ${_title(e)}?'),
+        content: const Text('The project is removed from this phone.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(c).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(c).pop(true),
+            child: const Text('Delete', style: TextStyle(color: _Home.error)),
+          ),
+        ],
+      ),
+    );
+    if (sure != true) return;
+    try {
+      await (await widget.store).delete(e.project);
+      if (!mounted) return;
+      setState(() {
+        _entries = _entries?.where((x) => x != e).toList();
+        e.thumbnail?.dispose();
+      });
+    } catch (err) {
+      _fail('Could not delete: $err');
+    }
+  }
+
+  static String _title(_Entry e) => e.inspection?.scene.title ?? 'Untitled';
 
   @override
   Widget build(BuildContext context) {
+    final entries = _entries;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.dark,
       child: Theme(
@@ -279,9 +369,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                switch (_state) {
-                  _Empty() => const _EmptyProjects(),
-                  _Loading(:final name) => _Card(
+                if (_busy != null)
+                  _Card(
                     child: Row(
                       children: [
                         const SizedBox.square(
@@ -289,41 +378,42 @@ class _ProjectsPageState extends State<ProjectsPage> {
                           child: CircularProgressIndicator(strokeWidth: 3),
                         ),
                         const SizedBox(width: 16),
-                        Expanded(child: _BodyText('Reading $name…')),
+                        Expanded(child: _BodyText(_busy!)),
                       ],
                     ),
                   ),
-                  _Failed(:final message) => _Card(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(Icons.error_outline, color: _Home.error),
-                        const SizedBox(width: 12),
-                        Expanded(child: _BodyText(message)),
-                      ],
-                    ),
-                  ),
-                  final _Loaded p => Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
+                if (_failure != null) _ErrorCard(_failure!),
+                if (_busy != null || _failure != null)
+                  const SizedBox(height: 12),
+                if (entries == null)
+                  const Center(child: CircularProgressIndicator())
+                else if (entries.isEmpty && _busy == null)
+                  const _EmptyProjects()
+                else
+                  for (final e in entries) ...[
+                    if (e.error != null)
+                      _ErrorCard(e.error!, onDelete: () => _delete(e))
+                    else if (e.inspection case final i?) ...[
                       _ProjectCard(
-                        name: p.name,
-                        size: p.bytes.length,
-                        scene: p.inspection.scene,
-                        thumbnail: _thumbnail,
-                        onTap: () => _edit(p),
+                        name: 'project.xml',
+                        size: e.bytes.length,
+                        scene: i.scene,
+                        thumbnail: e.thumbnail,
+                        onTap: () => _edit(e),
+                        onDelete: () => _delete(e),
                       ),
-                      if (p.inspection.unknownElements.isNotEmpty)
+                      if (i.unknownElements.isNotEmpty)
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(4, 12, 4, 0),
+                          padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
                           child: _BodyText(
                             'Not recognized yet, kept as they are: '
-                            '${p.inspection.unknownElements.entries.map((e) => '${e.key} ×${e.value}').join(', ')}',
+                            '${i.unknownElements.entries.map((u) => '${u.key} ×${u.value}').join(', ')}',
                           ),
                         ),
-                    ],
-                  ),
-                },
+                    ] else
+                      const _Card(child: LinearProgressIndicator()),
+                    const SizedBox(height: 12),
+                  ],
               ],
             ),
           ),
@@ -331,6 +421,31 @@ class _ProjectsPageState extends State<ProjectsPage> {
       ),
     );
   }
+}
+
+class _ErrorCard extends StatelessWidget {
+  const _ErrorCard(this.message, {this.onDelete});
+
+  final String message;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) => _Card(
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Icon(Icons.error_outline, color: _Home.error),
+        const SizedBox(width: 12),
+        Expanded(child: _BodyText(message)),
+        if (onDelete != null)
+          IconButton(
+            tooltip: 'Delete',
+            onPressed: onDelete,
+            icon: const Icon(Icons.delete_outline, color: _Home.ink),
+          ),
+      ],
+    ),
+  );
 }
 
 class _Card extends StatelessWidget {
@@ -444,13 +559,14 @@ class _ProjectCard extends StatelessWidget {
     required this.scene,
     required this.thumbnail,
     required this.onTap,
+    required this.onDelete,
   });
 
   final String name;
   final int size;
   final SceneInfo scene;
   final ui.Image? thumbnail;
-  final VoidCallback onTap;
+  final VoidCallback onTap, onDelete;
 
   /// AM's file size label: 876b, 10.6KB, 2.3MB.
   static String sizeLabel(int bytes) {
@@ -474,104 +590,124 @@ class _ProjectCard extends StatelessWidget {
     final known = w != null && h != null && w > 0 && h > 0;
     final g = known ? _gcd(w, h) : 1;
     final title = scene.title ?? name.replaceAll(RegExp(r'\.xml$'), '');
-    return Semantics(
-      button: true,
-      label: 'Edit $title',
-      excludeSemantics: true,
-      child: Material(
-        color: _Home.card,
-        borderRadius: BorderRadius.circular(12),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    width: 80,
-                    height: 80,
-                    color: Colors.black,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        if (thumbnail != null)
-                          RawImage(image: thumbnail, fit: BoxFit.contain),
-                        if (ms != null)
-                          Positioned(
-                            left: 6,
-                            bottom: 5,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: _Home.ink,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                durationLabel(ms),
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.white,
+    // AM's ⋯ sits on the card, outside the card's own Edit button.
+    return Stack(
+      children: [
+        Semantics(
+          button: true,
+          label: 'Edit $title',
+          excludeSemantics: true,
+          child: Material(
+            color: _Home.card,
+            borderRadius: BorderRadius.circular(12),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        width: 80,
+                        height: 80,
+                        color: Colors.black,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (thumbnail != null)
+                              RawImage(image: thumbnail, fit: BoxFit.contain),
+                            if (ms != null)
+                              Positioned(
+                                left: 6,
+                                bottom: 5,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: _Home.ink,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    durationLabel(ms),
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          color: _Home.ink,
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      Row(
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _Detail(
-                            'ic_project_list_ratio',
-                            known ? '${w ~/ g}:${h ~/ g}' : '?',
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              color: _Home.ink,
+                            ),
                           ),
-                          _Detail(
-                            'ic_project_list_res',
-                            known ? '${math.min(w, h)}p' : '?',
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              _Detail(
+                                'ic_project_list_ratio',
+                                known ? '${w ~/ g}:${h ~/ g}' : '?',
+                              ),
+                              _Detail(
+                                'ic_project_list_res',
+                                known ? '${math.min(w, h)}p' : '?',
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              _Detail('ic_project_list_size', sizeLabel(size)),
+                              _Detail(
+                                'ic_project_list_fps',
+                                '${scene.fps ?? '?'}fps',
+                              ),
+                            ],
                           ),
                         ],
                       ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          _Detail('ic_project_list_size', sizeLabel(size)),
-                          _Detail(
-                            'ic_project_list_fps',
-                            '${scene.fps ?? '?'}fps',
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(width: 44),
+                  ],
                 ),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          right: 4,
+          top: 0,
+          bottom: 0,
+          child: Center(
+            child: PopupMenuButton<void>(
+              tooltip: 'More',
+              icon: const Icon(Icons.more_horiz, color: _Home.ink),
+              itemBuilder: (_) => [
+                PopupMenuItem(onTap: onDelete, child: const Text('Delete')),
               ],
             ),
           ),
         ),
-      ),
+      ],
     );
   }
 

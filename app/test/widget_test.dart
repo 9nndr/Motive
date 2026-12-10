@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motive/core/am_core.dart';
 import 'package:motive/core/project_source.dart';
+import 'package:motive/core/project_store.dart';
 import 'package:motive/core/am_render.dart';
+import 'package:motive/editor_page.dart';
 import 'package:motive/main.dart';
 
 class FakeSource implements ProjectSource {
@@ -42,8 +44,48 @@ Inspection sample() => Inspection({
   'unknown_elements': {'mystery': 2},
 });
 
-Future<void> pump(WidgetTester t, ProjectSource source, Inspector inspector) =>
-    t.pumpWidget(MotiveApp(source: source, inspector: inspector));
+/// Projects in memory: widget tests run in fake time, where real file reads never finish.
+class MemoryStore implements ProjectStore {
+  final projects = <String, Uint8List>{};
+  var _next = 0;
+
+  @override
+  Future<List<StoredProject>> list() async => [
+    for (final id in projects.keys.toList().reversed) StoredProject(id),
+  ];
+
+  @override
+  Future<StoredProject> add(PickedProject picked) async {
+    final id = '${_next++}';
+    projects[id] = picked.bytes;
+    return StoredProject(id);
+  }
+
+  @override
+  Future<Uint8List> read(StoredProject p) async => projects[p.id]!;
+
+  @override
+  Future<void> write(StoredProject p, Uint8List bytes) async =>
+      projects[p.id] = bytes;
+
+  @override
+  Future<void> delete(StoredProject p) async => projects.remove(p.id);
+}
+
+Future<void> pump(
+  WidgetTester t,
+  ProjectSource source,
+  Inspector inspector, {
+  MemoryStore? store,
+}) => t
+    .pumpWidget(
+      MotiveApp(
+        source: source,
+        inspector: inspector,
+        store: Future.value(store ?? MemoryStore()),
+      ),
+    )
+    .then((_) => t.pump());
 
 void main() {
   final bytes = Uint8List.fromList([1]);
@@ -123,6 +165,7 @@ void main() {
     });
     await t.pumpWidget(
       MotiveApp(
+        store: Future.value(MemoryStore()),
         source: FakeSource(() async => PickedProject('a.xml', bytes)),
         inspector: (_) async => sample(),
         thumbnailer: (_, _) async => image!,
@@ -137,6 +180,7 @@ void main() {
     final opened = Completer<Viewer>();
     await t.pumpWidget(
       MotiveApp(
+        store: Future.value(MemoryStore()),
         source: FakeSource(() async => PickedProject('a.xml', bytes)),
         inspector: (_) async => sample(),
         opener: (_, _) => opened.future,
@@ -147,7 +191,10 @@ void main() {
     await t.tap(find.text('demo'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.text('a'), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(EditorPage), matching: find.text('demo')),
+      findsOneWidget,
+    );
     expect(find.byTooltip('Back to projects'), findsOneWidget);
     expect(find.text('Preparing the renderer…'), findsOneWidget);
     opened.completeError(RenderFailure('no GPU adapter'));
@@ -159,6 +206,7 @@ void main() {
     Uint8List? inspected, opened;
     await t.pumpWidget(
       MotiveApp(
+        store: Future.value(MemoryStore()),
         source: FakeSource(() async => null),
         inspector: (b) async {
           inspected = b;
@@ -202,5 +250,48 @@ void main() {
     await t.tap(find.byTooltip('Cancel'));
     await t.pumpAndSettle();
     expect(find.textContaining('Tap + to start'), findsOneWidget);
+  });
+
+  testWidgets('lists stored projects and deletes one after asking', (t) async {
+    final store = MemoryStore();
+    await store.add(PickedProject('a.xml', bytes));
+    await pump(
+      t,
+      FakeSource(() async => null),
+      (_) async => sample(),
+      store: store,
+    );
+    await t.pumpAndSettle();
+    expect(find.text('demo'), findsOneWidget);
+
+    await t.tap(find.byTooltip('More'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Delete'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(store.projects, hasLength(1));
+
+    await t.tap(find.byTooltip('More'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Delete'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Delete').last);
+    await t.pumpAndSettle();
+    expect(store.projects, isEmpty);
+    expect(find.textContaining('Tap + to start'), findsOneWidget);
+  });
+
+  testWidgets('an upload is kept in the store', (t) async {
+    final store = MemoryStore();
+    await pump(
+      t,
+      FakeSource(() async => PickedProject('a.xml', bytes)),
+      (_) async => sample(),
+      store: store,
+    );
+    await t.tap(find.text('Upload'));
+    await t.pumpAndSettle();
+    expect(store.projects.values.single, bytes);
   });
 }

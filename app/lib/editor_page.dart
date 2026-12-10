@@ -82,6 +82,7 @@ class EditorPage extends StatefulWidget {
     required this.bytes,
     required this.opener,
     this.mediaDir,
+    required this.onChanged,
     this.saver = saveProject,
   });
 
@@ -90,6 +91,9 @@ class EditorPage extends StatefulWidget {
   final String? mediaDir;
   final EditorOpener opener;
   final ProjectSaver saver;
+
+  /// Keeps the project after each change, undo and redo, as its new XML.
+  final Future<void> Function(Uint8List xml) onChanged;
 
   @override
   State<EditorPage> createState() => _EditorPageState();
@@ -109,8 +113,9 @@ class _EditorPageState extends State<EditorPage>
   List<MenuShape>? _menuShapes;
   bool _canUndo = false, _canRedo = false;
 
-  /// Edited since opening or the last XML save; Motive keeps nothing else.
-  bool _dirty = false;
+  // The save of the latest edits, while it runs; another runs after it if edits came meanwhile.
+  Future<void>? _keeping;
+  bool _keepAgain = false;
   int _ms = 0;
 
   // A value being dragged on a trackpad: shown at once, applied as one edit when the drag ends.
@@ -330,11 +335,36 @@ class _EditorPageState extends State<EditorPage>
       ..showSnackBar(SnackBar(content: Text(text)));
   }
 
-  void _setUndo(EditState s) => setState(() {
-    _dirty = true;
-    _canUndo = s.canUndo;
-    _canRedo = s.canRedo;
-  });
+  void _setUndo(EditState s) {
+    setState(() {
+      _canUndo = s.canUndo;
+      _canRedo = s.canRedo;
+    });
+    _keep();
+  }
+
+  /// Hands the edited project to [EditorPage.onChanged], as AM saves after every change.
+  void _keep() {
+    if (_keeping != null) {
+      _keepAgain = true;
+      return;
+    }
+    _keeping =
+        () async {
+          do {
+            _keepAgain = false;
+            try {
+              final xml = await _call((v) => v.save());
+              await widget.onChanged(utf8.encode(xml));
+            } catch (e) {
+              _message('Could not keep the edits: $e');
+            }
+          } while (_keepAgain && !_disposed);
+        }().whenComplete(() {
+          _keeping = null;
+          if (mounted) setState(() {});
+        });
+  }
 
   Future<void> _edit(Map<String, Object?> op) async {
     try {
@@ -361,7 +391,6 @@ class _EditorPageState extends State<EditorPage>
           ? widget.name
           : '${widget.name}.xml';
       final saved = await widget.saver(name, utf8.encode(xml));
-      if (saved && mounted) setState(() => _dirty = false);
       _message(saved ? 'Saved $name' : 'Not saved');
     } catch (e) {
       _message('Could not save: $e');
@@ -660,46 +689,17 @@ class _EditorPageState extends State<EditorPage>
     final viewer = _viewer;
     // Back steps out as AM's does: the tool, the layer, the add menu, then the editor.
     return PopScope(
-      canPop: _selected == null && !_addOpen && !_dirty,
+      canPop: _selected == null && !_addOpen && _keeping == null,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
         if (_tool != null) return setState(() => _tool = null);
         if (_selected != null) return setState(_deselect);
         if (_addOpen) return setState(() => _addOpen = false);
-        final leave = await showDialog<bool>(
-          context: context,
-          builder: (c) => AlertDialog(
-            backgroundColor: AmColors.s8,
-            title: const Text(
-              'Discard changes?',
-              style: TextStyle(color: AmColors.w1),
-            ),
-            content: const Text(
-              'Motive keeps your edits only when you export the project as XML.',
-              style: TextStyle(color: AmColors.w1),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(c).pop(false),
-                child: const Text(
-                  'Keep editing',
-                  style: TextStyle(color: AmColors.w1),
-                ),
-              ),
-              TextButton(
-                onPressed: () => Navigator.of(c).pop(true),
-                child: const Text(
-                  'Discard',
-                  style: TextStyle(color: AmColors.y1),
-                ),
-              ),
-            ],
-          ),
-        );
-        if (leave == true && mounted) {
-          setState(() => _dirty = false);
-          Navigator.of(this.context).pop();
+        // Leaves once the last edits are kept.
+        while (_keeping != null) {
+          await _keeping;
         }
+        if (mounted) Navigator.of(this.context).pop();
       },
       child: Theme(
         data: ThemeData(

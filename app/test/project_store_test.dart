@@ -1,0 +1,36 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:motive/core/project_source.dart';
+import 'package:motive/core/project_store.dart';
+
+void main() {
+  test('keeps, lists by last change, rewrites and deletes projects', () async {
+    final tmp = Directory.systemTemp.createTempSync();
+    final store = DiskProjectStore(Directory('${tmp.path}/projects'));
+    expect(await store.list(), isEmpty);
+
+    final media = Directory('${tmp.path}/unpacked')..createSync();
+    File('${media.path}/clip.mp4').writeAsBytesSync([7]);
+    final a = await store.add(
+      PickedProject('a.amproj', Uint8List.fromList([1]), mediaDir: media.path),
+    );
+    final b = await store.add(PickedProject('b.xml', Uint8List.fromList([2])));
+    expect(media.existsSync(), isFalse);
+    expect(File('${a.mediaDir}/clip.mp4').readAsBytesSync(), [7]);
+    expect(b.mediaDir, isNull);
+
+    // Rewriting a makes it the last changed.
+    // File times can be whole seconds.
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    await store.write(a, Uint8List.fromList([3]));
+    expect(await store.list(), [a, b]);
+    expect(await store.read(a), [3]);
+    expect((await store.list()).first.mediaDir, a.mediaDir);
+
+    await store.delete(a);
+    expect(await store.list(), [b]);
+    tmp.deleteSync(recursive: true);
+  });
+}

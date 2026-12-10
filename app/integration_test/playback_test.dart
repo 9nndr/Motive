@@ -53,6 +53,7 @@ void main() {
           name: '37-shader-effects.xml',
           bytes: File('$fixtures/37-shader-effects.xml').readAsBytesSync(),
           opener: (b, _) => Viewer.open(b, assets),
+          onChanged: (_) async {},
         ),
       ),
     );

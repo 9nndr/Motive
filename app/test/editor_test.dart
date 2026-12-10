@@ -28,6 +28,7 @@ void main() {
     WidgetTester t,
     Uint8List xml, {
     ProjectSaver? saver,
+    Future<void> Function(Uint8List)? onChanged,
   }) async {
     t.view.physicalSize = const Size(400, 860);
     t.view.devicePixelRatio = 1;
@@ -39,6 +40,7 @@ void main() {
           bytes: xml,
           opener: (b, _) => Viewer.open(b, assets),
           saver: saver ?? (_, _) async => true,
+          onChanged: onChanged ?? (_) async {},
         ),
       ),
     );
@@ -202,43 +204,43 @@ void main() {
     );
   }, skip: skip != false);
 
-  testWidgets(
-    'back closes the tool, then the layer, then asks before losing edits',
-    (t) async {
-      await open(
-        t,
-        scene(
-          '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect">'
-          '<transform><location value="20.0,10.0,0.0" /></transform></shape>',
-        ),
-      );
-      await settle(t, () => tip('Hide'));
-      await tapFirstBar(t);
-      await settle(t, () => tip('Move & Transform'));
-      await t.tap(find.byTooltip('Move & Transform'));
-      await t.pump();
-      expect(tip('Add keyframe'), isTrue);
+  testWidgets('back closes the tool, then the layer; every edit is kept', (
+    t,
+  ) async {
+    final kept = <String>[];
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect">'
+        '<transform><location value="20.0,10.0,0.0" /></transform></shape>',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    await settle(t, () => tip('Hide'));
+    await tapFirstBar(t);
+    await settle(t, () => tip('Move & Transform'));
+    await t.tap(find.byTooltip('Move & Transform'));
+    await t.pump();
+    expect(tip('Add keyframe'), isTrue);
 
-      await t.binding.handlePopRoute();
-      await t.pump();
-      expect(tip('Add keyframe'), isFalse);
-      expect(tip('Back to layers'), isTrue);
+    await t.binding.handlePopRoute();
+    await t.pump();
+    expect(tip('Add keyframe'), isFalse);
+    expect(tip('Back to layers'), isTrue);
 
-      await t.tap(find.byTooltip('Delete'));
-      await settle(t, () => !tip('Back to layers'));
+    await t.tap(find.byTooltip('Delete'));
+    await settle(t, () => !tip('Back to layers'));
 
-      await t.binding.handlePopRoute();
-      await t.pumpAndSettle();
-      expect(shows('Discard changes?'), isTrue);
-      await t.tap(find.text('Keep editing'));
-      await t.pumpAndSettle();
-      expect(find.byType(EditorPage), findsOneWidget);
+    // Each change is kept at once, as AM saves after every edit.
+    await settle(t, () => kept.isNotEmpty);
+    expect(kept.last, isNot(contains('label="box"')));
+    await t.tap(find.byTooltip('Undo'));
+    await settle(t, () => kept.length == 2);
+    expect(kept.last, contains('label="box"'));
 
-      await t.pumpWidget(const SizedBox());
-      await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-    },
-    skip: skip != false,
-  );
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
 }
