@@ -23,9 +23,11 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  # Alight Motion's effect and shape XML, copied by tools/build_android_core.sh (git-ignored).
+  # Alight Motion's effect and shape XML and text fonts, copied by tools/build_android_core.sh
+  # (git-ignored).
   assets:
     - assets/am/effects/
     - assets/am/shapes/
+    - assets/am/fonts/
     # AM's own icons, converted by tools/am_icons.py (git-ignored).
     - assets/am/icons/

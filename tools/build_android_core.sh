@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build am_core and am_render for Android and place the .so files where Gradle packages them,
-# then copy Alight Motion's effect and shape XML (from the git-ignored re/ folder) into the app.
+# then copy Alight Motion's effect and shape XML and the text fonts (from the git-ignored re/ folder)
+# into the app.
 # Needs: rustup targets aarch64-linux-android armv7-linux-androideabi x86_64-linux-android,
 # cargo-ndk, and libclang on the host (rquickjs generates its Android bindings with bindgen).
 set -eu
@@ -19,6 +20,9 @@ for d in effects shapes; do
   mkdir -p "$dst/$d"
   cp "$src/$d"/*.xml "$dst/$d/"
 done
+# Fonts text layers name (AM's default Roboto); see render/src/text.rs `font_file`.
+mkdir -p "$dst/fonts"
+cp "$src/fonts"/*.ttf "$dst/fonts/"
 # AM's own icons, only those the app's Dart code names: quoted ic_* and ac_* drawable names and
 # add_layer_button. Resources come from apktool's decode of the base APK.
 [ -d "$root/re/res-out/res" ] || apktool d -s -f "$(ls "$root"/re/apk/*/base.apk | tail -1)" -o "$root/re/res-out"

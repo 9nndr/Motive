@@ -202,7 +202,8 @@ class Viewer {
   /// Updated by the edit calls.
   int durationMs;
 
-  /// Opens an XML export on a background isolate. [assetsDir] holds AM's `effects/` and `shapes/`.
+  /// Opens an XML export on a background isolate. [assetsDir] holds AM's `effects/`, `shapes/`
+  /// and `fonts/`.
   static Future<Viewer> open(Uint8List bytes, String assetsDir) =>
       Isolate.run(() {
         final buf = malloc<Uint8>(bytes.isEmpty ? 1 : bytes.length);
@@ -315,8 +316,8 @@ class Viewer {
   void close() => _close(Pointer.fromAddress(_address));
 }
 
-/// Copies the bundled AM effect and shape XML to a folder the renderer can read, once per set
-/// of files, and returns that folder.
+/// Copies the bundled AM effect and shape XML and text fonts to a folder the renderer can read,
+/// once per set of files, and returns that folder.
 Future<String> extractAmAssets() async {
   const prefix = 'assets/am/';
   final base = await getApplicationSupportDirectory();
@@ -327,7 +328,8 @@ Future<String> extractAmAssets() async {
       .where(
         (k) =>
             k.startsWith('${prefix}effects/') ||
-            k.startsWith('${prefix}shapes/'),
+            k.startsWith('${prefix}shapes/') ||
+            k.startsWith('${prefix}fonts/'),
       )
       .toList();
   if (keys.isEmpty) {
