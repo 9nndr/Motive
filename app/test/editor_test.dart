@@ -7,8 +7,10 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:motive/am_effects.dart';
 import 'package:motive/am_settings.dart';
 import 'package:motive/am_transform.dart';
+import 'package:motive/am_ui.dart';
 import 'package:motive/core/am_render.dart';
 import 'package:motive/editor_page.dart';
 import 'package:motive/media_import.dart';
@@ -446,16 +448,20 @@ void main() {
     await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), 'bend name');
     await t.pumpAndSettle();
-    // AM's names come from strings.json, which only the app's assets hold.
-    await t.tap(find.text('effect bend name'));
+    // AM's names come from strings.json, which only the app's assets hold. A result opens
+    // the effect's card; Standard Settings adds it.
+    await t.tap(find.text('effect bend name', findRichText: true));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Standard Settings'));
     await settle(t, () => kept.isNotEmpty);
     expect(
       kept.last,
       contains('<effect id="com.alightcreative.effects.bendwarp"'),
     );
     expect(kept.last, contains('name="originType" type="int" value="3"'));
-
+    // A layer's first effect opens by itself, growing out of its row.
     await settle(t, () => tip('effect param origin: effect param right'));
+    await t.pumpAndSettle();
     await t.tap(find.byTooltip('effect param origin: effect param right'));
     await settle(t, () => kept.length == 2);
     expect(kept.last, contains('name="originType" type="int" value="1"'));
@@ -468,14 +474,23 @@ void main() {
     expect(kept.length, 3);
     kept.removeLast();
 
-    await t.tap(find.byTooltip('Close effect'));
-    await t.pump();
-    await t.tap(find.byTooltip('Hide effect'));
+    // A tap on the header closes it; the row's eye hides it.
+    final name = find.text('effect bend name').hitTestable();
+    await t.tap(name);
+    await t.pumpAndSettle();
+    await t.tap(
+      find.descendant(
+        of: find.byType(AmEffectsPanel),
+        matching: find.byWidgetPredicate(
+          (w) => w is AmIcon && w.name == 'ic_visibility',
+        ),
+      ),
+    );
     await settle(t, () => kept.length == 3);
     expect(kept.last, contains('hidden="true"'));
 
-    await t.tap(find.byTooltip('effect bend name'));
-    await settle(t, () => tip('Delete effect'));
+    await t.tap(name);
+    await t.pumpAndSettle();
     await t.tap(find.byTooltip('Delete effect'));
     await settle(t, () => kept.length == 4);
     expect(kept.last, isNot(contains('<effect')));

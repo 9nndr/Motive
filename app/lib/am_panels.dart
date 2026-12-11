@@ -487,6 +487,8 @@ class AmSettingsFrame extends StatelessWidget {
     required this.easing,
     required this.onEasing,
     required this.more,
+    this.moreEnabled = true,
+    this.moreWidth = 250,
     required this.child,
   });
 
@@ -505,7 +507,11 @@ class AmSettingsFrame extends StatelessWidget {
 
   /// The tool's overflow menu: a label and its action each. Null hides the button, as AM does
   /// for every tool but Move & Transform and Effects (mP.x2n).
-  final List<(String, VoidCallback)>? more;
+  final List<(String, VoidCallback?)>? more;
+
+  /// lOk.IpL: More can be disabled (S1 tint, alpha kept); [moreWidth] is its menu's width.
+  final bool moreEnabled;
+  final double moreWidth;
   final Widget child;
 
   @override
@@ -583,12 +589,25 @@ class AmSettingsFrame extends StatelessWidget {
             ),
             if (more case final more?)
               Builder(
-                builder: (anchor) => AmIconButton(
-                  icon: 'ac_ic_overflow_horiz',
-                  tooltip: 'More',
-                  color: AmColors.w1,
-                  onPressed: () => showAmPopupMenu(anchor, more),
-                ),
+                builder: (anchor) => moreEnabled
+                    ? AmIconButton(
+                        icon: 'ac_ic_overflow_horiz',
+                        tooltip: 'More',
+                        color: AmColors.w1,
+                        onPressed: () =>
+                            showAmPopupMenu(anchor, more, width: moreWidth),
+                      )
+                    : Semantics(
+                        button: true,
+                        enabled: false,
+                        label: 'More',
+                        child: const Center(
+                          child: AmIcon(
+                            'ac_ic_overflow_horiz',
+                            color: AmColors.s1,
+                          ),
+                        ),
+                      ),
               ),
           ]),
           // fragment_settings_base: the content spans guideline to guideline and the two
@@ -661,14 +680,16 @@ class AmSettingsFrame extends StatelessWidget {
   }
 }
 
-/// AM's popup menu (kxO with alight_popup_menu): 250 dp wide on S9 (popup_menu_bg_s9, 8 dp
+/// AM's popup menu (kxO with alight_popup_menu): [width] dp wide on S9 (popup_menu_bg_s9, 8 dp
 /// corners), 40 dp rows with a 1 dp line between, labels W1 14 dp in. It opens under [anchor],
-/// or above it when there is no room, as showAsDropDown does.
+/// or above it when there is no room, as showAsDropDown does. An item with no action is
+/// disabled: its label at alpha 0.25, a tap does nothing and the menu stays (kxO:549, 982).
 // shortcut: no cue arrows; they show only past 8 rows, which no menu here has.
 Future<void> showAmPopupMenu(
   BuildContext anchor,
-  List<(String, VoidCallback)> items,
-) async {
+  List<(String, VoidCallback?)> items, {
+  double width = 250,
+}) async {
   final box = anchor.findRenderObject()! as RenderBox;
   final at = box.localToGlobal(Offset.zero) & box.size;
   final height = 41.0 * math.min(items.length, 8);
@@ -681,9 +702,9 @@ Future<void> showAmPopupMenu(
     builder: (context) => Stack(
       children: [
         Positioned(
-          left: at.left.clamp(0, math.max(0, screen.width - 250)).toDouble(),
+          left: at.left.clamp(0, math.max(0, screen.width - width)).toDouble(),
           top: top,
-          width: 250,
+          width: width,
           height: height,
           child: Material(
             color: AmColors.s9,
@@ -698,7 +719,9 @@ Future<void> showAmPopupMenu(
               ),
               itemBuilder: (context, i) => InkWell(
                 highlightColor: AmColors.a11,
-                onTap: () => Navigator.of(context).pop(items[i].$2),
+                onTap: items[i].$2 == null
+                    ? null
+                    : () => Navigator.of(context).pop(items[i].$2),
                 child: Container(
                   height: 40,
                   alignment: AlignmentDirectional.centerStart,
@@ -709,7 +732,12 @@ Future<void> showAmPopupMenu(
                       items[i].$1,
                       maxLines: 1,
                       // Measured: AM's autosize (9-14 sp) lands on 14 dp at any font scale.
-                      style: const TextStyle(color: AmColors.w1, fontSize: 14),
+                      style: TextStyle(
+                        color: AmColors.w1.withValues(
+                          alpha: items[i].$2 == null ? 0.25 : 1,
+                        ),
+                        fontSize: 14,
+                      ),
                     ),
                   ),
                 ),

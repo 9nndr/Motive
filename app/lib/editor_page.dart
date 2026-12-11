@@ -15,6 +15,7 @@ import 'am_blending.dart';
 import 'am_color_picker.dart';
 import 'am_effect_browser.dart';
 import 'am_editor_bars.dart';
+import 'am_effects.dart';
 import 'am_panels.dart';
 import 'am_settings.dart';
 import 'am_shape_handles.dart';
@@ -82,8 +83,9 @@ const _toolTabs = {
 /// The copied layer, kept across projects while the app runs, as AM's clipboard is.
 String? _clip;
 
-/// Values copied with a tool's More menu, by prop.
-Map<String, List<double>>? _copiedValues;
+/// AM's effect clipboard (Dx.wgr), kept in memory across layers and projects while the app
+/// runs: the copied layer, which of its effects, and their ids.
+({String xml, List<int> from, List<String> ids})? _fxClip;
 
 /// AM's liveShapeLockAspect and liveShapeSizeFromCenter, both on by default.
 final _lockAspect = AmPref('live_shape_lock_aspect', true);
@@ -164,11 +166,13 @@ class _EditorPageState extends State<EditorPage>
   bool? _endPicker;
   bool _endOpen = false, _endShown = false;
   double? _endSize;
+
   /// The lit box of each point row, by prop; absent until one is tapped.
   final Map<String, bool> _posAxis = {};
 
   /// The effect opened in the Effects panel, or null for the list.
   int? _effect;
+  final _fxPanel = GlobalKey<AmEffectsPanelState>();
 
   /// Every effect and live shape by id, read when the Effects or Edit Shape panel first opens.
   Map<String, Map<String, dynamic>>? _fx, _shapeDefs;
@@ -644,20 +648,20 @@ class _EditorPageState extends State<EditorPage>
     }
     _hLoading = true;
     final ms = _ms;
-    _call((v) => v.handles(path, ms))
-        .then<Map<String, dynamic>?>((h) => h, onError: (_) => null)
-        .then((h) {
-          _hLoading = false;
-          if (!mounted) return;
-          final b = _hBox;
-          if (b != null && _samePath(b.$2, path)) {
-            setState(() => _hBox = (b.$1, b.$2, b.$3, h));
-          }
-          if (_hStale) {
-            _hStale = false;
-            _readHandles(path);
-          }
-        });
+    _call(
+      (v) => v.handles(path, ms),
+    ).then<Map<String, dynamic>?>((h) => h, onError: (_) => null).then((h) {
+      _hLoading = false;
+      if (!mounted) return;
+      final b = _hBox;
+      if (b != null && _samePath(b.$2, path)) {
+        setState(() => _hBox = (b.$1, b.$2, b.$3, h));
+      }
+      if (_hStale) {
+        _hStale = false;
+        _readHandles(path);
+      }
+    });
   }
 
   /// The handle drawn as selected: the dragged one; in Edit Shape the one last dragged, else
@@ -752,12 +756,7 @@ class _EditorPageState extends State<EditorPage>
   void _handleMove(Layer l, Map<String, dynamic> h, Offset p) {
     final d = _hDrag;
     if (d == null) return;
-    d.step(
-      p,
-      h,
-      lock: _lockAspect.value,
-      fromCenter: _sizeFromCenter.value,
-    );
+    d.step(p, h, lock: _lockAspect.value, fromCenter: _sizeFromCenter.value);
     _live(() => _handleOps(l, d));
     _liveRun?.whenComplete(() => _readHandles(l.path));
   }
@@ -795,7 +794,9 @@ class _EditorPageState extends State<EditorPage>
           behavior: HitTestBehavior.translucent,
           onPointerDown: (e) {
             if (h == null || _hPointer != null) return;
-            if (_handleDown(l, h, e.localPosition / k, v)) _hPointer = e.pointer;
+            if (_handleDown(l, h, e.localPosition / k, v)) {
+              _hPointer = e.pointer;
+            }
           },
           onPointerMove: (e) {
             if (e.pointer == _hPointer && h != null) {
@@ -1357,21 +1358,6 @@ class _EditorPageState extends State<EditorPage>
     });
   }
 
-  void _setValues(Layer l, Map<String, List<double>> values) => _edit({
-    'op': 'batch',
-    'ops': [
-      for (final MapEntry(key: p, value: value) in values.entries)
-        if (l.props[p] case final s?)
-          {
-            'op': 'set_value',
-            'path': l.path,
-            'prop': p,
-            'value': value,
-            'at': _keyHere(l, s) >= 0 ? s.keys[_keyHere(l, s)].t : _t(l),
-          },
-    ],
-  });
-
   /// The values a tool tab keys and copies together.
   List<String> _keyProps(Layer l, AmSettingTab tab) {
     if (tab.prop.isNotEmpty) return [tab.prop];
@@ -1385,13 +1371,10 @@ class _EditorPageState extends State<EditorPage>
             'shape.${_edgeKey(rows)}',
       ],
       'Effects' when fx == null || fx >= l.effects.length => const [],
-      // Selectors and switches take no keyframes.
+      // RS.getKeyableSettings: only the selected row's param.
       'Effects' => [
-        for (final p in _fxParams(l, fx!))
-          if (p['kind'] != 'int' &&
-              p['kind'] != 'bool' &&
-              l.props.containsKey('effect.$fx.${p['id']}'))
-            'effect.$fx.${p['id']}',
+        if (_fxSel(l, fx!) case final id?)
+          if (l.props.containsKey('effect.$fx.$id')) 'effect.$fx.$id',
       ],
       // AM keys one value at a time: the width, or the row last tapped (gy:4111-4324).
       'Stroke' => ['stroke.size'],
@@ -1735,12 +1718,14 @@ class _EditorPageState extends State<EditorPage>
         if (mounted) Navigator.of(this.context).pop();
       },
       child: Theme(
-        data: ThemeData(
-          brightness: Brightness.dark,
-          scaffoldBackgroundColor: AmColors.a10,
-          colorScheme: const ColorScheme.dark(
-            primary: AmColors.y1,
-            surface: AmColors.a9,
+        data: amTextTheme(
+          ThemeData(
+            brightness: Brightness.dark,
+            scaffoldBackgroundColor: AmColors.a10,
+            colorScheme: const ColorScheme.dark(
+              primary: AmColors.y1,
+              surface: AmColors.a9,
+            ),
           ),
         ),
         // AM sizes its editor text in dp, which the system font size leaves alone.
@@ -2330,7 +2315,6 @@ class _EditorPageState extends State<EditorPage>
     final props = _keyProps(l, tabs[tab]);
     final state = props.isEmpty ? null : l.props[props.first];
     final here = state == null ? -1 : _keyHere(l, state);
-    final copied = _copiedValues;
     return AmSettingsFrame(
       tabs: tabs,
       tab: tab,
@@ -2351,11 +2335,11 @@ class _EditorPageState extends State<EditorPage>
       keyframeHere: here >= 0,
       onKeyframe: tool == AmTool.colorFill && l.fill['type'] != 'color'
           ? null
-          : props.isEmpty && tool == AmTool.borderShadow
+          : props.isEmpty &&
+                (tool == AmTool.borderShadow || tool == AmTool.effects)
           ? null
           : props.isEmpty
           ? () => _message(switch (tool) {
-              AmTool.effects => 'Open an effect first',
               AmTool.editShape => 'This shape has no settings',
               _ => '',
             })
@@ -2380,8 +2364,9 @@ class _EditorPageState extends State<EditorPage>
               },
         ],
       }),
-      // Lk.pY: the tab's own reset, then Reset Transform.
-      // shortcut: Effects' items (copy/paste/duplicate/reset in AM) are stand-ins.
+      // Lk.pY: the tab's own reset, then Reset Transform. RS.pY: copy and paste effects.
+      moreEnabled: tool != AmTool.effects || props.isEmpty,
+      moreWidth: tool == AmTool.effects ? 315 : 250,
       more: tool == AmTool.moveTransform
           ? [
               switch (tabs[tab].prop) {
@@ -2395,19 +2380,7 @@ class _EditorPageState extends State<EditorPage>
             ].map((e) => (e.$1, () => _resetTransform(l, e.$2))).toList()
           : tool != AmTool.effects
           ? null
-          : [
-              if (props.isNotEmpty)
-                (
-                  'Copy values',
-                  () =>
-                      _copiedValues = {for (final p in props) p: _value(l, p)},
-                ),
-              if (copied != null && props.every(copied.containsKey))
-                (
-                  'Paste values',
-                  () => _setValues(l, {for (final p in props) p: copied[p]!}),
-                ),
-            ],
+          : _effectsMore(l),
       child: switch ((tool, tabs[tab].prop)) {
         (AmTool.moveTransform, 'location') => _moveTab(l, v),
         (AmTool.moveTransform, 'pivot') => _pivotPad(l),
@@ -3150,11 +3123,6 @@ class _EditorPageState extends State<EditorPage>
       ),
     );
   }
-
-  Widget _edgeList(List<Widget> rows) => ListView(
-    padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-    children: rows,
-  );
 
   /// AM's color popup on [anchor] for [prop]; each pick is one edit, as each is one update.
   void _edgeColor(BuildContext anchor, Layer l, String prop) =>
@@ -4151,9 +4119,7 @@ class _EditorPageState extends State<EditorPage>
       color: AmColors.a9,
       child: ListView(
         padding: EdgeInsets.zero,
-        children: [
-          for (final p in _shapeParams(l)) ?_shapeRow(l, p, rows),
-        ],
+        children: [for (final p in _shapeParams(l)) ?_shapeRow(l, p, rows)],
       ),
     );
   }
@@ -4368,8 +4334,114 @@ class _EditorPageState extends State<EditorPage>
       ((_fx?[l.effects[i].id]?['params'] as List?) ?? const [])
           .cast<Map<String, dynamic>>();
 
-  String _fxName(Layer l, int i) =>
-      _fx?[l.effects[i].id]?['name'] as String? ?? l.effects[i].id;
+  /// The header name: the localized name, or "?" and the id when the effect is unknown.
+  String _fxTitle(Layer l, int i) =>
+      _fx?[l.effects[i].id]?['name'] as String? ?? '?${l.effects[i].id}';
+
+  /// The row name (kW.onBindViewHolder): the header name with its flag's suffix.
+  String _fxName(Layer l, int i) => switch (_fx?[l.effects[i].id]?['flag']) {
+    'deprecated' => '${_fxTitle(l, i)} (Compatibility)',
+    final String f => '${_fxTitle(l, i)} ($f)',
+    _ => _fxTitle(l, i),
+  };
+
+  /// The open effect's selected param: the row picked, else the first whose data type takes
+  /// keyframes (RS:4029-4063); null when none does.
+  String? _fxSel(Layer l, int i) {
+    const keyable = {'float', 'color', 'vec2', 'vec3', 'quat'};
+    final params = _fxParams(l, i).where((p) => keyable.contains(p['kind']));
+    return params.where((p) => p['id'] == _edgeParam).firstOrNull?['id'] ??
+        params.firstOrNull?['id'];
+  }
+
+  /// The effect at [i] as it is now, copied into a small project for the paste ops.
+  Future<String> _copyLayer(Layer l) => _call((v) => v.copy(l.path));
+
+  /// RS.pY, the rail's More: copy every effect, paste the clipboard after the others.
+  // shortcut: Motive has no membership, so AM's member branch applies (one "Copy Effects"
+  // copying all); the paywalled variants for non-members are left out.
+  List<(String, VoidCallback?)> _effectsMore(Layer l) {
+    final clip = _fxClip;
+    return [
+      (
+        'Copy Effects',
+        l.effects.isEmpty
+            ? null
+            : () async {
+                final xml = await _copyLayer(l);
+                _fxClip = (
+                  xml: xml,
+                  from: [for (var i = 0; i < l.effects.length; i++) i],
+                  ids: [for (final e in l.effects) e.id],
+                );
+              },
+      ),
+      (
+        clip?.from.length == 1 ? 'Paste Effect' : 'Paste Effects',
+        clip == null || clip.from.isEmpty
+            ? null
+            : () => _edit({
+                'op': 'paste_effects',
+                'path': l.path,
+                'xml': clip.xml,
+                'from': clip.from,
+              }),
+      ),
+    ];
+  }
+
+  /// RS.oBB, the open effect's ⋮ menu.
+  // shortcut: Effect Details is left out until the effect browser's detail card exists.
+  void _effectMenu(BuildContext anchor, Layer l, int i) {
+    final clip = _fxClip;
+    final same = clip == null ? -1 : clip.ids.indexOf(l.effects[i].id);
+    showAmPopupMenu(anchor, width: 315, [
+      (
+        'Reset to Defaults',
+        () => _edit({
+          'op': 'reset_effect',
+          'path': l.path,
+          'index': i,
+          'params': [
+            for (final p in _fxParams(l, i))
+              if ((p['kind'] as String).isNotEmpty)
+                _param(p, (p['default'] as List).cast<num>()),
+          ],
+        }),
+      ),
+      (
+        'Duplicate',
+        () async {
+          final xml = await _copyLayer(l);
+          await _edit({
+            'op': 'paste_effects',
+            'path': l.path,
+            'xml': xml,
+            'from': [i],
+          });
+          _fxPanel.currentState?.close();
+        },
+      ),
+      (
+        'Copy Effect',
+        () async {
+          final xml = await _copyLayer(l);
+          _fxClip = (xml: xml, from: [i], ids: [l.effects[i].id]);
+        },
+      ),
+      if (clip != null && same >= 0)
+        (
+          'Paste Effect Settings',
+          () => _edit({
+            'op': 'paste_effect_settings',
+            'path': l.path,
+            'index': i,
+            'xml': clip.xml,
+            'from': clip.from[same],
+          }),
+        ),
+    ]);
+  }
 
   static Map<String, Object> _param(Map<String, dynamic> p, List<num> v) => {
     'name': p['id'] as String,
@@ -4377,32 +4449,48 @@ class _EditorPageState extends State<EditorPage>
     'value': v,
   };
 
-  /// Opens the effect at [i], first giving it the parameters it lacks, as AM does when it reads one.
-  void _openEffect(Layer l, int i) {
-    final missing = [
-      for (final p in _fxParams(l, i))
-        if ((p['kind'] as String).isNotEmpty &&
-            !l.props.containsKey('effect.$i.${p['id']}'))
-          _param(p, (p['default'] as List).cast<num>()),
-    ];
-    setState(() => _effect = i);
-    if (missing.isNotEmpty) {
-      _edit({
-        'op': 'set_effect',
-        'path': l.path,
-        'index': i,
-        'params': missing,
-      });
-    }
-  }
-
   Future<void> _addEffect(Layer l) async {
     final all = _fx;
     if (all == null) return;
-    final e = await showEffectBrowser(context, all.values.toList());
+    final catalog = all.values.toList();
+    // RS.R: the effect types a layer takes, and its affinity (VisualEffectKt.getAffinityTypes).
+    // shortcut: effects with autoTransform do not add transform-animation; add it when the
+    // catalog carries that flag.
+    final stroke = l.edges['stroke'] as Map<String, dynamic>?;
+    final e = await showEffectBrowser(
+      context,
+      catalog,
+      recommend: amRecommend(
+        catalog,
+        types: switch (l.kind) {
+          'shape' || 'group' => ['shader'],
+          'drawing' => ['drawing', 'shader'],
+          'text' => ['text', 'shader'],
+          _ => [],
+        },
+        onLayer: {for (final fx in l.effects) fx.id},
+        affinity: {
+          if (l.kind == 'text') 'text',
+          if (l.kind == 'shape' &&
+              l.fill['type'] == 'media' &&
+              l.fill['media'] != null)
+            'media',
+          if (l.kind == 'drawing') 'freehand',
+          if (stroke?['enabled'] == true) 'stroke',
+          if (l.props.values.any((p) => p.keyed)) 'animation',
+          if ([
+            'location',
+            'scale',
+            'rotation',
+          ].any((k) => l.props[k]?.keyed == true))
+            'transform-animation',
+        },
+      ),
+    );
     if (e == null || !mounted) return;
-    setState(() => _effect = l.effects.length);
-    _edit({
+    // kW.BD: only a layer's first effect opens by itself.
+    final first = l.effects.isEmpty;
+    await _edit({
       'op': 'add_effect',
       'path': l.path,
       'id': e['id'],
@@ -4412,6 +4500,12 @@ class _EditorPageState extends State<EditorPage>
             _param(p, (p['default'] as List).cast<num>()),
       ],
     });
+    if (first && mounted) {
+      setState(() {
+        _effect = 0;
+        _edgeParam = null;
+      });
+    }
   }
 
   /// A selector or switch, which only `set_effect` changes.
@@ -4428,120 +4522,66 @@ class _EditorPageState extends State<EditorPage>
     if (_fx == null) {
       return const Center(child: CircularProgressIndicator());
     }
-    final open = _effect;
-    if (open == null || open >= l.effects.length) {
-      return ReorderableListView(
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-        buildDefaultDragHandles: false,
-        onReorderItem: (from, to) => _edit({
-          'op': 'move_effect',
-          'path': l.path,
-          'index': from,
-          'to': to,
-        }),
-        footer: _ListItem(
-          tooltip: 'Add Effect',
-          onTap: () => _addEffect(l),
-          children: const [
-            Expanded(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  AmIcon('ic_ac_add_mini'),
-                  SizedBox(width: 6),
-                  Text(
-                    'Add Effect',
-                    style: TextStyle(fontSize: 15, color: AmColors.w1),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        children: [
-          for (final (i, fx) in l.effects.indexed)
-            _ListItem(
-              key: ValueKey(i),
-              tooltip: _fxName(l, i),
-              onTap: () => _openEffect(l, i),
+    final n = l.effects.length;
+    final open = _effect != null && _effect! < n ? _effect : null;
+    return AmEffectsPanel(
+      key: _fxPanel,
+      names: [for (var i = 0; i < n; i++) _fxName(l, i)],
+      hidden: [for (final e in l.effects) e.hidden],
+      open: open,
+      openName: open == null ? '' : _fxTitle(l, open),
+      body: open == null
+          ? const SizedBox()
+          : ListView(
+              padding: EdgeInsets.zero,
               children: [
-                const AmIcon('ac_ic_expandable', color: AmColors.w1),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    _fxName(l, i),
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: fx.hidden ? AmColors.s1 : AmColors.w1,
-                    ),
+                for (final p in _fxParams(l, open))
+                  ?_paramRow(
+                    l,
+                    'effect.$open.',
+                    p,
+                    (v) => _setChoice(l, open, p, v),
                   ),
-                ),
-                AmIconButton(
-                  icon: fx.hidden ? 'ic_visibility_off' : 'ic_visibility',
-                  tooltip: fx.hidden ? 'Show effect' : 'Hide effect',
-                  color: AmColors.w1,
-                  width: 40,
-                  onPressed: () => _edit({
-                    'op': 'set_effect',
-                    'path': l.path,
-                    'index': i,
-                    'hidden': !fx.hidden,
-                    'params': const [],
-                  }),
-                ),
-                ReorderableDragStartListener(
-                  index: i,
-                  child: const Tooltip(
-                    message: 'Drag to reorder',
-                    child: SizedBox(
-                      width: 40,
-                      height: 44,
-                      child: Center(child: AmIcon('ac_grip')),
-                    ),
-                  ),
-                ),
               ],
             ),
-        ],
-      );
-    }
-    return _edgeList([
-      _ListItem(
-        tooltip: 'Close effect',
-        onTap: () => setState(() => _effect = null),
-        children: [
-          const AmIcon('ac_ic_expanded', color: AmColors.w1),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              _fxName(l, open),
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: AmColors.w1),
-            ),
-          ),
-          AmIconButton(
-            icon: 'ac_ic_delete',
-            tooltip: 'Delete effect',
-            color: AmColors.w1,
-            width: 36,
-            onPressed: () {
-              setState(() => _effect = null);
-              _edit({'op': 'remove_effect', 'path': l.path, 'index': open});
-            },
-          ),
-        ],
-      ),
-      if (_fxParams(l, open).isEmpty)
-        const Padding(
-          padding: EdgeInsets.all(12),
-          child: Text(
-            'This effect has no settings',
-            style: TextStyle(color: AmColors.s1),
-          ),
-        ),
-      for (final p in _fxParams(l, open))
-        ?_paramRow(l, 'effect.$open.', p, (v) => _setChoice(l, open, p, v)),
-    ]);
+      // kW: an unknown effect's row does nothing.
+      onOpen: (i) {
+        if (_fx?[l.effects[i].id] == null) return;
+        setState(() {
+          _effect = i;
+          _edgeParam = null;
+        });
+      },
+      onClose: () => setState(() {
+        _effect = null;
+        _edgeParam = null;
+      }),
+      onAdd: () => _addEffect(l),
+      onToggle: (i) => _edit({
+        'op': 'set_effect',
+        'path': l.path,
+        'index': i,
+        'hidden': !l.effects[i].hidden,
+        'params': const [],
+      }),
+      onSwipe: (i) =>
+          _edit({'op': 'remove_effect', 'path': l.path, 'index': i}),
+      onMove: (from, to) => _edit({
+        'op': 'move_effect',
+        'path': l.path,
+        'index': from,
+        'to': to.clamp(0, n - 1),
+      }),
+      onMenu: (anchor) => _effectMenu(anchor, l, open!),
+      onTrash: () {
+        final i = open!;
+        setState(() {
+          _effect = null;
+          _edgeParam = null;
+        });
+        _edit({'op': 'remove_effect', 'path': l.path, 'index': i});
+      },
+    );
   }
 
   /// One parameter row, after AM's effect_setting_*.xml; null for those AM shows no row for.
@@ -4878,42 +4918,6 @@ class _ValueBox extends StatelessWidget {
           alignment: Alignment.centerRight,
           padding: const EdgeInsets.symmetric(horizontal: 8),
           child: Text(text, style: const TextStyle(color: AmColors.w1)),
-        ),
-      ),
-    ),
-  );
-}
-
-class _ListItem extends StatelessWidget {
-  const _ListItem({
-    super.key,
-    required this.tooltip,
-    required this.onTap,
-    required this.children,
-  });
-
-  final String tooltip;
-  final VoidCallback onTap;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 8),
-    child: Tooltip(
-      message: tooltip,
-      child: Material(
-        color: AmColors.s9,
-        borderRadius: BorderRadius.circular(5),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(5),
-          onTap: onTap,
-          child: SizedBox(
-            height: 44,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: Row(children: children),
-            ),
-          ),
         ),
       ),
     ),

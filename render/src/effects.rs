@@ -172,6 +172,18 @@ pub fn catalog(dir: &Path, strings: &Path) -> Result<serde_json::Value, String> 
         out.push(json!({
             "id": id, "name": text(root.attr("name")), "category": root.attr("category"),
             "browse": !flagged, "params": params,
+            // kW's name suffix: the first of these flags set.
+            "flag": (["deprecated", "experimental", "internal"].iter().find(|f| root.attr(f).as_deref() == Some("true"))),
+            // For the effect browser (VisualEffectParserKt.readEffect): its description, tags,
+            // layer type (shader when absent), affinity, `thumb`, and the asset file it came from,
+            // whose order is AM's getVisualEffects order.
+            "desc": text(root.attr("desc")), "tags": root.attr("tags"), "type": root.attr("type"),
+            "affinity": root.attr("affinity"), "thumb": root.attr("thumb"),
+            "file": path.file_name().and_then(|f| f.to_str()),
+            // For the parser's automatic tag: whether it has shaders, and its first script's kind.
+            "shader": root.elements().any(|c| c.name() == "shader"),
+            "script": (root.elements().find(|c| c.name() == "script")
+                .map(|c| if c.attr("external").is_some() { "external" } else { "js" })),
             // Edit Shape's lock and center buttons work only with such a handle (Ag0.nUi).
             "lock_ratio": root.elements().any(|c| c.name() == "handle" && c.attr("lock-ratio").as_deref() == Some("true")),
         }));

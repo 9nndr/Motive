@@ -250,6 +250,14 @@ pub enum Op {
     /// switches (`int`, `bool`). Animatable values already there change with `set_value`.
     SetEffect { path: Vec<i64>, index: usize, hidden: Option<bool>, params: Vec<EffectParam> },
     RemoveEffect { path: Vec<i64>, index: usize },
+    /// AM's Paste Effects and Duplicate: copies of effects `from` of the first layer in `xml`
+    /// (see [`copy_xml`]), keyframes and hidden state included, after the layer's others.
+    PasteEffects { path: Vec<i64>, xml: String, from: Vec<usize> },
+    /// AM's Paste Effect Settings: effect `index` takes the parameters of effect `from` of the
+    /// first layer in `xml`.
+    PasteEffectSettings { path: Vec<i64>, index: usize, xml: String, from: usize },
+    /// AM's Reset to Defaults: effect `index` keeps only `params`, keyframes dropped.
+    ResetEffect { path: Vec<i64>, index: usize, params: Vec<EffectParam> },
     /// A live shape's `params`, as `set_effect` sets them.
     SetShape { path: Vec<i64>, params: Vec<EffectParam> },
     /// Moves an effect to `to` in the layer's list; effects run in list order.
@@ -810,6 +818,27 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
                 return Err(format!("no effect {index}"));
             }
             e.effects.remove(*index);
+        }
+        Op::PasteEffects { path, xml, from } => {
+            let src = read_clip(xml)?.elements.into_iter().next().ok_or("nothing copied")?;
+            let e = element(scene, path)?;
+            if matches!(e.kind, ElementKind::Audio) {
+                return Err("sound layers take no effects".into());
+            }
+            for &i in from {
+                e.effects.push(src.effects.get(i).ok_or(format!("no copied effect {i}"))?.clone());
+            }
+        }
+        Op::PasteEffectSettings { path, index, xml, from } => {
+            let src = read_clip(xml)?.elements.into_iter().next().ok_or("nothing copied")?;
+            let props = src.effects.get(*from).ok_or(format!("no copied effect {from}"))?.properties.clone();
+            let e = element(scene, path)?;
+            e.effects.get_mut(*index).ok_or(format!("no effect {index}"))?.properties = props;
+        }
+        Op::ResetEffect { path, index, params } => {
+            let properties = params.iter().map(EffectParam::to_property).collect::<R<_>>()?;
+            let e = element(scene, path)?;
+            e.effects.get_mut(*index).ok_or(format!("no effect {index}"))?.properties = properties;
         }
         Op::MoveEffect { path, index, to } => {
             let e = element(scene, path)?;
@@ -1718,6 +1747,40 @@ mod tests {
         assert!(p.apply(&op(r#"{"op":"remove_effect","path":[8],"index":1}"#)).is_err());
         assert!(serde_json::from_str::<Op>(r#"{"op":"add_effect","path":[8],"id":"x","params":[{"name":"a","kind":"int","value":[1,2]}]}"#)
             .map_or(true, |o| p.apply(&o).is_err()));
+    }
+
+    #[test]
+    fn effects_are_pasted_duplicated_and_reset() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"a"}"#)).unwrap();
+        p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"b"}"#)).unwrap();
+        p.apply(&op(r#"{"op":"add_effect","path":[8],"id":"com.alightcreative.effects.bendwarp","params":[{"name":"amount","kind":"float","value":[0]}]}"#)).unwrap();
+        p.apply(&op(r#"{"op":"add_effect","path":[8],"id":"com.alightcreative.effects.curl","params":[{"name":"amount","kind":"float","value":[0]}]}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_keyed","path":[8],"prop":"effect.0.amount","keyed":true,"at":0}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_effect","path":[8],"index":0,"hidden":true,"params":[]}"#)).unwrap();
+        let xml = copy_xml(&p.scene, &[8]).unwrap();
+        // Duplicate: a copy of effect 0 after the others, keyframes and hidden state kept.
+        p.apply(&Op::PasteEffects { path: vec![8], xml: xml.clone(), from: vec![0] }).unwrap();
+        let fx = |p: &Project, id: i64| {
+            outline(&p.scene, 0.0).as_array().unwrap().iter().find(|l| l["path"] == json!([id])).unwrap()["effects"].clone()
+        };
+        let a = fx(&p, 8);
+        assert_eq!(a.as_array().unwrap().len(), 3);
+        assert_eq!((a[2]["hidden"].clone(), a[2]["props"]["amount"]["keyed"].clone()), (json!(true), json!(true)));
+        p.undo();
+        assert_eq!(fx(&p, 8).as_array().unwrap().len(), 2, "one undo step");
+        // Paste Effects onto another layer, in clipboard order.
+        p.apply(&Op::PasteEffects { path: vec![9], xml: xml.clone(), from: vec![1, 0] }).unwrap();
+        assert_eq!(fx(&p, 9)[0]["id"], json!("com.alightcreative.effects.curl"));
+        // Paste Effect Settings and Reset to Defaults replace the parameters only.
+        p.apply(&Op::PasteEffectSettings { path: vec![9], index: 0, xml, from: 0 }).unwrap();
+        let b = fx(&p, 9);
+        assert_eq!((b[0]["id"].clone(), b[0]["hidden"].clone(), b[0]["props"]["amount"]["keyed"].clone()),
+            (json!("com.alightcreative.effects.curl"), json!(false), json!(true)));
+        p.apply(&op(r#"{"op":"reset_effect","path":[9],"index":0,"params":[{"name":"amount","kind":"float","value":[5]}]}"#)).unwrap();
+        let b = fx(&p, 9);
+        assert_eq!((b[0]["props"]["amount"]["value"].clone(), b[0]["props"]["amount"]["keyed"].clone()), (json!([5.0]), json!(false)));
+        assert!(p.apply(&Op::PasteEffects { path: vec![9], xml: "x".into(), from: vec![0] }).is_err());
     }
 
     #[test]

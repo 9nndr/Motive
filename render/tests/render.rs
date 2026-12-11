@@ -1097,6 +1097,7 @@ fn live_shapes_get_missing_parameters_at_their_defaults() {
     let src = br##"<scene width="200" height="100" fps="30">
       <shape id="1" startTime="0" endTime="1000" s=".roundrect">
         <property name="size" type="vec2" value="20.0,30.0" />
+        <effect id="com.alightcreative.effects.bendwarp"><property name="amount" type="float" value="5.0" /></effect>
       </shape>
       <embedScene id="2" startTime="0" endTime="1000"><scene width="200" height="100">
         <shape id="3" startTime="0" endTime="1000" s=".arc" />
@@ -1115,6 +1116,11 @@ fn live_shapes_get_missing_parameters_at_their_defaults() {
     assert!(matches!(&rr[1].value, PropValue::Float(k) if k.keyframes[0].value == 25.0));
     let ElementKind::Nested { scene: inner, .. } = &scene.elements[1].kind else { panic!() };
     assert!(props(&inner.elements[0].kind).iter().any(|p| p.name == "closed" && p.value == PropValue::Bool(false)));
+    // Effects too: the value set stays, the rest take their defaults; the texture gets none.
+    let fx = &scene.elements[0].effects[0].properties;
+    assert!(matches!(&fx[0].value, PropValue::Float(k) if k.keyframes[0].value == 5.0));
+    assert!(fx.iter().any(|p| p.name == "originType" && p.value == PropValue::Int(3)));
+    assert!(!fx.iter().any(|p| p.name == "inputImg"));
 }
 
 #[test]

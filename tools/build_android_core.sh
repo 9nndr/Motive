@@ -38,6 +38,10 @@ strings = {e.get('name'): ''.join(e.itertext()).replace("\\'", "'")
            for e in ET.parse(sys.argv[1]).getroot().iter('string') if e.get('name') in used}
 (pathlib.Path(sys.argv[2]) / 'strings.json').write_text(json.dumps(strings, ensure_ascii=False))
 PY
+# The effect browser's thumbnails (assets/effects/thumb in the APK), outside effects/ so the app
+# does not extract them to disk.
+mkdir -p "$dst/thumb"
+unzip -q -o -j "$(ls "$root"/re/apk/*/base.apk | tail -1)" 'assets/effects/thumb/*' -d "$dst/thumb"
 # Fonts text layers name (AM's default Roboto); see render/src/text.rs `font_file`.
 mkdir -p "$dst/fonts"
 cp "$src/fonts"/*.ttf "$dst/fonts/"

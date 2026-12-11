@@ -175,7 +175,28 @@ impl Assets {
     /// definition default, as AM does when it reads a shape (`ShapeElementTypeImpl` unserialize)
     /// or adds one. Shapes of an unknown id are left alone.
     pub fn fill_live_params(&self, scene: &mut Scene) {
+        use crate::effects::ParamKind as K;
         for e in &mut scene.elements {
+            // AM reads a missing effect param as its default (UserParameter); so does the panel.
+            for fx in &mut e.effects {
+                let Some(def) = self.effects.get(fx.id.as_str()) else { continue };
+                for p in &def.params {
+                    if fx.properties.iter().any(|q| q.name == p.id) {
+                        continue;
+                    }
+                    let value = match p.kind {
+                        K::Float(v, _) => PropValue::Float(Keyable::constant(v)),
+                        K::Int(v) => PropValue::Int(v),
+                        K::Bool(v) => PropValue::Bool(v),
+                        K::Color(c) => PropValue::Color(Keyable::constant(c)),
+                        K::Vec2(v) => PropValue::Vec2(Keyable::constant(v)),
+                        K::Vec3(v) => PropValue::Vec3(Keyable::constant(v)),
+                        K::Quat(v) => PropValue::Quat(Keyable::constant(v)),
+                        _ => continue,
+                    };
+                    fx.properties.push(Property { name: p.id.clone(), value });
+                }
+            }
             match &mut e.kind {
                 ElementKind::Shape { live: Some(id), properties, .. } => {
                     let Some(def) = self.shapes.get(id.as_str()) else { continue };

@@ -47,6 +47,21 @@ class AmIcon extends StatelessWidget {
     'gradation_type1': 'webp',
     'gradation_type2': 'webp',
     'gradation_type3': 'webp',
+    'ic_category_thumbnail_3d': 'webp',
+    'ic_category_thumbnail_blur': 'webp',
+    'ic_category_thumbnail_colorlight': 'webp',
+    'ic_category_thumbnail_drawingedge': 'webp',
+    'ic_category_thumbnail_mask': 'webp',
+    'ic_category_thumbnail_movetransform': 'webp',
+    'ic_category_thumbnail_opacity': 'webp',
+    'ic_category_thumbnail_procedural': 'webp',
+    'ic_category_thumbnail_repeat': 'webp',
+    'ic_category_thumbnail_text': 'webp',
+    'ic_category_thumbnail_warp': 'webp',
+    'ic_pageindicator_recent': 'webp',
+    'ic_pageindicator_recent_select': 'webp',
+    'ic_pageindicator_favorite': 'webp',
+    'ic_pageindicator_favorite_select': 'webp',
   };
 
   @override
@@ -73,3 +88,11 @@ class AmIcon extends StatelessWidget {
     );
   }
 }
+
+/// [t] without the 0.25 letter spacing M3 gives bodyMedium (the default text style), which
+/// AM's TextViews do not have.
+ThemeData amTextTheme(ThemeData t) => t.copyWith(
+  textTheme: t.textTheme.copyWith(
+    bodyMedium: t.textTheme.bodyMedium?.copyWith(letterSpacing: 0),
+  ),
+);
