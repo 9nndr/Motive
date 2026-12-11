@@ -2,10 +2,13 @@
 // drawn the way gLa/hLr.java draws them.
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart';
+
 import 'package:flutter/material.dart';
 
 import 'am_ui.dart';
 import 'core/am_render.dart';
+import 'media_import.dart';
 
 enum AmAddTab { shape, media, audio, object }
 
@@ -24,7 +27,13 @@ class AmAddPopup extends StatefulWidget {
     required this.onCamera,
     required this.onNull,
     required this.onEmptyGroup,
+    this.onDeviceMedia,
+    this.listMedia = listDeviceMedia,
   });
+
+  /// A photo, video or sound picked from the mini browser, added at once.
+  final void Function(DeviceMedia media, bool audio)? onDeviceMedia;
+  final Future<List<DeviceMedia>> Function({required bool audio}) listMedia;
 
   /// Null while the list loads.
   final List<MenuShape>? shapes;
@@ -42,10 +51,256 @@ class _AmAddPopupState extends State<AmAddPopup> {
   final _pages = PageController();
   var _page = 0;
 
+  // The mini browsers' lists, read once each time the popup opens (null while loading), why
+  // they failed, the thumbnails read so far, and the sound being previewed.
+  final _lists = <bool, List<DeviceMedia>?>{};
+  final _failed = <bool, String?>{};
+  final _thumbs = <String, Future<Uint8List?>>{};
+  String? _playing;
+
   @override
   void dispose() {
     _pages.dispose();
+    if (_playing != null) previewDeviceAudio(null);
     super.dispose();
+  }
+
+  void _load(bool audio) {
+    // A failed list waits for Allow Access instead of asking again on every build.
+    if (_lists.containsKey(audio) || _failed[audio] != null) return;
+    _lists[audio] = null;
+    _failed[audio] = null;
+    widget
+        .listMedia(audio: audio)
+        .then(
+          (l) => mounted ? setState(() => _lists[audio] = l) : null,
+          onError: (Object e) => mounted
+              ? setState(() {
+                  _lists.remove(audio);
+                  _failed[audio] = '$e';
+                })
+              : null,
+        );
+  }
+
+  Future<Uint8List?> _thumb(String uri) =>
+      _thumbs[uri] ??= deviceThumb(uri).catchError((Object _) => null);
+
+  void _preview(String uri) {
+    final again = _playing == uri;
+    setState(() => _playing = again ? null : uri);
+    previewDeviceAudio(again ? null : uri);
+  }
+
+  static String _clock(int ms) {
+    final s = ms ~/ 1000;
+    return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
+  }
+
+  /// Loading, refused access (with AM's Allow Access) and empty states of a mini browser.
+  Widget? _state(bool audio, String empty) {
+    _load(audio);
+    if (_failed[audio] case final why?) {
+      final denied = why.contains('Security') || why.contains('ermission');
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Text(
+                denied
+                    ? 'Allow access to your photos, videos and music to add them here.'
+                    : 'Could not list your media: $why',
+                textAlign: TextAlign.center,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13, color: AmColors.w1),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextButton(
+              onPressed: () => setState(() {
+                _failed.remove(audio);
+                _load(audio);
+              }),
+              style: TextButton.styleFrom(
+                backgroundColor: AmColors.s8,
+                foregroundColor: AmColors.w1,
+                minimumSize: const Size(0, 38),
+              ),
+              child: Text(denied ? 'Allow Access' : 'Try Again'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_lists[audio] == null) {
+      return const Center(
+        child: SizedBox.square(
+          dimension: 24,
+          child: CircularProgressIndicator(strokeWidth: 2, color: AmColors.y1),
+        ),
+      );
+    }
+    return null;
+  }
+
+  /// gLa/kU0: two rows that scroll sideways, View All first, then 97 dp tiles.
+  Widget _mediaList() {
+    final waiting = _state(false, '');
+    if (waiting != null) return waiting;
+    final list = _lists[false]!;
+    return Stack(
+      children: [
+        GridView.builder(
+          scrollDirection: Axis.horizontal,
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+          ),
+          itemCount: list.length + 1,
+          itemBuilder: (context, i) {
+            if (i == 0) return _viewAllTile(widget.onMedia);
+            final m = list[i - 1];
+            final video = m.mime.startsWith('video/');
+            return Tooltip(
+              message: 'Add ${m.name}',
+              child: GestureDetector(
+                onTap: () => widget.onDeviceMedia?.call(m, false),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const ColoredBox(color: AmColors.s8),
+                    FutureBuilder(
+                      future: _thumb(m.uri),
+                      builder: (context, s) => s.data == null
+                          ? const SizedBox()
+                          : Image.memory(s.data!, fit: BoxFit.cover),
+                    ),
+                    const ColoredBox(color: Color(0x11000000)),
+                    if (video) ...[
+                      const Center(child: AmIcon('ac_ic_play')),
+                      Positioned(
+                        right: 3,
+                        bottom: 2,
+                        child: Text(
+                          _clock(m.ms),
+                          style: const TextStyle(
+                            fontSize: 10,
+                            color: AmColors.w1,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        if (list.isEmpty)
+          const Center(
+            child: Text(
+              'No photos or videos were found',
+              style: TextStyle(fontSize: 15, color: AmColors.w1),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// gLa/V4u: one row of 75 dp cards, View All first. A tap plays a preview; the bar at the
+  /// bottom adds the sound.
+  Widget _audioList() {
+    final waiting = _state(true, '');
+    if (waiting != null) return waiting;
+    final list = _lists[true]!;
+    return ListView.builder(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.only(left: 8.5),
+      itemCount: list.length + 1,
+      itemBuilder: (context, i) => Center(
+        child: SizedBox.square(
+          dimension: 80,
+          child: Padding(
+            padding: const EdgeInsets.all(2.5),
+            child: i == 0
+                ? _viewAllTile(widget.onSound)
+                : _audioCard(list[i - 1]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _audioCard(DeviceMedia m) {
+    final playing = _playing == m.uri;
+    return GestureDetector(
+      onTap: () => _preview(m.uri),
+      child: Container(
+        decoration: BoxDecoration(
+          color: AmColors.s8,
+          borderRadius: BorderRadius.circular(2),
+          border: playing ? Border.all(color: AmColors.y1, width: 2) : null,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            FutureBuilder(
+              future: _thumb(m.uri),
+              builder: (context, s) => s.data == null
+                  ? const SizedBox()
+                  : Image.memory(s.data!, fit: BoxFit.cover),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 3, 4, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    m.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11, color: AmColors.w1),
+                  ),
+                  Text(
+                    _clock(m.ms),
+                    style: const TextStyle(fontSize: 9, color: AmColors.w1),
+                  ),
+                ],
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 26,
+              child: Tooltip(
+                message: 'Add ${m.name}',
+                child: InkWell(
+                  onTap: () {
+                    if (_playing != null) previewDeviceAudio(null);
+                    widget.onDeviceMedia?.call(m, true);
+                  },
+                  child: const ColoredBox(
+                    color: Color(0x32000000),
+                    child: Center(
+                      child: AmIcon(
+                        'ac_ic_add_element',
+                        width: 16,
+                        height: 16,
+                        color: AmColors.w1,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _item(
@@ -94,7 +349,13 @@ class _AmAddPopupState extends State<AmAddPopup> {
       icon,
       label,
       active: _tab == t,
-      onTap: () => setState(() => _tab = t),
+      onTap: () {
+        if (_playing != null && t != AmAddTab.audio) {
+          previewDeviceAudio(null);
+          _playing = null;
+        }
+        setState(() => _tab = t);
+      },
     ),
   );
 
@@ -144,8 +405,8 @@ class _AmAddPopupState extends State<AmAddPopup> {
                       color: AmColors.a9,
                       child: switch (_tab) {
                         AmAddTab.shape => _shapePages(),
-                        AmAddTab.media => _viewAll(97, widget.onMedia),
-                        AmAddTab.audio => _viewAll(75, widget.onSound),
+                        AmAddTab.media => _mediaList(),
+                        AmAddTab.audio => _audioList(),
                         AmAddTab.object => _objects(),
                       },
                     ),
@@ -188,35 +449,25 @@ class _AmAddPopupState extends State<AmAddPopup> {
     );
   }
 
-  /// The mini browser's View All tile (minibrowser_listbutton_viewall): Motive has no recent
-  /// list yet, so it opens the picker straight away.
-  Widget _viewAll(double size, VoidCallback onTap) => Align(
-    alignment: Alignment.centerLeft,
-    child: Padding(
-      padding: const EdgeInsets.only(left: 8.5),
-      child: SizedBox.square(
-        dimension: size,
-        child: Padding(
-          padding: const EdgeInsets.all(6),
-          child: Material(
-            color: AmColors.s8,
-            borderRadius: BorderRadius.circular(4),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(4),
-              onTap: onTap,
-              child: const Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  AmIcon('ac_media_addpopup_view_all'),
-                  SizedBox(height: 4),
-                  Text(
-                    'View All',
-                    style: TextStyle(fontSize: 12, color: AmColors.w1),
-                  ),
-                ],
-              ),
+  /// The mini browser's View All tile (minibrowser_listbutton_viewall): the full picker.
+  Widget _viewAllTile(VoidCallback onTap) => Padding(
+    padding: const EdgeInsets.all(6),
+    child: Material(
+      color: AmColors.s8,
+      borderRadius: BorderRadius.circular(4),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(4),
+        onTap: onTap,
+        child: const Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            AmIcon('ac_media_addpopup_view_all'),
+            SizedBox(height: 4),
+            Text(
+              'View All',
+              style: TextStyle(fontSize: 12, color: AmColors.w1),
             ),
-          ),
+          ],
         ),
       ),
     ),

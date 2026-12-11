@@ -1862,7 +1862,10 @@ class _EditorPageState extends State<EditorPage>
         layer: o,
         bounds: const {'audio', 'null', 'camera'}.contains(o.kind)
             ? null
-            : await _call((v) => v.bounds(o.path, local)),
+            // A layer an edit just removed (a group, a delete) has none any more.
+            : await _call(
+                (v) => v.bounds(o.path, local),
+              ).then<List<double>?>((b) => b, onError: (Object _) => null),
         location: o.props['location']?.value ?? const [0.0, 0.0],
       ),
   ];
@@ -2192,8 +2195,11 @@ class _EditorPageState extends State<EditorPage>
 
   /// Copies a picked file into the project's media as `amproj:<name>`, the way a project
   /// package names its media, and adds a layer for it.
-  Future<void> _addMedia({required bool sound}) async {
-    final media = await _importMedia(sound: sound);
+  Future<void> _addMedia({
+    required bool sound,
+    ({String name, Stream<List<int>> data})? picked,
+  }) async {
+    final media = await _importMedia(sound: sound, picked: picked);
     if (media != null) {
       await _edit({
         'op': 'add_media',
@@ -2214,13 +2220,16 @@ class _EditorPageState extends State<EditorPage>
 
   /// The picked file copied into the project's media, with what the media ops take; null when
   /// cancelled or not usable.
-  Future<Map<String, Object?>?> _importMedia({required bool sound}) async {
+  Future<Map<String, Object?>?> _importMedia({
+    required bool sound,
+    ({String name, Stream<List<int>> data})? picked,
+  }) async {
     final dir = widget.mediaDir;
     if (dir == null) {
       _message('This project has no media folder');
       return null;
     }
-    final picked = await widget.mediaPicker(sound);
+    picked ??= await widget.mediaPicker(sound);
     if (picked == null) return null;
     final mime = mediaMime(picked.name);
     if (mime == null || mime.startsWith('audio/') != sound) {
@@ -2693,6 +2702,17 @@ class _EditorPageState extends State<EditorPage>
                   'label': '',
                   ..._newSpan(),
                 });
+              },
+              onDeviceMedia: (m, audio) async {
+                setState(() => _addOpen = false);
+                try {
+                  await _addMedia(
+                    sound: audio,
+                    picked: await openDeviceMedia(m),
+                  );
+                } catch (e) {
+                  _message('Could not add ${m.name}: $e');
+                }
               },
               onNull: () {
                 setState(() => _addOpen = false);

@@ -707,7 +707,7 @@ void main() {
     await t.tap(find.byTooltip('Add layer'));
     await settle(t, () => tip('Media'));
     await t.tap(find.byTooltip('Media'));
-    await t.pump();
+    await settle(t, () => shows('View All'));
     await t.tap(find.text('View All'));
     await settle(t, () => kept.isNotEmpty);
     expect(File('${dir.path}/media/dot.png').readAsBytesSync(), png);

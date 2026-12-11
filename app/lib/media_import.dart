@@ -2,6 +2,8 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:video_player/video_player.dart';
 
@@ -60,5 +62,64 @@ Future<({int width, int height, int? ms})> probeMedia(
     );
   } finally {
     await p.dispose();
+  }
+}
+
+/// A photo, video or sound in the phone's MediaStore, for the add popup's mini browser.
+typedef DeviceMedia = ({
+  String uri,
+  String name,
+  String mime,
+  int width,
+  int height,
+  int ms,
+});
+
+const _channel = MethodChannel('motive/media');
+
+/// The phone's photos and videos, or sounds when [audio], newest first (gLa/kU0). Empty off
+/// Android; throws when media access is refused.
+Future<List<DeviceMedia>> listDeviceMedia({required bool audio}) async {
+  if (!Platform.isAndroid) return const [];
+  final list = await _channel.invokeListMethod<Map<Object?, Object?>>(
+    'listMedia',
+    {'audio': audio},
+  );
+  return [
+    for (final m in list ?? const <Map<Object?, Object?>>[])
+      (
+        uri: m['uri']! as String,
+        name: m['name']! as String,
+        mime: m['mime'] as String? ?? '',
+        width: m['width'] as int? ?? 0,
+        height: m['height'] as int? ?? 0,
+        ms: (m['duration'] as int?) ?? 0,
+      ),
+  ];
+}
+
+/// A JPEG thumbnail of [uri] about [size] px, or null when the phone gives none.
+Future<Uint8List?> deviceThumb(String uri, {int size = 240}) =>
+    Platform.isAndroid
+    ? _channel.invokeMethod<Uint8List>('thumb', {'uri': uri, 'size': size})
+    : Future.value();
+
+/// [m] copied out of the MediaStore into a temporary file, as a picked file.
+Future<({String name, Stream<List<int>> data})> openDeviceMedia(
+  DeviceMedia m,
+) async {
+  final dir = await Directory.systemTemp.createTemp('pick');
+  final file = File('${dir.path}/${m.name.replaceAll('/', '_')}');
+  await _channel.invokeMethod<void>('copyUri', {
+    'uri': m.uri,
+    'path': file.path,
+  });
+  return (name: m.name, data: file.openRead());
+}
+
+/// Plays [uri] as the audio tab's preview, replacing any; null stops it.
+Future<void> previewDeviceAudio(String? uri) async {
+  if (Platform.isAndroid) {
+    await _channel.invokeMethod<bool>('previewAudio', {'uri': uri});
   }
 }

@@ -6,7 +6,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.app.ActivityManager
+import android.graphics.Bitmap
+import android.media.MediaPlayer
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Size
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 import android.os.StatFs
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
@@ -25,6 +32,12 @@ class MainActivity : FlutterActivity() {
     // File descriptors of the open project's media; closed when the next project opens them.
     private val open = mutableListOf<Int>()
     private var afterPermission: (() -> Unit)? = null
+    // The add popup's mini browsers: MediaStore work off the main thread, one audio preview.
+    private val io = Executors.newSingleThreadExecutor()
+    // Thumbnails on their own threads, so a long queue of them never holds up a list.
+    private val thumbs = Executors.newFixedThreadPool(2)
+    private val main = Handler(Looper.getMainLooper())
+    private var preview: MediaPlayer? = null
 
     // The preview's texture, and the viewer (an `am_viewer_open` pointer) drawing into it.
     private var producer: TextureRegistry.SurfaceProducer? = null
@@ -87,6 +100,42 @@ class MainActivity : FlutterActivity() {
                     .onFailure { result.error("save", it.message, null) }
                 "freeSpace" -> result.success(StatFs(filesDir.path).availableBytes)
                 "about" -> result.success(about())
+                "listMedia" -> {
+                    val audio = call.argument<Boolean>("audio") == true
+                    withPermission {
+                        io.execute {
+                            val r = runCatching { listMedia(audio) }
+                            main.post { r.fold({ result.success(it) }, { result.error("list", it.message, null) }) }
+                        }
+                    }
+                }
+                "thumb" -> {
+                    val uri = call.argument<String>("uri")!!
+                    val size = call.argument<Int>("size") ?: 240
+                    thumbs.execute {
+                        val r = runCatching { thumb(uri, size) }
+                        main.post { result.success(r.getOrNull()) }
+                    }
+                }
+                "copyUri" -> {
+                    val uri = call.argument<String>("uri")!!
+                    val path = call.argument<String>("path")!!
+                    io.execute {
+                        val r = runCatching {
+                            contentResolver.openInputStream(Uri.parse(uri))!!.use { i -> File(path).outputStream().use { i.copyTo(it) } }
+                        }
+                        main.post { r.fold({ result.success(null) }, { result.error("copy", it.message, null) }) }
+                    }
+                }
+                "previewAudio" -> {
+                    preview?.release()
+                    preview = null
+                    val uri = call.argument<String>("uri")
+                    if (uri != null) {
+                        preview = runCatching { MediaPlayer.create(this, Uri.parse(uri))?.apply { start() } }.getOrNull()
+                    }
+                    result.success(preview != null)
+                }
                 "share" -> runCatching { share(call.argument<String>("path")!!, call.argument<String>("mime")!!) }
                     .onSuccess { result.success(null) }
                     .onFailure { result.error("share", it.message, null) }
@@ -166,6 +215,50 @@ class MainActivity : FlutterActivity() {
         // Denied media simply fail to open; the renderer then lists them as not drawn.
         afterPermission?.invoke()
         afterPermission = null
+    }
+
+    /** The add popup's mini browser (gLa/kU0, gLa/V4u): photos and videos, or sounds, newest first. */
+    private fun listMedia(audio: Boolean): List<Map<String, Any?>> {
+        val out = mutableListOf<Map<String, Any?>>()
+        val (base, kinds) = if (audio) {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to null
+        } else {
+            MediaStore.Files.getContentUri("external") to listOf(
+                MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE,
+                MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO,
+            )
+        }
+        // The audio table has no media_type column (MediaStore refuses unknown columns).
+        val cols = listOfNotNull(
+            MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, "duration",
+            if (audio) null else MediaStore.Files.FileColumns.MEDIA_TYPE,
+        ).toTypedArray()
+        val where = kinds?.let { "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (${it.joinToString()})" }
+        contentResolver.query(base, cols, where, null, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { c ->
+            while (c.moveToNext() && out.size < 300) {
+                val id = c.getLong(0)
+                val type = if (audio) 0 else c.getInt(6)
+                val uri = when {
+                    audio -> android.content.ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                    type == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ->
+                        android.content.ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+                    else -> android.content.ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                }
+                out.add(mapOf(
+                    "uri" to uri.toString(), "name" to (c.getString(1) ?: "media"), "mime" to c.getString(2),
+                    "width" to c.getInt(3), "height" to c.getInt(4), "duration" to c.getLong(5),
+                ))
+            }
+        }
+        return out
+    }
+
+    /** A square-ish JPEG thumbnail of a MediaStore item, or null (Android 9 and older). */
+    private fun thumb(uri: String, size: Int): ByteArray? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        val bmp = contentResolver.loadThumbnail(Uri.parse(uri), Size(size, size), null)
+        return ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
     }
 
     /** AM's About table (AboutActivity): the values Motive can read the same way. */
