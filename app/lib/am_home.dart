@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'am_color_picker.dart' show AmPref, defaultLayerDuration;
 import 'am_ui.dart';
 import 'core/am_core.dart';
+import 'core/am_render.dart' show Viewer;
 import 'core/project_source.dart';
 import 'core/project_store.dart';
 import 'editor_page.dart';
@@ -105,7 +106,7 @@ enum _Tab { home, projects }
 /// The Projects tab's sub tabs in AM's order (2.3), with their list titles.
 enum _Kind {
   project('Projects', 'Your projects'),
-  template('Your Templates', 'Your templates'),
+  template('Templates', 'Your templates'),
   element('Elements', 'Your elements');
 
   const _Kind(this.chip, this.title);
@@ -269,7 +270,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
 
   /// AM's create-project sheet: an empty project, opened in the editor at once as AM does.
   Future<void> _create() async {
-    final e = await _import(() => showNewProjectSheet(context));
+    final taken = {for (final e in _entries ?? const <_Entry>[]) e.title};
+    final e = await _import(() => showNewProjectSheet(context, taken: taken));
     if (e != null && mounted) await _edit(e);
   }
 
@@ -335,12 +337,27 @@ class _ProjectsPageState extends State<ProjectsPage> {
     }
   }
 
+  bool _opening = false;
+
   Future<void> _edit(_Entry e, {bool export = false}) async {
+    if (_opening) return; // A second tap while the first project loads.
+    _opening = true;
     final store = await widget.store;
-    if (!mounted) return;
+    // AM loads the project before its editor slides in; on failure the editor opens it again
+    // and shows why.
+    Viewer? viewer;
+    try {
+      viewer = await widget.opener(e.bytes, e.project.mediaDir);
+    } catch (_) {}
+    _opening = false;
+    if (!mounted) {
+      viewer?.close();
+      return;
+    }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => EditorPage(
+          viewer: viewer,
           name: '${e.title}.xml',
           bytes: e.bytes,
           mediaDir: e.project.mediaDir,
@@ -398,8 +415,15 @@ class _ProjectsPageState extends State<ProjectsPage> {
           backgroundColor: Colors.white,
           surfaceTintColor: Colors.transparent,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
-          title: Text(title, style: const TextStyle(fontSize: 20)),
-          content: Text(message, style: const TextStyle(fontSize: 16)),
+          // The app theme is dark; this white dialog needs dark text (Android's light alert).
+          title: Text(
+            title,
+            style: const TextStyle(fontSize: 20, color: Color(0xde000000)),
+          ),
+          content: Text(
+            message,
+            style: const TextStyle(fontSize: 16, color: Color(0x8a000000)),
+          ),
           actions: [
             for (final (label, value) in [('CANCEL', false), (action, true)])
               TextButton(
@@ -1157,8 +1181,7 @@ class _SubTabs extends StatelessWidget {
   final ValueChanged<int> onPage;
 
   @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
+  Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 16),
     child: Row(
       spacing: 12,
@@ -1166,34 +1189,39 @@ class _SubTabs extends StatelessWidget {
         for (final (i, label) in [
           for (final k in _Kind.values) (k.index, k.chip),
         ])
-          Container(
-            height: 40,
-            decoration: BoxDecoration(
-              color: i == page && enabled
-                  ? _H.ink
-                  : enabled
-                  ? Colors.white
-                  : const Color(0xffdddddd),
-              borderRadius: BorderRadius.circular(12),
-              boxShadow: _shadow(
-                i == page && enabled ? const Color(0x331f2238) : _H.shadow,
+          Expanded(
+            child: Container(
+              height: 40,
+              decoration: BoxDecoration(
+                color: i == page && enabled
+                    ? _H.ink
+                    : enabled
+                    ? Colors.white
+                    : const Color(0xffdddddd),
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: _shadow(
+                  i == page && enabled ? const Color(0x331f2238) : _H.shadow,
+                ),
               ),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Material(
-              type: MaterialType.transparency,
-              child: InkWell(
-                onTap: enabled ? () => onPage(i) : null,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 2),
-                  child: Center(
-                    child: Text(
-                      label,
-                      style: _sg(
-                        16,
-                        _m,
-                        20,
-                        color: i == page && enabled ? Colors.white : _H.grey,
+              clipBehavior: Clip.antiAlias,
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  onTap: enabled ? () => onPage(i) : null,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 0, 4, 2),
+                    child: Center(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.fade,
+                        style: _sg(
+                          16,
+                          _m,
+                          20,
+                          color: i == page && enabled ? Colors.white : _H.grey,
+                        ),
                       ),
                     ),
                   ),

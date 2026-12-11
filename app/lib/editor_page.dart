@@ -131,7 +131,11 @@ class EditorPage extends StatefulWidget {
     this.saver = saveProject,
     this.mediaPicker = pickMedia,
     this.startWithExport = false,
+    this.viewer,
   });
+
+  /// The project already opened with [opener], so the editor slides in ready, as AM's does.
+  final Viewer? viewer;
 
   final String name;
 
@@ -316,8 +320,9 @@ class _EditorPageState extends State<EditorPage>
         }
       });
     }
-    widget
-        .opener(widget.bytes, widget.mediaDir)
+    (widget.viewer != null
+            ? Future.value(widget.viewer!)
+            : widget.opener(widget.bytes, widget.mediaDir))
         .then(
           (v) {
             if (_disposed) {

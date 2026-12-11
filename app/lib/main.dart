@@ -94,6 +94,15 @@ class MotiveApp extends StatelessWidget {
           onSurface: AmColors.w1,
         ),
         scaffoldBackgroundColor: AmColors.a10,
+        pageTransitionsTheme: const PageTransitionsTheme(
+          builders: {
+            TargetPlatform.android: AmSlidePageTransitionsBuilder(),
+            TargetPlatform.iOS: AmSlidePageTransitionsBuilder(),
+            TargetPlatform.macOS: AmSlidePageTransitionsBuilder(),
+            TargetPlatform.windows: AmSlidePageTransitionsBuilder(),
+            TargetPlatform.linux: AmSlidePageTransitionsBuilder(),
+          },
+        ),
       ),
       home: ProjectsPage(
         source: source,

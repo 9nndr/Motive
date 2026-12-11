@@ -96,3 +96,34 @@ ThemeData amTextTheme(ThemeData t) => t.copyWith(
     bodyMedium: t.textTheme.bodyMedium?.copyWith(letterSpacing: 0),
   ),
 );
+
+/// The phone's own activity open (Android 16, as AM's screens get it; seen on the phone): the
+/// new page slides in from the right, the page under it slides a quarter to the left, both
+/// opaque.
+class AmSlidePageTransitionsBuilder extends PageTransitionsBuilder {
+  const AmSlidePageTransitionsBuilder();
+
+  static final _curve = CurveTween(curve: Curves.easeInOutCubicEmphasized);
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 450);
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) => SlideTransition(
+    position: animation
+        .drive(_curve)
+        .drive(Tween(begin: const Offset(1, 0), end: Offset.zero)),
+    child: SlideTransition(
+      position: secondaryAnimation
+          .drive(_curve)
+          .drive(Tween(begin: Offset.zero, end: const Offset(-0.25, 0))),
+      child: child,
+    ),
+  );
+}

@@ -10,6 +10,7 @@ import 'package:motive/core/project_store.dart';
 import 'package:motive/core/am_render.dart';
 import 'package:motive/editor_page.dart';
 import 'package:motive/main.dart';
+import 'package:motive/new_project.dart';
 
 class FakeSource implements ProjectSource {
   FakeSource(this.next);
@@ -199,31 +200,37 @@ void main() {
     expect(find.byType(RawImage), findsOneWidget);
   });
 
-  testWidgets('editor shows loading, then the failure', (t) async {
-    final opened = Completer<Viewer>();
-    await t.pumpWidget(
-      MotiveApp(
-        store: Future.value(MemoryStore()),
-        source: FakeSource(() async => PickedProject('a.xml', bytes)),
-        inspector: (b) async => sample(b),
-        opener: (_, _) => opened.future,
-      ),
-    );
-    await chooseFile(t);
-    await t.pumpAndSettle();
-    await t.tap(find.text('demo'));
-    await t.pump();
-    await t.pump(const Duration(milliseconds: 300));
-    expect(
-      find.descendant(of: find.byType(EditorPage), matching: find.text('demo')),
-      findsOneWidget,
-    );
-    expect(find.byTooltip('Back to projects'), findsOneWidget);
-    expect(find.text('Preparing the renderer…'), findsOneWidget);
-    opened.completeError(RenderFailure('no GPU adapter'));
-    await t.pump();
-    expect(find.text('Could not open: no GPU adapter'), findsOneWidget);
-  });
+  testWidgets(
+    'editor slides in once the project is open, or shows the failure',
+    (t) async {
+      final opened = Completer<Viewer>();
+      await t.pumpWidget(
+        MotiveApp(
+          store: Future.value(MemoryStore()),
+          source: FakeSource(() async => PickedProject('a.xml', bytes)),
+          inspector: (b) async => sample(b),
+          opener: (_, _) => opened.future,
+        ),
+      );
+      await chooseFile(t);
+      await t.pumpAndSettle();
+      await t.tap(find.text('demo'));
+      await t.pump(const Duration(milliseconds: 300));
+      // As AM: the list stays while the project loads.
+      expect(find.byType(EditorPage), findsNothing);
+      opened.completeError(RenderFailure('no GPU adapter'));
+      await t.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(EditorPage),
+          matching: find.text('demo'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Back to projects'), findsOneWidget);
+      expect(find.text('Could not open: no GPU adapter'), findsOneWidget);
+    },
+  );
 
   testWidgets('New project builds AM XML and opens the editor', (t) async {
     Uint8List? inspected, opened;
@@ -322,7 +329,7 @@ void main() {
       '<scene/>',
     ]);
     expect(find.text('demo'), findsOneWidget);
-    await t.tap(find.text('Your Templates'));
+    await t.tap(find.text('Templates'));
     await t.pumpAndSettle();
     expect(find.text('Your templates'), findsOneWidget);
     expect(find.text('XML'), findsOneWidget);
@@ -390,6 +397,11 @@ void main() {
   test('AM names, sizes and titles', () {
     expect(duplicateTitle('a', {}), 'a Copy');
     expect(duplicateTitle('a', {'a Copy', 'a Copy 2'}), 'a Copy 3');
+    expect(newTitle('New Project', {}), 'New Project');
+    expect(
+      newTitle('New Project', {'New Project', 'New Project 1'}),
+      'New Project 2',
+    );
     expect(
       [876, 1331, 12288, 1024 * 1024 * 3 / 2].map((b) => sizeLabel(b.toInt())),
       ['876b', '1.2KB', '12KB', '1.5MB'],

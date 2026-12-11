@@ -417,17 +417,30 @@ class _Dropdown<T> extends StatelessWidget {
 }
 
 /// Opens the sheet in AM's look: W4 with 20 dp top corners.
-Future<PickedProject?> showNewProjectSheet(BuildContext context) async {
+/// [taken] are the titles in use; a new project never repeats one (see [newTitle]).
+Future<PickedProject?> showNewProjectSheet(
+  BuildContext context, {
+  Set<String> taken = const {},
+}) async {
   final s = await showProjectSettingsSheet(context);
   if (s == null) return null;
+  final title = newTitle(s.title, taken);
   final xml = newProjectXml(
-    title: s.title,
+    title: title,
     width: s.width,
     height: s.height,
     fps: s.fps,
     background: s.background,
   );
-  return PickedProject('${s.title}.xml', utf8.encode(xml));
+  return PickedProject('$title.xml', utf8.encode(xml));
+}
+
+/// [title] when free, else "[title] 1", "[title] 2" and up: the first one not in [taken].
+String newTitle(String title, Set<String> taken) {
+  if (!taken.contains(title)) return title;
+  for (var n = 1; ; n++) {
+    if (!taken.contains('$title $n')) return '$title $n';
+  }
 }
 
 /// The New Project sheet, or AM's Project Settings with [current].
