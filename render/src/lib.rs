@@ -736,7 +736,8 @@ impl Renderer {
                 continue;
             }
             let e = &holder.elements[i];
-            let ElementKind::Shape { live: Some(live), properties, .. } = &e.kind else { return Ok(serde_json::Value::Null) };
+            // A drawn path (Edit Points) gets only its transform; its knots come with the layers.
+            let ElementKind::Shape { live, properties, .. } = &e.kind else { return Ok(serde_json::Value::Null) };
             let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: n > 0 };
             let env = Env::for_element(e, at.ms, at.root_fphs);
             let mut st = ElState { tv: e.transform.at(&env), fill: e.fill_color.at(&env), disabled: HashMap::new(), text: content(e) };
@@ -748,6 +749,16 @@ impl Renderer {
             let own = st.tv;
             let tv = parented(holder, e, own, assets, at, &mut Vec::new(), &mut |_| {}).unwrap_or(own);
             let m = tv.matrix();
+            let Some(live) = live else {
+                return Ok(json!({
+                    "matrix": [m.a, m.b, m.c, m.d, m.tx, m.ty],
+                    "location": [tv.location[0], tv.location[1]],
+                    "scale": tv.scale,
+                    "rotation": tv.rotation,
+                    "own_scale": own.scale,
+                    "handles": [],
+                }));
+            };
             let outline = assets.live_outline(live, properties, &env)?;
             let o = transformed(&outline, &m);
             let handles: Vec<_> = assets

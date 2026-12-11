@@ -13,8 +13,8 @@ import 'media_import.dart';
 enum AmAddTab { shape, media, audio, object }
 
 /// The 251 dp sheet over the bottom of the screen (re/notes/playbar-addpopup-spec.md 3).
-// shortcut: the Template tab (AM's online feed), Element / Project and the two drawing tools
-// are not built; the drawing buttons stay dimmed until Edit Drawing and Edit Points exist.
+// shortcut: the Template tab (AM's online feed), Element / Project and Freehand Drawing are not
+// built; its button stays dimmed until Edit Drawing exists.
 class AmAddPopup extends StatefulWidget {
   const AmAddPopup({
     super.key,
@@ -27,6 +27,7 @@ class AmAddPopup extends StatefulWidget {
     required this.onCamera,
     required this.onNull,
     required this.onEmptyGroup,
+    required this.onVector,
     this.onDeviceMedia,
     this.listMedia = listDeviceMedia,
   });
@@ -38,6 +39,9 @@ class AmAddPopup extends StatefulWidget {
   /// Null while the list loads.
   final List<MenuShape>? shapes;
   final ValueChanged<MenuShape> onShape;
+
+  /// Vector Drawing: a new path layer, straight into Edit Points.
+  final VoidCallback onVector;
   final VoidCallback onText, onMedia, onSound;
   final VoidCallback onClose, onCamera, onNull, onEmptyGroup;
 
@@ -422,7 +426,11 @@ class _AmAddPopupState extends State<AmAddPopup> {
                     child: _item('ic_add_freehanddrawing', 'Freehand Drawing'),
                   ),
                   Expanded(
-                    child: _item('ic_add_vectordrawing', 'Vector Drawing'),
+                    child: _item(
+                      'ic_add_vectordrawing',
+                      'Vector Drawing',
+                      onTap: widget.onVector,
+                    ),
                   ),
                   SizedBox(
                     height: 58,

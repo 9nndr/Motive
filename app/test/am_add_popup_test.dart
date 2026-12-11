@@ -34,6 +34,7 @@ void main() {
               onCamera: () {},
               onNull: () {},
               onEmptyGroup: () {},
+              onVector: () {},
               listMedia: list,
               onDeviceMedia: (m, audio) => added.add('${m.name} $audio'),
             ),

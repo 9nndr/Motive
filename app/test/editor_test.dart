@@ -544,6 +544,55 @@ void main() {
     );
   }, skip: skip != false);
 
+  testWidgets('draws a vector path with Edit Points', (t) async {
+    final kept = <String>[];
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect" />',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    await settle(t, () => tip('Add layer'));
+    await t.tap(find.byTooltip('Add layer'));
+    await settle(t, () => shows('Vector Drawing'));
+    await t.tap(find.text('Vector Drawing'));
+    const guide =
+        'Swipe here to position next point, then tap here to place it';
+    await settle(t, () => shows(guide) && kept.isNotEmpty);
+    expect(kept.last, contains('label="Shape 1"'));
+    final pad = t.getCenter(find.text(guide));
+    // Tap places a knot at the crosshair; a swipe moves the crosshair first.
+    for (final move in const [Offset.zero, Offset(30, 0), Offset(0, 30)]) {
+      if (move != Offset.zero) {
+        final g = await t.startGesture(pad);
+        await g.moveBy(move);
+        await t.pump();
+        await g.up();
+        await t.pump();
+      }
+      final n = kept.length;
+      await t.tapAt(pad);
+      await settle(t, () => kept.length > n);
+    }
+    expect(kept.last, contains('<path d="M '));
+    expect(RegExp(r'<path d="[^"]*"').firstMatch(kept.last)![0], contains('L'));
+
+    // The first knot, then the curve button makes it smooth.
+    final view = t.getRect(find.byType(AspectRatio).first);
+    await t.tapAt(view.center);
+    await settle(t, () => tip('Make smooth'));
+    final n = kept.length;
+    await t.tap(find.byTooltip('Make smooth'));
+    await settle(t, () => kept.length > n);
+    expect(RegExp(r'<path d="[^"]*"').firstMatch(kept.last)![0], contains('C'));
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
+
   testWidgets('selects, moves and opens a layer from the preview', (t) async {
     final kept = <String>[];
     await open(

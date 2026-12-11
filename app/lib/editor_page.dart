@@ -19,6 +19,7 @@ import 'am_menus.dart';
 import 'am_multiselect.dart';
 import 'am_effect_browser.dart';
 import 'am_editor_bars.dart';
+import 'am_edit_points.dart';
 import 'am_effects.dart';
 import 'am_panels.dart';
 import 'am_settings.dart';
@@ -106,6 +107,7 @@ const _toolTitles = {
   AmTool.volume: 'Volume',
   AmTool.effects: 'Effects',
   AmTool.editShape: 'Edit Shape',
+  AmTool.editPoints: 'Edit Points',
   AmTool.blendingOpacity: 'Blending & Opacity',
 };
 
@@ -829,6 +831,10 @@ class _EditorPageState extends State<EditorPage>
       _editText(selected);
       return;
     }
+    if (t == AmTool.editPoints) {
+      _openPoints(selected);
+      return;
+    }
     if (t == AmTool.editGroup) {
       setState(() {
         _scope = selected.path;
@@ -850,6 +856,1076 @@ class _EditorPageState extends State<EditorPage>
     if (t == AmTool.effects || t == AmTool.editShape) {
       _openParams(selected, t);
     }
+  }
+
+  // ---- Edit Points (wGw/eiN, re/notes/edit-points-spec.md) ----
+
+  EpSel _ep = EpSel();
+  bool _epKeys = false, _lockAngle = false, _lockDist = true;
+
+  /// The drawn path Edit Points works on, when its preview touches apply (top-level only,
+  /// as the live shape handles).
+  Layer? get _pointsShown {
+    final sel = _selected;
+    if (_tool != AmTool.editPoints || sel == null || _playing) return null;
+    final l = _find(sel);
+    return l != null && l.outline.isNotEmpty && l.path.length == 1 ? l : null;
+  }
+
+  void _openPoints(Layer l) {
+    setState(() {
+      _tool = AmTool.editPoints;
+      _epKeys = false;
+      _ep = EpSel();
+      if (l.outline.isEmpty || l.outline[0].knots == 0) _ep.adding(0);
+    });
+  }
+
+  /// pT.G: "Shape N" with one empty open contour, each color channel 55..254, then Edit
+  /// Points on it (EA.bd).
+  Future<void> _addVector() async {
+    setState(() => _addOpen = false);
+    int top(List<Layer> ls) => ls.fold(
+      0,
+      (m, l) => math.max(m, math.max(l.path.last, top(l.children))),
+    );
+    final id = top(_layers) + 1;
+    final r = math.Random();
+    double channel() => (55 + r.nextInt(200)) / 255;
+    await _edit({
+      'op': 'add_path',
+      'parent': _scope,
+      'label': 'Shape',
+      'color': [channel(), channel(), channel(), 1],
+      ..._newSpan(),
+    });
+    if (!mounted) return;
+    setState(() {
+      _selected = [..._scope, id];
+      _tool = AmTool.editPoints;
+      _epKeys = false;
+      _ep = EpSel()..adding(0);
+    });
+  }
+
+  /// The path at the playhead. The selection may point past it while the layers catch up
+  /// with an edit; [_epFix] pulls it back in before a touch or button uses it.
+  List<EpContour> _epOutline(Layer l) {
+    EpKnot knot(int c, int k) {
+      PropState? s(String part) => l.props['knot.$c.$k.$part'];
+      Offset? at(String part) =>
+          s(part) == null ? null : Offset(s(part)!.value[0], s(part)!.value[1]);
+      const parts = ['p', 'in', 'out'];
+      return EpKnot(
+        at('p') ?? Offset.zero,
+        at('in'),
+        at('out'),
+        keyed: [for (final p in parts) s(p)?.keyed ?? false],
+        here: [for (final p in parts) s(p) != null && _keyHere(l, s(p)!) >= 0],
+      );
+    }
+
+    return [
+      for (final (c, ct) in l.outline.indexed)
+        EpContour(
+          [for (var k = 0; k < ct.knots; k++) knot(c, k)],
+          ct.closed,
+          ct.exclude,
+        ),
+    ];
+  }
+
+  /// XMy: the selection kept inside the path [cs].
+  void _epFix(List<EpContour> cs) {
+    if (cs.isEmpty) return;
+    _ep.contour = _ep.contour.clamp(0, cs.length - 1);
+    final n = cs[_ep.contour].knots.length;
+    _ep.point = n == 0 ? 0 : _ep.point.clamp(0, n - 1);
+    _ep.multi = {
+      for (final i in _ep.multi)
+        if (i < n) i,
+    };
+  }
+
+  /// The path as set_path takes it, every knot kept as it is.
+  List<Map<String, Object?>> _epShape(Layer l) => [
+    for (final (c, ct) in l.outline.indexed)
+      {
+        'closed': ct.closed,
+        'exclude': ct.exclude,
+        'knots': <Map<String, Object?>>[
+          for (var k = 0; k < ct.knots; k++)
+            {
+              'from': [c, k],
+            },
+        ],
+      },
+  ];
+
+  List<Map<String, Object?>> _knotsOf(
+    List<Map<String, Object?>> shape,
+    int c,
+  ) => shape[c]['knots']! as List<Map<String, Object?>>;
+
+  void _setPath(Layer l, List<Map<String, Object?>> shape) =>
+      _edit({'op': 'set_path', 'path': l.path, 'contours': shape});
+
+  static List<double> _xy(Offset o) => [o.dx, o.dy];
+
+  /// A knot value at the playhead, keyframe-aware like copyWithComputedValueForTime; a value
+  /// not there yet (a new knot or handle) is set static.
+  Map<String, Object?> _knotOp(Layer l, String prop, Offset v) =>
+      _valueOp(l, prop, _xy(v)) ??
+      {'op': 'set_value', 'path': l.path, 'prop': prop, 'value': _xy(v)};
+
+  bool _atOpenEnd(EpContour c) {
+    final n = c.knots.length;
+    return (n == 0 || _ep.point % n == n - 1) &&
+        _ep.handle == EpHandle.curveOut &&
+        !c.closed;
+  }
+
+  /// fh: mirrored handles lock angle and length, collinear ones the angle only.
+  void _epLocks(EpKnot k) {
+    final i = k.inH, o = k.outH;
+    if (i == null || o == null) return;
+    final s = i + o;
+    if (s.dx.abs() < 5e-5 && s.dy.abs() < 5e-5) {
+      _lockAngle = _lockDist = true;
+      return;
+    }
+    if (i.distance == 0 || o.distance == 0) return;
+    final u = i / i.distance + o / o.distance;
+    _lockAngle = u.dx.abs() < 5e-5 && u.dy.abs() < 5e-5;
+    _lockDist = false;
+  }
+
+  /// The values the selection moves: prop name to its value at the playhead.
+  Map<String, Offset> _epMoved(Layer l, EpContour c) {
+    final ci = _ep.contour;
+    if (c.knots.isEmpty) return {};
+    if (_ep.multi.isNotEmpty) {
+      return {for (final i in _ep.multi) 'knot.$ci.$i.p': c.knots[i].p};
+    }
+    final i = _ep.point, k = c.knots[i];
+    return switch (_ep.handle) {
+      EpHandle.main => {'knot.$ci.$i.p': k.p},
+      EpHandle.handleIn || EpHandle.handleOut => {
+        'knot.$ci.$i.in': ?k.inH,
+        'knot.$ci.$i.out': ?k.outH,
+      },
+      EpHandle.curveOut => {},
+    };
+  }
+
+  /// Moves the selection [by] (layer units) from [base]: knots and handles (eNF, g, r5, Ea),
+  /// the other handle following when the angle is locked.
+  Map<String, Object?> _epMoveOps(
+    Layer l,
+    Map<String, Offset> base,
+    Offset by, {
+    required bool pad,
+  }) {
+    final ci = _ep.contour, i = _ep.point;
+    final inKey = 'knot.$ci.$i.in', outKey = 'knot.$ci.$i.out';
+    final out = <String, Offset>{};
+    final h = _ep.handle;
+    if (_ep.multi.isNotEmpty || h == EpHandle.main) {
+      for (final e in base.entries) {
+        out[e.key] = e.value + by;
+      }
+    } else if (h == EpHandle.handleIn || h == EpHandle.handleOut) {
+      final (mine, other) = h == EpHandle.handleIn
+          ? (inKey, outKey)
+          : (outKey, inKey);
+      final moved = base[mine];
+      if (moved == null) return {'op': 'batch', 'ops': []};
+      out[mine] = moved + by;
+      final o = base[other];
+      if (_lockAngle && o != null) {
+        if (pad) {
+          // The trackpad re-derives the other handle from the angle and the length lock.
+          final m = out[mine]!;
+          final len = _lockDist ? m.distance : o.distance;
+          out[other] = m.distance == 0 ? o : m / m.distance * -len;
+        } else {
+          out[other] = o - by;
+        }
+      }
+    }
+    return {
+      'op': 'batch',
+      'ops': [for (final e in out.entries) _knotOp(l, e.key, e.value)],
+    };
+  }
+
+  /// Layer units for a scene-space move: the inverse of the layer matrix's linear part.
+  static Offset _unmap(List m, Offset d) {
+    final a = (m[0] as num).toDouble(), b = (m[1] as num).toDouble();
+    final c = (m[2] as num).toDouble(), e = (m[3] as num).toDouble();
+    final det = a * e - c * b;
+    if (det.abs() < 1e-12) return Offset.zero;
+    return Offset((e * d.dx - c * d.dy) / det, (-b * d.dx + a * d.dy) / det);
+  }
+
+  // Buttons.
+
+  /// backButton: from a handle back to its knot, else out of Edit Points.
+  void _epBack() => setState(() {
+    if (_ep.handle == EpHandle.handleIn || _ep.handle == EpHandle.handleOut) {
+      _ep.handle = EpHandle.main;
+    } else {
+      _tool = null;
+    }
+  });
+
+  /// buttonCurveType (XFG): corner to smooth or back; on a handle, the length lock.
+  void _epCurve(Layer l, List<EpContour> cs) {
+    _epFix(cs);
+    final c = cs[_ep.contour];
+    if (c.knots.isEmpty || _ep.handle == EpHandle.curveOut) return;
+    if (_ep.handle != EpHandle.main) {
+      setState(() => _lockDist = !_lockDist);
+      return;
+    }
+    final i = _ep.point, k = c.knots[i];
+    final shape = _epShape(l);
+    final knot = _knotsOf(shape, _ep.contour)[i];
+    if (k.corner) {
+      final (inH, outH) = epSmooth(c.knots, i);
+      knot['in'] = _xy(inH);
+      knot['out'] = _xy(outH);
+      // The spec reads handle := IN (mask 4031), but AM on the phone keeps the knot picked.
+      setState(() => _epLocks(EpKnot(k.p, inH, outH)));
+    } else {
+      knot['in'] = knot['out'] = <double>[];
+      setState(() => _ep.handle = EpHandle.main);
+    }
+    _setPath(l, shape);
+  }
+
+  /// buttonAddRemoveCtrlPoint: on a segment adds a knot, else removes (FRI).
+  void _epAddRemove(Layer l, List<EpContour> cs) {
+    _epFix(cs);
+    final c = cs[_ep.contour];
+    if (_ep.handle == EpHandle.curveOut) {
+      if (_atOpenEnd(c)) {
+        _epAppend(l, c);
+      } else if (c.knots.length > 1) {
+        _edit(_epInsert(l, c));
+      }
+      return;
+    }
+    final n = c.knots.length, ci = _ep.contour;
+    final shape = _epShape(l);
+    final knots = _knotsOf(shape, ci);
+    if (n <= 1 || _ep.multi.length >= n) {
+      // A lone contour never loses its last knot; another one goes away whole.
+      if (cs.length > 1) _epDeleteContour(l, ci);
+      return;
+    }
+    setState(() {
+      if (_ep.multi.isNotEmpty) {
+        for (final i in _ep.multi.toList()..sort((a, b) => b - a)) {
+          knots.removeAt(i);
+        }
+        _ep.multi = {};
+        _ep.point = _ep.point.clamp(0, knots.length - 1);
+      } else if (_ep.handle == EpHandle.main) {
+        knots.removeAt(_ep.point);
+        _ep.point = math.max(0, _ep.point - 1);
+      } else {
+        knots[_ep.point][_ep.handle == EpHandle.handleIn ? 'in' : 'out'] =
+            <double>[];
+        _ep.handle = EpHandle.main;
+      }
+    });
+    _setPath(l, shape);
+  }
+
+  /// Adds a corner knot at the crosshair: after the last knot, or before the first when the
+  /// crosshair is on the front side. The last index is selected either way, as AM does.
+  void _epAppend(Layer l, EpContour c) {
+    final at = _ep.pending;
+    if (at == null) return;
+    final shape = _epShape(l);
+    final knots = _knotsOf(shape, _ep.contour);
+    final k = {'p': _xy(at)};
+    if ((_ep.curvePos ?? 0) < 0.5) {
+      knots.add(k);
+    } else {
+      knots.insert(0, k);
+    }
+    setState(() => _ep.point = knots.length - 1);
+    _setPath(l, shape);
+  }
+
+  /// Lz: splits the selected segment at curvePos; the new knot is selected.
+  Map<String, Object?> _epInsert(Layer l, EpContour c) {
+    final n = c.knots.length, i = _ep.point, j = (i + 1) % n;
+    final (aOut, mid, bIn) = epSplit(
+      c.knots[i],
+      c.knots[j],
+      _ep.curvePos ?? 0.5,
+    );
+    final shape = _epShape(l);
+    final knots = _knotsOf(shape, _ep.contour);
+    if (aOut != null) knots[i]['out'] = _xy(aOut);
+    if (bIn != null) knots[j]['in'] = _xy(bIn);
+    knots.insert(i + 1, {
+      'p': _xy(mid.p),
+      if (mid.inH case final h?) 'in': _xy(h),
+      if (mid.outH case final h?) 'out': _xy(h),
+    });
+    setState(() {
+      _ep
+        ..point = i + 1
+        ..multi = {}
+        ..handle = EpHandle.main
+        ..pending = null;
+    });
+    return {'op': 'set_path', 'path': l.path, 'contours': shape};
+  }
+
+  void _epDeleteContour(Layer l, int ci) {
+    final shape = _epShape(l)..removeAt(ci);
+    setState(() {
+      _ep
+        ..contour = math.max(0, ci - 1)
+        ..point = 0
+        ..multi = {}
+        ..handle = EpHandle.main;
+    });
+    _setPath(l, shape);
+  }
+
+  void _epSelectContour(Layer l, List<EpContour> cs, int c) => setState(() {
+    if (cs[c].knots.isEmpty) {
+      _ep.adding(c);
+    } else {
+      _ep
+        ..contour = c
+        ..point = 0
+        ..multi = {}
+        ..handle = EpHandle.main;
+    }
+  });
+
+  /// The contour menu (PS): Add Contour, the contours, then open or close, fill or hole and
+  /// delete for the selected one.
+  // shortcut: rows show no contour thumbnail and no selected marker (AlightMenu's lL.Bar).
+  void _epContourMenu(BuildContext anchor, Layer l, List<EpContour> cs) {
+    _epFix(cs);
+    final ci = _ep.contour, c = cs[ci], n = c.knots.length;
+    Widget button(
+      String icon,
+      String tip,
+      VoidCallback? onTap,
+      VoidCallback close,
+    ) => Expanded(
+      child: AmIconButton(
+        icon: icon,
+        tooltip: tip,
+        onPressed: onTap == null
+            ? null
+            : () {
+                close();
+                onTap();
+              },
+      ),
+    );
+    showAmMenu(
+      anchor,
+      [
+        AmMenuItem(
+          'ic_add_contour',
+          'Add Contour',
+          onTap: cs.last.knots.isEmpty
+              ? null
+              : () {
+                  final shape = _epShape(l)
+                    ..add({
+                      'closed': false,
+                      'exclude': false,
+                      'knots': <Map<String, Object?>>[],
+                    });
+                  setState(() => _ep.adding(cs.length));
+                  _setPath(l, shape);
+                },
+        ),
+        for (var i = cs.length - 1; i >= 0; i--)
+          AmMenuItem(
+            null,
+            'Contour ${i + 1}',
+            divider: i == cs.length - 1,
+            onTap: () => _epSelectContour(l, cs, i),
+          ),
+      ],
+      footer: (close) => Row(
+        children: [
+          if (c.closed)
+            button('ac_ic_path_close', 'Open path', () {
+              // WLJ: on a segment with more than two knots, that segment becomes the gap.
+              final shape = _epShape(l);
+              final s = shape[ci];
+              final knots = _knotsOf(shape, ci);
+              if (_ep.handle == EpHandle.curveOut && n > 2) {
+                final cut = _ep.point + 1;
+                s['knots'] = [...knots.sublist(cut), ...knots.sublist(0, cut)];
+              }
+              s['closed'] = false;
+              setState(() {
+                _ep
+                  ..point = n - 1
+                  ..multi = {}
+                  ..handle = EpHandle.curveOut
+                  ..curvePos = 0.7;
+              });
+              _setPath(l, shape);
+            }, close)
+          else
+            button(
+              'ac_ic_path_open',
+              'Close path',
+              n > 2
+                  ? () {
+                      final shape = _epShape(l);
+                      shape[ci]['closed'] = true;
+                      _setPath(l, shape);
+                    }
+                  : null,
+              close,
+            ),
+          button(
+            c.exclude ? 'ic_emptyshape' : 'ic_fillshape',
+            c.exclude ? 'Fill' : 'Hole',
+            ci > 0 && c.closed
+                ? () {
+                    final shape = _epShape(l);
+                    shape[ci]['exclude'] = !c.exclude;
+                    _setPath(l, shape);
+                  }
+                : null,
+            close,
+          ),
+          button(
+            'ac_ic_delete',
+            'Delete contour',
+            ci > 0 ? () => _epDeleteContour(l, ci) : null,
+            close,
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Keyframe mode.
+
+  /// The props the keyframe and easing buttons take (OxS, VW): the selected knots' points, a
+  /// knot's point, or both handles (easing: the one handle).
+  List<String> _epKeyProps(Layer l, EpContour c, {bool easing = false}) {
+    final ci = _ep.contour, i = _ep.point;
+    if (i >= c.knots.length) return const [];
+    if (_ep.multi.isNotEmpty) {
+      return [for (final m in _ep.multi) 'knot.$ci.$m.p'];
+    }
+    return switch (_ep.handle) {
+      EpHandle.main => ['knot.$ci.$i.p'],
+      EpHandle.handleIn when easing => ['knot.$ci.$i.in'],
+      EpHandle.handleOut when easing => ['knot.$ci.$i.out'],
+      EpHandle.handleIn || EpHandle.handleOut => [
+        for (final p in ['in', 'out'])
+          if (l.props.containsKey('knot.$ci.$i.$p')) 'knot.$ci.$i.$p',
+      ],
+      EpHandle.curveOut => const [],
+    };
+  }
+
+  /// (active, mixed) for the keyframe button (XMy step 6).
+  (bool, bool) _epKeyState(Layer l, List<String> props) {
+    final here = [
+      for (final p in props)
+        if (l.props[p] case final s?) _keyHere(l, s) >= 0 else false,
+    ];
+    if (_ep.multi.isEmpty) return (here.isNotEmpty && here.first, false);
+    final n = here.where((h) => h).length;
+    return (n > 0, n > 0 && n < here.length);
+  }
+
+  void _epKeyframe(Layer l, EpContour c) {
+    _epFix(_epOutline(l));
+    final props = _epKeyProps(l, c);
+    if (props.isEmpty) return;
+    final (active, mixed) = _epKeyState(l, props);
+    _edit({
+      'op': 'batch',
+      'ops': [
+        for (final p in props)
+          if (l.props[p] case final s?)
+            if (active && !mixed)
+              if (_keyHere(l, s) case final i when i >= 0)
+                {'op': 'remove_keyframe', 'path': l.path, 'prop': p, 'index': i}
+              else
+                ...[]
+            else if (_keyHere(l, s) < 0)
+              {
+                'op': s.keyed ? 'set_value' : 'set_keyed',
+                'path': l.path,
+                'prop': p,
+                if (s.keyed) 'value': s.value else 'keyed': true,
+                'at': _t(l),
+              },
+      ],
+    });
+  }
+
+  /// Long press with a keyframe here: AM asks, then keeps the values at the playhead static.
+  Future<void> _epDeleteKeys(Layer l, EpContour c) async {
+    final props = _epKeyProps(l, c);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        backgroundColor: AmColors.s8,
+        title: const Text(
+          'Delete all keyframes?',
+          style: TextStyle(color: AmColors.w1),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(d).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(d).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    _edit({
+      'op': 'batch',
+      'ops': [
+        for (final p in props)
+          {
+            'op': 'set_keyed',
+            'path': l.path,
+            'prop': p,
+            'keyed': false,
+            'at': _t(l),
+          },
+      ],
+    });
+  }
+
+  /// editEasingButton (m8): needs two keyframes on each, at the same times.
+  // shortcut: the preset menu stands in for the graph editor (OT2), as in the other tools.
+  void _epEasing(BuildContext anchor, Layer l, EpContour c) {
+    final props = _epKeyProps(l, c, easing: true);
+    final states = [for (final p in props) ?l.props[p]];
+    if (states.isEmpty) return;
+    if (states.any((s) => s.keys.length < 2)) {
+      showDialog<void>(
+        context: context,
+        builder: (d) => AlertDialog(
+          backgroundColor: AmColors.s8,
+          title: const Text(
+            'Keyframes Required',
+            style: TextStyle(color: AmColors.w1),
+          ),
+          content: const Text(
+            'Before adjusting animation easing you must first create at least two '
+            'keyframes.',
+            style: TextStyle(color: AmColors.w1),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(d).pop(),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    final times = [for (final k in states.first.keys) k.t];
+    for (final s in states) {
+      final t = [for (final k in s.keys) k.t];
+      if (t.length != times.length ||
+          t.indexed.any((e) => (e.$2 - times[e.$1]).abs() > 1e-4)) {
+        return;
+      }
+    }
+    final at = _easeKey(l, states.first);
+    final now = states.first.keys[at].easing;
+    showAmPopupMenu(anchor, [
+      for (final e in {...amEasings.keys, now})
+        (
+          amEasings[e] ?? 'Custom',
+          () => _edit({
+            'op': 'batch',
+            'ops': [
+              for (final p in props)
+                {
+                  'op': 'set_easing',
+                  'path': l.path,
+                  'prop': p,
+                  'index': at,
+                  'easing': e,
+                },
+            ],
+          }),
+        ),
+    ]);
+  }
+
+  // The trackpad (Su).
+
+  int _padAt = 0;
+  Offset _padRaw = Offset.zero, _padSum = Offset.zero, _padPrev = Offset.zero;
+  EpSnap _snapX = EpSnap(const []), _snapY = EpSnap(const []);
+  bool _padAdd = false;
+  Map<String, Offset> _epPadBase = const {};
+  Offset? _padPending;
+  Map<String, Object?>? _padInsert;
+
+  void _padDown(Layer l) {
+    _padAt = DateTime.now().millisecondsSinceEpoch;
+    _padRaw = _padSum = _padPrev = Offset.zero;
+    _padAdd = false;
+    _padInsert = null;
+    final cs = _epOutline(l);
+    if (cs.isEmpty) return;
+    _epFix(cs);
+    var c = cs[_ep.contour];
+    if (_ep.handle == EpHandle.curveOut) {
+      if (_atOpenEnd(c)) {
+        _padAdd = true;
+      } else if (c.knots.length > 1) {
+        // DOWN on a segment inserts the knot now; the swipe then moves it.
+        final i = _ep.point;
+        final (aOut, mid, bIn) = epSplit(
+          c.knots[i],
+          c.knots[(i + 1) % c.knots.length],
+          _ep.curvePos ?? 0.5,
+        );
+        _padInsert = _epInsert(l, c);
+        final knots = [...c.knots]..insert(i + 1, mid);
+        if (aOut != null) knots[i] = EpKnot(knots[i].p, knots[i].inH, aOut);
+        final j = (i + 2) % knots.length;
+        if (bIn != null) knots[j] = EpKnot(knots[j].p, bIn, knots[j].outH);
+        c = EpContour(knots, c.closed, c.exclude);
+        _live(() {
+          final ins = _padInsert;
+          _padInsert = null;
+          return ins;
+        });
+      }
+    }
+    _padPending = _ep.pending;
+    _epPadBase = _epMoved(l, c);
+    // vw2: the start, then the knots not moving, as offsets from it.
+    // For a handle AM starts from its offset, not its place (spec 5.4).
+    final ci = _ep.contour, pi = _ep.point;
+    final start = switch (_ep.handle) {
+      _ when _ep.multi.isNotEmpty => _epPadBase.values.firstOrNull,
+      EpHandle.curveOut => _ep.pending,
+      EpHandle.main => _epPadBase['knot.$ci.$pi.p'],
+      EpHandle.handleIn => _epPadBase['knot.$ci.$pi.in'],
+      EpHandle.handleOut => _epPadBase['knot.$ci.$pi.out'],
+    };
+    if (start == null) return;
+    final still = [
+      for (final (i, k) in c.knots.indexed)
+        if (_ep.handle == EpHandle.curveOut ||
+            !(_ep.multi.isEmpty ? i == _ep.point : _ep.multi.contains(i)))
+          k.p - start,
+    ];
+    // shortcut: AM also snaps to the nearest knot of the other layers; only this path here.
+    _snapX = EpSnap([for (final o in still) o.dx]);
+    _snapY = EpSnap([for (final o in still) o.dy]);
+  }
+
+  void _padMove(Layer l, Offset raw) {
+    _padRaw += raw;
+    final m = _handlesOf(l)?['matrix'] as List?;
+    if (m == null) return;
+    // Trackpad pixels count as scene units (eNF), then into the layer.
+    _padSum += _unmap(m, raw);
+    final snapped = Offset(_snapX.map(_padSum.dx), _snapY.map(_padSum.dy));
+    if (snapped == _padPrev) return;
+    _padPrev = snapped;
+    // shortcut: no snap guides or vibration tick when a target holds.
+    if (_ep.handle == EpHandle.curveOut && _padInsert == null) {
+      final p = _padPending;
+      if (p != null) setState(() => _ep.pending = p + snapped);
+      return;
+    }
+    final base = _epPadBase;
+    _live(() {
+      final ins = _padInsert;
+      _padInsert = null;
+      final move = _epMoveOps(l, base, snapped, pad: true);
+      return {
+        'op': 'batch',
+        'ops': [?ins, ...move['ops']! as List],
+      };
+    });
+  }
+
+  /// UP: a quick tap at an open end adds the knot (CI: under the tap timeout, under 20 px of
+  /// travel, signed as AM sums it); the touch is one undo step.
+  void _padUp(Layer l) {
+    final quick =
+        DateTime.now().millisecondsSinceEpoch - _padAt < 100 &&
+        _padRaw.dx < 20 &&
+        _padRaw.dy < 20;
+    final add = _padAdd && quick;
+    _padAdd = false;
+    () async {
+      await _liveRun;
+      if (_batchOpen && !_disposed) {
+        _batchOpen = false;
+        await _call((v) => v.batch(false));
+      }
+      if (add && mounted) {
+        final cs = _epOutline(l);
+        if (cs.isNotEmpty) _epAppend(l, cs[_ep.contour]);
+      }
+    }();
+  }
+
+  /// The scroller's pick (VM).
+  void _epPick(Layer l, int point, EpHandle h, double t) {
+    final cs = _epOutline(l);
+    if (cs.isEmpty) return;
+    _epFix(cs);
+    final c = cs[_ep.contour];
+    if (h != EpHandle.curveOut && point == _ep.point && h == _ep.handle) return;
+    setState(() {
+      _ep.multi = {};
+      if (c.knots.isEmpty) {
+        _ep.adding(_ep.contour);
+        return;
+      }
+      final n = c.knots.length;
+      final end = point == n - 1 && h == EpHandle.curveOut && !c.closed;
+      Offset? pending;
+      if (end) {
+        final old = _ep.pending;
+        pending = old != null && ((_ep.curvePos ?? 0) < 0.5) == (t < 0.5)
+            ? old
+            : (t < 0.5 ? c.knots.last.p : c.knots.first.p);
+      }
+      _ep
+        ..point = point
+        ..handle = h
+        ..curvePos = t
+        ..pending = pending;
+      if (point < n) _epLocks(c.knots[point]);
+    });
+  }
+
+  Widget _pointsPanel(Layer l) {
+    final cs = _epOutline(l);
+    if (cs.isEmpty) return const SizedBox(height: 200);
+    final c = cs[math.min(_ep.contour, cs.length - 1)];
+    final n = c.knots.length;
+    final h = _ep.handle;
+    final onHandle = h == EpHandle.handleIn || h == EpHandle.handleOut;
+    final knot = _ep.point < n ? c.knots[_ep.point] : null;
+    final both = knot?.inH != null && knot?.outH != null;
+    final List<EpSlot?> slots;
+    if (_epKeys) {
+      final props = _epKeyProps(l, c);
+      final (active, mixed) = _epKeyState(l, props);
+      slots = [
+        EpSlot('ac_ic_back', 'Back', _epBack),
+        EpSlot(
+          active && !mixed ? 'ac_ic_delete_keyframe' : 'ac_ic_add_keyframe',
+          active && !mixed ? 'Remove keyframe' : 'Add keyframe',
+          () => _epKeyframe(l, c),
+          onLongPress: active && !mixed ? () => _epDeleteKeys(l, c) : null,
+        ),
+        EpSlot('ic_animate_curve', 'Easing', () {
+          final box = _easingKey.currentContext;
+          if (box != null) _epEasing(box, l, c);
+        }),
+        null,
+      ];
+    } else if (onHandle && both) {
+      slots = [
+        EpSlot('ac_ic_back', 'Back', _epBack),
+        EpSlot(
+          'ic_pointhandle_anglelock',
+          'Lock angle',
+          () => setState(() => _lockAngle = !_lockAngle),
+          active: _lockAngle,
+        ),
+        EpSlot(
+          'ic_pointhandle_distancelock',
+          'Lock length',
+          _lockAngle ? () => _epCurve(l, cs) : null,
+          active: _lockDist,
+          dim: !_lockAngle,
+        ),
+        EpSlot('ic_point_del', 'Remove handle', () => _epAddRemove(l, cs)),
+      ];
+    } else {
+      final curveOff = knot == null || h == EpHandle.curveOut || onHandle;
+      slots = [
+        EpSlot('ac_ic_back', 'Back', _epBack),
+        EpSlot('ic_contour_menu', 'Contours', () {
+          final box = _contourKey.currentContext;
+          if (box != null) _epContourMenu(box, l, cs);
+        }),
+        EpSlot(
+          curveOff || knot.corner
+              ? 'ac_ic_vertex_curved'
+              : 'ac_ic_vertex_sharp',
+          curveOff || knot.corner ? 'Make smooth' : 'Make corner',
+          curveOff ? null : () => _epCurve(l, cs),
+          dim: curveOff,
+        ),
+        EpSlot(
+          h == EpHandle.curveOut ? 'ic_point_add' : 'ic_point_del',
+          h == EpHandle.curveOut ? 'Add point' : 'Remove point',
+          () => _epAddRemove(l, cs),
+          background: true,
+        ),
+      ];
+    }
+    return Stack(
+      children: [
+        AmEditPointsPanel(
+          slots: slots,
+          guide: _atOpenEnd(c)
+              ? 'Swipe here to position next point, then tap here to place it'
+              : h == EpHandle.curveOut
+              ? 'Swipe to add a new point'
+              : 'Swipe to move point',
+          onPadDown: () => _padDown(l),
+          onPadMove: (d) => _padMove(l, d),
+          onPadUp: () => _padUp(l),
+          scroller: AmOutlineScroller(
+            contour: c,
+            sel: _ep,
+            onPick: (p, h, t) => _epPick(l, p, h, t),
+          ),
+        ),
+        // Menu anchors over slots 2 and 3.
+        Positioned(
+          left: 0,
+          top: 50,
+          width: 60,
+          height: 50,
+          child: IgnorePointer(child: SizedBox(key: _contourKey)),
+        ),
+        Positioned(
+          left: 0,
+          top: 100,
+          width: 60,
+          height: 50,
+          child: IgnorePointer(child: SizedBox(key: _easingKey)),
+        ),
+      ],
+    );
+  }
+
+  final _contourKey = GlobalKey(), _easingKey = GlobalKey();
+
+  // Preview touches (cC): first touch selects, a second one on it drags, a drag on nothing
+  // draws a lasso.
+
+  int? _epPointer;
+  Offset _epDown = Offset.zero;
+  bool _epDrag = false, _epDragged = false, _epLassoOn = false, _epHide = false;
+  Map<String, Offset> _epBase = const {};
+
+  Widget _pointsLayer(Widget frame, Layer l, Viewer v) {
+    final h = _handlesOf(l);
+    final m = h?['matrix'] as List?;
+    final cs = _epOutline(l);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final k = box.maxWidth / v.width;
+        Offset screen(Offset p) => amApply(m!, [p.dx, p.dy]) * k;
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) {
+            if (_epPointer != null || m == null || cs.isEmpty) return;
+            _epPointer = e.pointer;
+            _epDown = e.localPosition;
+            _epFix(cs);
+            _epDrag = _epDragged = _epLassoOn = false;
+            _epHit(cs, e.localPosition, screen);
+          },
+          onPointerMove: (e) {
+            if (e.pointer != _epPointer || m == null) return;
+            final moved = e.localPosition - _epDown;
+            // ViewConfiguration.getScaledTouchSlop: 8 dp.
+            final past = moved.dx.abs() > 8 || moved.dy.abs() > 8;
+            if (_epDrag) {
+              if (!_epDragged) {
+                if (!past) return;
+                _epDragged = true;
+                _epBase = _epMoved(l, cs[_ep.contour]);
+                _padPending = _ep.pending;
+                setState(() => _epHide = _ep.pending == null);
+              }
+              final by = _unmap(m, moved / k);
+              if (_ep.handle == EpHandle.curveOut) {
+                final p = _padPending;
+                if (p != null) setState(() => _ep.pending = p + by);
+                return;
+              }
+              final base = _epBase;
+              _live(() => _epMoveOps(l, base, by, pad: false));
+              return;
+            }
+            if (!_epLassoOn) {
+              if (!past || cs[_ep.contour].knots.isEmpty) return;
+              _epLassoOn = true;
+              _ep.lasso = [_epDown];
+            }
+            final lasso = [..._ep.lasso!, e.localPosition];
+            final poly = Path()..addPolygon(lasso, true);
+            final inside = {
+              for (final (i, kn) in cs[_ep.contour].knots.indexed)
+                if (poly.contains(screen(kn.p))) i,
+            };
+            setState(() {
+              _ep
+                ..lasso = lasso
+                ..handle = EpHandle.main;
+              if (!setEquals(inside, _ep.multi)) {
+                _ep.multi = inside;
+                if (inside.isNotEmpty) _ep.point = inside.reduce(math.min);
+              }
+            });
+          },
+          onPointerUp: (e) => _epUp(e.pointer),
+          onPointerCancel: (e) => _epUp(e.pointer),
+          child: CustomPaint(
+            foregroundPainter: m == null
+                ? null
+                : AmPointsPainter(
+                    outline: cs,
+                    sel: _ep,
+                    matrix: m,
+                    k: k,
+                    hidden: _epHide,
+                  ),
+            child: frame,
+          ),
+        );
+      },
+    );
+  }
+
+  /// DOWN (YU, Zw): the nearest knot within 25 dp, or the selected knot's handles when nearer.
+  void _epHit(List<EpContour> cs, Offset at, Offset Function(Offset) screen) {
+    const r = 25.0;
+    final c = cs[_ep.contour];
+    var best = -1;
+    var dist = double.infinity;
+    var which = EpHandle.main;
+    for (final (i, kn) in c.knots.indexed) {
+      final d = (screen(kn.p) - at).distance;
+      if (d < dist) (best, dist) = (i, d);
+    }
+    final p = _ep.point;
+    if (_ep.multi.isEmpty &&
+        p < c.knots.length &&
+        _ep.handle != EpHandle.curveOut) {
+      final kn = c.knots[p];
+      for (final (hv, hw) in [
+        (kn.inH, EpHandle.handleIn),
+        (kn.outH, EpHandle.handleOut),
+      ]) {
+        if (hv == null) continue;
+        final d = (screen(kn.p + hv) - at).distance;
+        if (d < dist) (best, dist, which) = (p, d, hw);
+      }
+    }
+    if (best < 0 || dist > r) {
+      // Zw: a knot of another contour within reach, else a contour whose fill holds the touch.
+      var pick = -1, pickKnot = 0;
+      var near = r;
+      for (final (ci, other) in cs.indexed) {
+        for (final (i, kn) in other.knots.indexed) {
+          final d = (screen(kn.p) - at).distance;
+          if (d <= near) (pick, pickKnot, near) = (ci, i, d);
+        }
+      }
+      if (pick < 0) {
+        for (final (ci, other) in cs.indexed) {
+          if (ci == _ep.contour || other.knots.length < 3) continue;
+          final poly = Path()
+            ..addPolygon([for (final kn in other.knots) screen(kn.p)], true);
+          if (poly.contains(at)) {
+            pick = ci;
+            break;
+          }
+        }
+      }
+      if (pick >= 0 && pick != _ep.contour) {
+        setState(() {
+          _ep
+            ..contour = pick
+            ..point = pickKnot
+            ..multi = {}
+            ..handle = EpHandle.main;
+        });
+      }
+      return;
+    }
+    if (_ep.multi.contains(best)) {
+      _epDrag = true;
+      setState(() => _ep.point = best);
+      return;
+    }
+    if (_ep.multi.isEmpty && best == _ep.point && which == _ep.handle) {
+      _epDrag = true;
+      return;
+    }
+    setState(() {
+      _ep
+        ..point = best
+        ..multi = {}
+        ..handle = which
+        ..pending = null;
+      _epLocks(c.knots[best]);
+    });
+  }
+
+  void _epUp(int pointer) {
+    if (pointer != _epPointer) return;
+    _epPointer = null;
+    setState(() {
+      _epHide = false;
+      if (_epLassoOn) {
+        final picked = _ep.multi;
+        if (picked.length == 1) {
+          _ep.point = picked.first;
+          _ep.multi = {};
+        }
+        _ep.lasso = null;
+      } else if (_epDrag && !_epDragged && _ep.multi.isNotEmpty) {
+        // A tap on a knot of the group picks it alone.
+        _ep.multi = {};
+      }
+    });
+    _epLassoOn = false;
+    if (!_epDragged) return;
+    _epDragged = false;
+    () async {
+      await _liveRun;
+      if (_batchOpen && !_disposed) {
+        _batchOpen = false;
+        await _call((v) => v.batch(false));
+      }
+    }();
   }
 
   // ---- Touches on the preview (EditActivity.HX with nothing selected, Zu with a layer) ----
@@ -1203,7 +2279,8 @@ class _EditorPageState extends State<EditorPage>
         'text' => AmTool.editText,
         'group' => AmTool.editGroup,
         'shape' when sel.live => AmTool.editShape,
-        _ => null, // Edit Points and Edit Drawing are not built yet.
+        'shape' => AmTool.editPoints,
+        _ => null, // Edit Drawing is not built yet.
       };
       if (tool != null) _openTool(sel, tool);
       return;
@@ -2921,6 +3998,12 @@ class _EditorPageState extends State<EditorPage>
               onParent: (id) =>
                   _edit({'op': 'set_parent', 'path': l.path, 'parent': id}),
             ),
+            (_?, AmTool.editPoints) => AmEditPointsBar(
+              keyframes: _epKeys,
+              titleScaler: _titleScaler,
+              onMode: (k) => setState(() => _epKeys = k),
+              onBack: () => setState(() => _tool = null),
+            ),
             (final l?, final t?) => AmSettingBar(
               title: _toolTitles[t]!,
               titleScaler: _titleScaler,
@@ -3107,6 +4190,8 @@ class _EditorPageState extends State<EditorPage>
                     }),
                     onNoAudio: () => _message('This layer has no sound'),
                   )
+                : tool == AmTool.editPoints
+                ? _pointsPanel(selected)
                 : _toolPanel(selected, tool, v),
           ),
         if (_addOpen && selected == null)
@@ -3150,6 +4235,7 @@ class _EditorPageState extends State<EditorPage>
                   _message('Could not add ${m.name}: $e');
                 }
               },
+              onVector: _addVector,
               onNull: () {
                 setState(() => _addOpen = false);
                 _edit({'op': 'add_null', 'parent': _scope, ..._newSpan()});
@@ -3406,6 +4492,8 @@ class _EditorPageState extends State<EditorPage>
                               ? _gradientLayer(_frameView(), _gradientShown!, v)
                               : _shadowDragged != null
                               ? _shadowDragLayer(_frameView(), _shadowDragged!)
+                              : _pointsShown != null
+                              ? _pointsLayer(_frameView(), _pointsShown!, v)
                               : _handlesShown != null
                               ? _touchLayer(
                                   _handleLayer(_frameView(), _handlesShown!, v),
@@ -3645,6 +4733,8 @@ class _EditorPageState extends State<EditorPage>
         ),
         (AmTool.effects, _) => _effectsTab(l),
         (AmTool.editShape, _) => _shapeTab(l),
+        // Edit Points has its own panel (_pointsPanel).
+        (AmTool.editPoints, _) => const SizedBox.shrink(),
         // Opens its own page instead (_editText).
         (AmTool.editText || AmTool.editGroup, _) => const SizedBox(),
         (AmTool.volume, _) => _scalarTab(

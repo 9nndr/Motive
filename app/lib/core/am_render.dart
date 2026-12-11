@@ -322,7 +322,21 @@ class Layer {
         for (final (i, fx) in (j['effects'] as List? ?? const []).indexed)
           for (final e in (fx['props'] as Map<String, dynamic>).entries)
             'effect.$i.${e.key}': PropState(e.value as Map<String, dynamic>),
+        // A drawn path's knots as `knot.C.K.p`, `.in` and `.out`.
+        for (final (c, ct) in (j['outline'] as List? ?? const []).indexed)
+          for (final (k, kn) in (ct['knots'] as List).indexed)
+            for (final part in const ['p', 'in', 'out'])
+              if (kn[part] case final Map<String, dynamic> v)
+                'knot.$c.$k.$part': PropState(v),
       },
+      outline = [
+        for (final c in j['outline'] as List? ?? const [])
+          (
+            closed: c['closed'] as bool,
+            exclude: c['exclude'] as bool,
+            knots: (c['knots'] as List).length,
+          ),
+      ],
       children = [
         for (final c in j['children'] as List? ?? const [])
           Layer(c as Map<String, dynamic>),
@@ -332,6 +346,9 @@ class Layer {
       retime = List<int>.from(j['retime'] as List? ?? const [0, 0]),
       sceneSize = List<int>.from(j['scene_size'] as List? ?? const [0, 0]);
   final List<int> path;
+
+  /// A drawn path's contours (empty for other layers); the knots' values are in [props].
+  final List<({bool closed, bool exclude, int knots})> outline;
 
   /// A group scene's bookmark times (ascending), thumbnail frame (-1 when unset) and retiming
   /// in and out marks, on the group's own clock.

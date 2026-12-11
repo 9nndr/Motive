@@ -40,6 +40,42 @@ pub enum Prop {
     Effect(usize, String),
     /// An animatable parameter of a live shape.
     Shape(String),
+    /// `knot.C.K.p`, `.in` or `.out` of a drawn path: knot K of contour C, `[x, y]` in layer
+    /// coordinates; handles are offsets from the knot. Setting a missing handle adds it.
+    Knot(usize, usize, KnotPart),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KnotPart {
+    P,
+    In,
+    Out,
+}
+
+/// One contour for [`Op::SetPath`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathContour {
+    pub closed: bool,
+    #[serde(default)]
+    pub exclude: bool,
+    pub knots: Vec<PathKnot>,
+}
+
+/// A knot for [`Op::SetPath`]: knot `from` (`[contour, knot]` of the old path, keyframes and
+/// all) or a new one, then `p`, `in` and `out` given here replace it with a static value;
+/// `[]` for a handle takes it away.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathKnot {
+    #[serde(default)]
+    pub from: Option<[usize; 2]>,
+    #[serde(default)]
+    pub p: Option<[f32; 2]>,
+    #[serde(default, rename = "in")]
+    pub handle_in: Option<Vec<f32>>,
+    #[serde(default)]
+    pub out: Option<Vec<f32>>,
 }
 
 /// An effect or live shape parameter's value: `kind` is `float`, `color` (`[r, g, b, a]`), `vec2`, `vec3`,
@@ -114,6 +150,19 @@ impl TryFrom<String> for Prop {
             "speed" => Prop::Speed,
             "gain" => Prop::Gain,
             _ if s.starts_with("shape.") => Prop::Shape(s["shape.".len()..].to_owned()),
+            _ if s.starts_with("knot.") => {
+                let bad = || format!("bad knot `{s}`");
+                let mut it = s["knot.".len()..].split('.');
+                let mut n = || it.next().and_then(|x| x.parse().ok()).ok_or_else(bad);
+                let (c, k) = (n()?, n()?);
+                let part = match it.next() {
+                    Some("p") => KnotPart::P,
+                    Some("in") => KnotPart::In,
+                    Some("out") => KnotPart::Out,
+                    _ => return Err(bad()),
+                };
+                Prop::Knot(c, k, part)
+            }
             _ if s.starts_with("effect.") => {
                 let (i, name) = s["effect.".len()..].split_once('.').ok_or(format!("unknown prop `{s}`"))?;
                 Prop::Effect(i.parse().map_err(|_| format!("bad effect `{s}`"))?, name.to_owned())
@@ -215,6 +264,19 @@ pub enum Op {
     /// AM's Extract Audio (ik:1648-1662): a sound layer playing the video fill's file, the
     /// same span and name, on top; the video is muted.
     ExtractAudio { path: Vec<i64> },
+    /// AM's Vector Drawing (pT.G): "`label` N" with one empty open path, filled with `color`
+    /// (`[r, g, b, a]`), centered, timed as [`Op::AddShape`].
+    AddPath {
+        parent: Vec<i64>,
+        label: String,
+        color: Vec<f32>,
+        #[serde(default)]
+        start_ms: Option<i32>,
+        #[serde(default)]
+        end_ms: Option<i32>,
+    },
+    /// A drawn path's contours, as Edit Points changes them; see [`PathKnot`].
+    SetPath { path: Vec<i64>, contours: Vec<PathContour> },
     /// AM's Object tab Null (pT.bd): "Null N" at the scene's middle, from `start_ms` to `end_ms`.
     AddNull { parent: Vec<i64>, start_ms: i32, end_ms: i32 },
     /// AM's Object tab Camera (pT.NLH): "Camera N" looking at the scene from the distance where
@@ -571,6 +633,16 @@ macro_rules! on_prop {
                     EdgeField::Offset => { let $k = &mut d.offset; $body }
                 }
             }
+            Prop::Knot(c, i, part) => {
+                let ElementKind::Shape { live: None, path, .. } = &mut $e.kind else { return Err("not a drawn path".into()) };
+                let kn = path.get_mut(*c).and_then(|x| x.knots.get_mut(*i)).ok_or(format!("no knot {c}.{i}"))?;
+                let $k = match part {
+                    KnotPart::P => &mut kn.p,
+                    KnotPart::In => kn.handle_in.get_or_insert_with(|| Keyable::constant([0.0, 0.0])),
+                    KnotPart::Out => kn.handle_out.get_or_insert_with(|| Keyable::constant([0.0, 0.0])),
+                };
+                $body
+            }
             Prop::Effect(_, name) | Prop::Shape(name) => {
                 let props = match $prop {
                     Prop::Effect(i, _) => &mut $e.effects.get_mut(*i).ok_or(format!("no effect {i}"))?.properties,
@@ -696,6 +768,51 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
                 path: Vec::new(),
             };
             target.elements.push(e);
+        }
+        Op::AddPath { parent, label, color, start_ms, end_ms } => {
+            let fill = Color::from_floats(color).ok_or(format!("bad color {color:?}"))?;
+            let id = max_id(scene) + 1;
+            let target = layers(scene, parent)?;
+            let end_time = target.elements.iter().map(|e| e.end_time).max().filter(|t| *t > 0).unwrap_or(5000);
+            let mut e = new_layer(id, &numbered(&target.elements, label), end_time);
+            timed(&mut e, *start_ms, *end_ms)?;
+            e.transform.location = Keyable::constant([target.width as f32 / 2.0, target.height as f32 / 2.0, 0.0]);
+            e.fill_color = Keyable::constant(fill);
+            e.kind = ElementKind::Shape { live: None, properties: Vec::new(), path: vec![Contour::default()] };
+            target.elements.push(e);
+        }
+        Op::SetPath { path, contours } => {
+            let e = element(scene, path)?;
+            let ElementKind::Shape { live: None, path: old, .. } = &mut e.kind else { return Err("not a drawn path".into()) };
+            let handle = |v: &Option<Vec<f32>>, was: Option<Keyable<Vec2>>| -> R<Option<Keyable<Vec2>>> {
+                Ok(match v.as_deref() {
+                    None => was,
+                    Some([]) => None,
+                    Some(v) => Some(Keyable::constant(Vec2::from_floats(v).ok_or(format!("bad handle {v:?}"))?)),
+                })
+            };
+            let mut next = Vec::new();
+            for c in contours {
+                let mut knots = Vec::new();
+                for k in &c.knots {
+                    let mut kn = match k.from {
+                        Some([ci, ki]) => old.get(ci).and_then(|x| x.knots.get(ki)).cloned().ok_or(format!("no knot {ci}.{ki}"))?,
+                        None if k.p.is_some() => Knot { p: Keyable::constant([0.0, 0.0]), handle_in: None, handle_out: None },
+                        None => return Err("a new knot needs `p`".into()),
+                    };
+                    if let Some(p) = k.p {
+                        kn.p = Keyable::constant(p);
+                    }
+                    kn.handle_in = handle(&k.handle_in, kn.handle_in)?;
+                    kn.handle_out = handle(&k.out, kn.handle_out)?;
+                    knots.push(kn);
+                }
+                next.push(Contour { knots, closed: c.closed, exclude: c.exclude });
+            }
+            if next.is_empty() {
+                return Err("a path needs a contour".into());
+            }
+            *old = next;
         }
         Op::AddMedia { parent, uri, filename, mime, width, height, duration_ms, size, start_ms, end_ms } => {
             let kind = mime.split('/').next().unwrap_or("");
@@ -1765,9 +1882,21 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     "tag": e.tag,
                     "clipping_mask": e.clipping_mask,
                 });
-                if let ElementKind::Shape { live, .. } = &e.kind {
+                if let ElementKind::Shape { live, path, .. } = &e.kind {
                     v["live"] = live.is_some().into();
                     v["shape"] = live.clone().into();
+                    if live.is_none() {
+                        let side = |h: &Option<Keyable<Vec2>>| h.as_ref().map_or(Value::Null, |h| prop(h, t));
+                        v["outline"] = path
+                            .iter()
+                            .map(|c| {
+                                let knots: Vec<Value> =
+                                    c.knots.iter().map(|k| json!({ "p": prop(&k.p, t), "in": side(&k.handle_in), "out": side(&k.handle_out) })).collect();
+                                json!({ "closed": c.closed, "exclude": c.exclude, "knots": knots })
+                            })
+                            .collect::<Vec<_>>()
+                            .into();
+                    }
                 }
                 if let ElementKind::Text(t) = &e.kind {
                     let align = match t.align {
@@ -1883,6 +2012,31 @@ mod tests {
         assert_eq!(p.scene.elements[0].transform.rotation.keyframes[0].value, 3.0);
         p.undo();
         assert_eq!(p.scene, before);
+    }
+
+    #[test]
+    fn paths_are_drawn_knot_by_knot_and_keep_keyframes() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"add_path","parent":[],"label":"Shape","color":[0.5,0.5,0.5,1]}"#)).unwrap();
+        assert_eq!(p.scene.elements[1].label, "Shape 1");
+        let o = |p: &Project| outline(&p.scene, 0.0)[0]["outline"].clone();
+        assert_eq!(o(&p), json!([{ "closed": false, "exclude": false, "knots": [] }]));
+        let set = r#"{"op":"set_path","path":[8],"contours":[{"closed":true,"knots":[{"p":[0,0]},{"p":[10,0],"out":[1,1]},{"p":[10,10]}]}]}"#;
+        p.apply(&op(set)).unwrap();
+        p.apply(&op(r#"{"op":"set_keyed","path":[8],"prop":"knot.0.1.p","keyed":true,"at":0}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_value","path":[8],"prop":"knot.0.1.p","value":[20,0],"at":1}"#)).unwrap();
+        // Knot 1 keeps its keyframes through a restructure; the new knot is static, its handle gone.
+        p.apply(&op(r#"{"op":"set_path","path":[8],"contours":[{"closed":false,"knots":[{"from":[0,1],"out":[]},{"from":[0,2]},{"p":[5,5]}]}]}"#)).unwrap();
+        let k = &o(&p)[0]["knots"];
+        assert_eq!((k[0]["p"]["keyed"].clone(), k[0]["out"].clone()), (json!(true), Value::Null));
+        assert_eq!(outline(&p.scene, 1000.0)[0]["outline"][0]["knots"][0]["p"]["value"], json!([15.0, 0.0]));
+        assert_eq!(k[2]["p"]["value"], json!([5.0, 5.0]));
+        assert!(p.apply(&op(r#"{"op":"set_path","path":[8],"contours":[{"closed":false,"knots":[{}]}]}"#)).is_err());
+        // An open static path survives a save and a read.
+        p.apply(&op(r#"{"op":"set_path","path":[8],"contours":[{"closed":false,"knots":[{"p":[0,0]},{"p":[10,0]},{"p":[10,10]}]}]}"#)).unwrap();
+        let xml = crate::model::write::write_project(&p.scene);
+        let (back, _) = crate::model::read_project(&crate::Document::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert_eq!(outline(&back, 0.0)[0]["outline"], o(&p), "{xml}");
     }
 
     #[test]

@@ -23,6 +23,7 @@ enum AmTool {
   volume,
   effects,
   editShape,
+  editPoints,
   editText,
   editGroup,
 }
@@ -446,6 +447,7 @@ class AmElementPanel extends StatelessWidget {
                           'shape' when layer.live => () => onTool(
                             AmTool.editShape,
                           ),
+                          'shape' => () => onTool(AmTool.editPoints),
                           'text' => () => onTool(AmTool.editText),
                           'group' => () => onTool(AmTool.editGroup),
                           _ => null,
