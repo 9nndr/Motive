@@ -80,10 +80,29 @@ void main() {
     await t.pump();
   }
 
+  /// Types [text] on AM's keypad and presses Done.
   Future<void> answer(WidgetTester t, String text) async {
     await t.pumpAndSettle();
-    await t.enterText(find.byType(TextField).last, text);
-    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pump(const Duration(milliseconds: 400));
+    final pad = find.byWidgetPredicate(
+      (w) => w.runtimeType.toString() == '_Keypad',
+    );
+    for (final c in text.split('')) {
+      await t.tap(
+        c == '-'
+            ? find.descendant(
+                of: pad,
+                matching: find.byWidgetPredicate(
+                  (w) => w is AmIcon && w.name == 'ic_plus_minus',
+                ),
+              )
+            : find.descendant(of: pad, matching: find.text(c)).last,
+      );
+      await t.pump();
+    }
+    await t.tap(
+      find.byWidgetPredicate((w) => w is AmIcon && w.name == 'ic_done2'),
+    );
     await t.pumpAndSettle();
   }
 

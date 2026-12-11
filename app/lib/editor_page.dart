@@ -14,6 +14,7 @@ import 'am_add_popup.dart';
 import 'am_blending.dart';
 import 'am_color_picker.dart';
 import 'am_fonts.dart';
+import 'am_keypad.dart';
 import 'am_menus.dart';
 import 'am_multiselect.dart';
 import 'am_effect_browser.dart';
@@ -232,6 +233,9 @@ class _EditorPageState extends State<EditorPage>
   List<double> _pivotShift = const [0, 0];
   List<AmGuide> _guides = const [];
   final _boxesKey = GlobalKey();
+
+  /// The preview area, which the keypad leaves clear.
+  final _previewKey = GlobalKey();
 
   // AM's eyedropper (editmode_spoid): the color under its loupe, where the loupe sits as a
   // share of the frame, and the frame it reads, rendered when a touch starts.
@@ -2755,8 +2759,14 @@ class _EditorPageState extends State<EditorPage>
   }) async {
     final value = _value(l, prop);
     if (index >= value.length) return;
-    final x = await _askNumber(caption, value[index] * scale);
-    if (x != null) _setValue(l, prop, [...value]..[index] = x / scale);
+    await _keypad([
+      for (var i = 0; i < value.length; i++)
+        KeypadField(
+          value[i] * scale,
+          label: const ['X', 'Y', 'Z', 'W'][i],
+          focused: i == index,
+        ),
+    ], (v) => _setValue(l, prop, [for (final x in v) x / scale]));
   }
 
   Future<void> _setEdge(Layer l, String edge, Map<String, Object> change) =>
@@ -3336,6 +3346,7 @@ class _EditorPageState extends State<EditorPage>
   }
 
   Widget _preview(Viewer v) => ColoredBox(
+    key: _previewKey,
     color: AmColors.a11,
     // Every finger on the preview passes here first, over the canvas or beside it.
     child: LayoutBuilder(
@@ -3797,16 +3808,25 @@ class _EditorPageState extends State<EditorPage>
     final value = _value(l, 'location');
     String f(int i) => i < value.length ? value[i].toStringAsFixed(2) : '';
     // A box of the active group opens the keypad there; one of the other group activates its own.
-    void tap(int n) async {
+    void tap(int n) {
       final z = n == 2;
       if (z != _zGroup) return setState(() => _zGroup = z);
       if (n >= value.length) return;
-      final x = await _askNumber(['X', 'Y', 'Z'][n], value[n]);
-      if (x == null) return;
-      _setValue(
-        l,
-        'location',
-        [...value]..[n] = x.clamp(-_farthest, _farthest),
+      // C3956Lk:2232-2280: every axis in one keypad, the tapped one focused.
+      _keypad(
+        [
+          for (var i = 0; i < value.length; i++)
+            KeypadField(
+              value[i],
+              min: -9999999,
+              max: 9999999,
+              label: const ['X', 'Y', 'Z'][i],
+              focused: i == n,
+            ),
+        ],
+        (xyz) => _setValue(l, 'location', [
+          for (final v in xyz) v.clamp(-_farthest, _farthest),
+        ]),
       );
     }
 
@@ -3950,8 +3970,13 @@ class _EditorPageState extends State<EditorPage>
       onEnd: () => _dragEnd(l),
       // The keypad takes the angle counter-clockwise, as the dial shows it.
       onTap: () async {
-        final x = await _askIn('Rotation', -r, -3600000, 3600000);
-        if (x != null) _setValue(l, 'rotation', [-x]);
+        _askIn(
+          '',
+          -r,
+          -3600000,
+          3600000,
+          (x) => _setValue(l, 'rotation', [-x]),
+        );
       },
     );
   }
@@ -3968,11 +3993,8 @@ class _EditorPageState extends State<EditorPage>
     final w = b == null ? 0.0 : b[2] - b[0], h = b == null ? 0.0 : b[3] - b[1];
     final lock = l.lockAspect;
     final scale = _value(l, 'scale');
-    void ask(bool height) async {
-      if (b == null || scale.length < 2) return;
-      final old = height ? h : w;
-      final n = await _askIn(height ? 'Height' : 'Width', old, 0, 999999);
-      if (n == null || old == 0) return;
+    void resize(bool height, double old, double n) {
+      if (old == 0) return;
       final d = n - old;
       if (!lock) {
         final i = height ? 1 : 0;
@@ -3984,6 +4006,18 @@ class _EditorPageState extends State<EditorPage>
       final ratio = old == larger ? 1.0 : larger / math.min(w, h);
       final f = (d * ratio + larger).roundToDouble() / larger;
       _setValue(l, 'scale', [scale[0] * f, scale[1] * f]);
+    }
+
+    void ask(bool height) {
+      if (b == null || scale.length < 2) return;
+      final old = height ? h : w;
+      _askIn(
+        height ? 'Height' : 'Width',
+        old,
+        0,
+        999999,
+        (n) => resize(height, old, n),
+      );
     }
 
     // RmT/MB: a spin works from the scale, value and size of when the finger went down, kept
@@ -4113,15 +4147,24 @@ class _EditorPageState extends State<EditorPage>
     if (sk.length < 2) return const SizedBox();
     const step = 0.0017453292;
     String deg(double r) => '${(r * 360 / (2 * math.pi)).toStringAsFixed(1)}º';
-    void ask(int i) async {
-      final n = await _askNumber(
-        i == 0 ? 'X SKEW' : 'Y SKEW',
-        sk[i] * 180 / math.pi,
-      );
-      if (n == null) return;
-      final r = n * math.pi / 180;
-      _setValue(l, 'skew', [...sk]..[i] = r.abs() < 0.01 ? 0 : r);
-    }
+    void ask(int i) => _keypad(
+      [
+        for (final j in [0, 1])
+          KeypadField(
+            sk[j] * 180 / math.pi,
+            label: j == 0 ? 'X SKEW' : 'Y SKEW',
+            focused: j == i,
+          ),
+      ],
+      (deg) {
+        double r(double d) {
+          final x = d * math.pi / 180;
+          return x.abs() < 0.01 ? 0 : x;
+        }
+
+        _setValue(l, 'skew', [r(deg[0]), r(deg[1])]);
+      },
+    );
 
     Widget spinner(int i, Color needle) => AmValueSpinner(
       value: (sk[i] / step).round(),
@@ -4186,8 +4229,6 @@ class _EditorPageState extends State<EditorPage>
   }) {
     final value = _value(l, prop);
     final x = value.isEmpty ? 0.0 : value[0];
-    final title =
-        '${caption[0]}${caption.substring(1).toLowerCase()}${unit == '%' ? ' (%)' : ''}';
     return AmTrackpad(
       guide: 'Swipe here to adjust',
       onPan: (d) {
@@ -4202,10 +4243,13 @@ class _EditorPageState extends State<EditorPage>
         groups: [
           [(caption, '${_number(x * scale, digits)}$unit')],
         ],
-        onEdit: (_, _) async {
-          final n = await _askNumber(title, x * scale);
-          if (n != null) _setValue(l, prop, [(n / scale).clamp(min, max)]);
-        },
+        onEdit: (_, _) => _askIn(
+          '',
+          x * scale,
+          min * scale,
+          max * scale,
+          (n) => _setValue(l, prop, [(n / scale).clamp(min, max)]),
+        ),
       ),
     );
   }
@@ -4246,10 +4290,13 @@ class _EditorPageState extends State<EditorPage>
                     button: true,
                     label: 'Opacity',
                     child: GestureDetector(
-                      onTap: () async {
-                        final n = await _askIn('', opacity * 100, 0, 100);
-                        if (n != null) _setValue(l, 'opacity', [n / 100]);
-                      },
+                      onTap: () => _askIn(
+                        '',
+                        opacity * 100,
+                        0,
+                        100,
+                        (n) => _setValue(l, 'opacity', [n / 100]),
+                      ),
                       child: Container(
                         width: 56,
                         height: 40,
@@ -4352,15 +4399,45 @@ class _EditorPageState extends State<EditorPage>
   void _edgeColor(BuildContext anchor, Layer l, String prop) =>
       showAmColorPopup(anchor, _value(l, prop), (c) => _setValue(l, prop, c));
 
-  /// Asks for a number between [min] and [max] in the keypad's place.
-  // shortcut: AM opens its Compose numeric keypad (dA4.TQ) over the preview; this is the
-  // app's number dialog, with AM's range applied.
-  Future<double?> _askIn(
+  /// AM's keypad for one number between [min] and [max] ([min] == [max]: no range); [apply]
+  /// runs live on each valid value.
+  Future<void> _askIn(
     String label,
     double value,
     double min,
     double max,
-  ) async => (await _askNumber(label, value))?.clamp(min, max);
+    void Function(double) apply,
+  ) => _keypad([
+    KeypadField(value, min: min, max: max, label: label, focused: true),
+  ], (v) => apply(v[0]));
+
+  /// AM's keypad over the editor (dA4.TQ). [apply] gets every value live; the whole session is
+  /// one undo step, as AM's batch from the first value to dismiss.
+  Future<void> _keypad(
+    List<KeypadField> fields,
+    FutureOr<void> Function(List<double>) apply,
+  ) async {
+    final box = _previewKey.currentContext?.findRenderObject() as RenderBox?;
+    final rect = box == null || !box.hasSize
+        ? null
+        : box.localToGlobal(Offset.zero) & box.size;
+    var chain = Future<void>.value();
+    var opened = false;
+    await showAmKeypad(
+      context,
+      fields: fields,
+      preview: rect,
+      onChange: (v) => chain = chain.then((_) async {
+        if (!opened) {
+          opened = true;
+          await _call((x) => x.batch(true));
+        }
+        await apply(v);
+      }),
+    );
+    await chain;
+    if (opened && !_disposed) await _call((x) => x.batch(false));
+  }
 
   Widget _strokeTab(Layer l) {
     final stroke = l.edges['stroke'] as Map<String, dynamic>;
@@ -4495,10 +4572,13 @@ class _EditorPageState extends State<EditorPage>
                         width: 55,
                         label: 'Stroke width',
                         text: size.toStringAsFixed(1),
-                        onTap: () async {
-                          final v = await _askIn('Width', size, 0, 300);
-                          if (v != null) _setValue(l, 'stroke.size', [v]);
-                        },
+                        onTap: () => _askIn(
+                          '',
+                          size,
+                          0,
+                          300,
+                          (v) => _setValue(l, 'stroke.size', [v]),
+                        ),
                       ),
                     ),
                   ],
@@ -4658,12 +4738,13 @@ class _EditorPageState extends State<EditorPage>
                   child: AmValueBox(
                     label: 'End size',
                     text: '${(endSize * 100).round()}%',
-                    onTap: () async {
-                      final v = await _askIn('Size (%)', endSize * 100, 0, 999);
-                      if (v != null) {
-                        _setEdge(l, 'stroke', {'end_size': v / 100});
-                      }
-                    },
+                    onTap: () => _askIn(
+                      '',
+                      endSize * 100,
+                      0,
+                      999,
+                      (v) => _setEdge(l, 'stroke', {'end_size': v / 100}),
+                    ),
                   ),
                 ),
                 // The divider sits between the size box (+19 dp) and the shapes, centred.
@@ -4828,13 +4909,13 @@ class _EditorPageState extends State<EditorPage>
               onTap: () async {
                 _selectEdgeRow(name);
                 final scale = keypadScale ?? (step < 1 ? 100.0 : 1.0);
-                final x = await _askIn(
+                _askIn(
                   caption,
                   v * scale,
                   min * scale,
                   max * scale,
+                  (x) => _setValue(l, prop, [x / scale]),
                 );
-                if (x != null) _setValue(l, prop, [x / scale]);
               },
             ),
           ),
@@ -4893,8 +4974,25 @@ class _EditorPageState extends State<EditorPage>
               if (!lit) return setState(() => _posAxis[prop] = isY);
               _selectEdgeRow(name);
               final n = isY ? 1 : 0;
-              final x = await _askIn(isY ? 'Y' : 'X', o[n], min, max);
-              if (x != null) _setValue(l, prop, [...o]..[n] = x);
+              _keypad(
+                [
+                  for (final i in [0, 1])
+                    KeypadField(
+                      o[i],
+                      min: min,
+                      max: max,
+                      label: const ['X', 'Y'][i],
+                      focused: i == n,
+                    ),
+                ],
+                (xy) => _setValue(
+                  l,
+                  prop,
+                  [...o]
+                    ..[0] = xy[0]
+                    ..[1] = xy[1],
+                ),
+              );
             },
             child: Container(
               width: 55,
@@ -5481,8 +5579,7 @@ class _EditorPageState extends State<EditorPage>
               text: text,
               onTap: () async {
                 _selectEdgeRow(id);
-                final x = await _askIn(label, v, min, max);
-                if (x != null) _setValue(l, prop, [x]);
+                _askIn(label, v, min, max, (x) => _setValue(l, prop, [x]));
               },
             ),
           ),
@@ -5869,10 +5966,13 @@ class _EditorPageState extends State<EditorPage>
               _ValueBox(
                 text: '${_number(shown, 2)}$unit',
                 tooltip: 'Edit $label',
-                onTap: () async {
-                  final x = await _askNumber(label, shown);
-                  if (x != null) _setValue(l, prop, [x / (percent ? 100 : 1)]);
-                },
+                onTap: () => _askIn(
+                  label,
+                  shown,
+                  0,
+                  0,
+                  (x) => _setValue(l, prop, [x / (percent ? 100 : 1)]),
+                ),
               ),
             ],
           ),
