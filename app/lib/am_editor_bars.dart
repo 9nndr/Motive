@@ -229,7 +229,8 @@ class AmPlayBar extends StatelessWidget {
   final VoidCallback? onUndo, onRedo, onPrevFrame, onPlay, onNextFrame;
 
   /// The entries of AM's copy and paste menu: a label and its action, or null for a note.
-  final List<(String, VoidCallback?)> Function() copyPaste;
+  /// Opens AM's copy and paste menu under the button it gets.
+  final void Function(BuildContext anchor) copyPaste;
   final bool previewOpen;
   final VoidCallback onPreviewModes;
 
@@ -261,24 +262,12 @@ class AmPlayBar extends StatelessWidget {
           ),
           cell('ic_edit_nextframe', 'Next frame', onNextFrame),
           Expanded(
-            child: PopupMenuButton<VoidCallback>(
-              tooltip: 'Copy and paste',
-              color: AmColors.s8,
-              onSelected: (f) => f(),
-              itemBuilder: (_) => [
-                for (final (label, f) in copyPaste())
-                  PopupMenuItem(
-                    value: f,
-                    enabled: f != null,
-                    child: Text(
-                      label,
-                      style: TextStyle(
-                        color: f == null ? AmColors.s1 : AmColors.w1,
-                      ),
-                    ),
-                  ),
-              ],
-              child: const Center(child: AmIcon('ic_layer_copy_paste_menu')),
+            child: Builder(
+              builder: (anchor) => AmIconButton(
+                icon: 'ic_layer_copy_paste_menu',
+                tooltip: 'Copy and paste',
+                onPressed: () => copyPaste(anchor),
+              ),
             ),
           ),
           Expanded(

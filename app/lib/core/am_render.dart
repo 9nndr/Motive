@@ -81,6 +81,11 @@ final _bounds = _lib
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Int64),
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int)
     >('am_viewer_bounds');
+final _solo = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Int32, Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Void>, int, Pointer<Utf8>)
+    >('am_viewer_solo');
 final _hits = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Float, Float, Int64),
@@ -501,6 +506,17 @@ class Viewer {
     });
   }
 
+  /// AM's view-mode Solo (preview only): [mode] 0 normal, 1 only [ids] shown, 2 [ids] at half
+  /// opacity.
+  void solo(int mode, List<int> ids) {
+    final p = jsonEncode(ids).toNativeUtf8();
+    try {
+      _take(_solo(Pointer.fromAddress(_address), mode, p));
+    } finally {
+      malloc.free(p);
+    }
+  }
+
   /// AM's `hitTestAtTime` at point ([x], [y]) of the scene at [parent] (group ids; empty for
   /// the root) at [ms]: ids of the layers there, bottom first.
   Future<List<int>> hits(List<int> parent, double x, double y, int ms) {
@@ -591,7 +607,7 @@ class Viewer {
   }
 
   /// The layer at [path] as XML, for the `paste` and `paste_style` ops.
-  Future<String> copy(List<int> path) {
+  Future<String> copy(List<Object> path) {
     final address = _address;
     final json = jsonEncode(path);
     return Isolate.run(() {

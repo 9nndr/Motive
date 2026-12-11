@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'am_add_popup.dart';
 import 'am_blending.dart';
 import 'am_color_picker.dart';
+import 'am_menus.dart';
 import 'am_multiselect.dart';
 import 'am_effect_browser.dart';
 import 'am_editor_bars.dart';
@@ -81,8 +82,11 @@ const _toolTabs = {
   AmTool.editShape: [AmSettingTab('ac_add_shape', 'Edit Shape', '')],
 };
 
-/// The copied layer, kept across projects while the app runs, as AM's clipboard is.
+/// The copied layers, kept across projects while the app runs, as AM's clipboard (LQ) is,
+/// with how many there are and, for one, its kind (Paste Style needs it).
 String? _clip;
+int _clipCount = 0;
+String? _clipKind;
 
 /// AM's effect clipboard (Dx.wgr), kept in memory across layers and projects while the app
 /// runs: the copied layer, which of its effects, and their ids.
@@ -854,6 +858,9 @@ class _EditorPageState extends State<EditorPage>
   // shortcut: only at the main scene; inside a group the touch would need the group's
   // transform. Moves ignore a parent's rotation and scale (EditActivity.we divides by them).
   Widget _touchLayer(Widget frame, Viewer v) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_disposed) _syncSolo();
+    });
     if (_scope.isNotEmpty) return frame;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_disposed) _refreshMultiBoxes();
@@ -1670,44 +1677,110 @@ class _EditorPageState extends State<EditorPage>
     return _find(path.sublist(0, path.length - 1))?.children ?? const [];
   }
 
-  List<(String, VoidCallback?)> _copyPasteMenu(Layer? l) {
+  /// AM's copy and paste menu (EA.qCI): it acts on the selected layer or the multi-selection.
+  void _copyPasteMenu(BuildContext anchor, Layer? l) {
+    final targets = l != null ? [l] : _picked();
+    final n = targets.length;
     final clip = _clip;
-    final parent = l == null
-        ? const <int>[]
-        : l.path.sublist(0, l.path.length - 1);
-    return [
-      if (l != null) ...[
-        ('Duplicate Layer', () => _edit({'op': 'duplicate', 'path': l.path})),
-        (
-          'Copy Layer (including style)',
-          () async {
-            _clip = await _call((v) => v.copy(l.path));
-            _message('Layer copied');
-          },
-        ),
-      ],
-      if (clip != null) ...[
-        (
-          'Paste Layer',
-          () => _edit({'op': 'paste', 'parent': parent, 'xml': clip}),
-        ),
-        if (l != null) ('Paste Style…', () => _pasteStyle(l, clip)),
-      ],
-      // EA.qCI: the first item picks every layer, or clears a full pick.
-      if (l == null)
-        _multi.isNotEmpty && _multi.length >= _scopeLayers.length
-            ? ('Clear Selection', () => setState(() => _multi = {}))
-            : (
+    final parent = l == null ? _scope : l.path.sublist(0, l.path.length - 1);
+    final all = _multi.isNotEmpty && _multi.length >= _scopeLayers.length;
+    String count(String one, String many, int k) =>
+        k == 1 ? one : many.replaceFirst('%d', '$k');
+    Future<void> pasteStyle(Set<String> parts) async {
+      if (clip == null || parts.isEmpty) return;
+      await _edit({
+        'op': 'batch',
+        'ops': [
+          for (final t in targets)
+            {
+              'op': 'paste_style',
+              'path': t.path,
+              'xml': clip,
+              'parts': parts.toList(),
+            },
+        ],
+      });
+    }
+
+    showAmMenu(
+      anchor,
+      [
+        all
+            ? AmMenuItem(
+                'ic_layer_clearselection',
+                'Clear Selection',
+                onTap: () => setState(() => _multi = {}),
+              )
+            : AmMenuItem(
+                'ic_layer_allmultiselect',
                 'Select All Layers',
-                _scopeLayers.isEmpty
+                onTap: _scopeLayers.isEmpty
                     ? null
                     : () => setState(() {
                         _multi = {for (final o in _scopeLayers) o.path.last};
                         _selected = null;
+                        _tool = null;
                       }),
               ),
-      // shortcut: AM's Save Preset needs presets.
-    ];
+        AmMenuItem(
+          'ic_duplicate',
+          count('Duplicate Layer', 'Duplicate %d Layers', n),
+          onTap: n == 0
+              ? null
+              : () => _edit({
+                  'op': 'batch',
+                  'ops': [
+                    for (final t in targets)
+                      {'op': 'duplicate', 'path': t.path},
+                  ],
+                }),
+        ),
+        AmMenuItem(
+          n <= 1 ? 'ic_copy_style_layer' : 'ic_copy_layer',
+          count('Copy Layer', 'Copy %d Layers', n),
+          sub: n <= 1 ? '(including style)' : null,
+          onTap: n == 0
+              ? null
+              : () async {
+                  _clip = await _call(
+                    (v) => v.copy([for (final t in targets) t.path]),
+                  );
+                  _clipCount = n;
+                  _clipKind = n == 1 ? targets.single.kind : null;
+                  _message(n == 1 ? 'Layer copied' : '$n layers copied');
+                },
+        ),
+        AmMenuItem(
+          'ic_paste',
+          count('Paste Layer', 'Paste %d Layers', math.max(1, _clipCount)),
+          onTap: clip == null
+              ? null
+              : () async {
+                  // The earliest copied layer starts at the playhead (ik action_paste_element).
+                  await _edit({
+                    'op': 'paste',
+                    'parent': parent,
+                    'xml': clip,
+                    'at_ms': _frameStart(_ms - _base(parent)),
+                  });
+                  if (mounted) setState(() => _multi = {});
+                },
+        ),
+        AmMenuItem(
+          'ic_paste_style',
+          'Paste Style',
+          onTap: n > 0 && clip != null && _clipCount == 1
+              ? () => pasteStyle({
+                  for (final p in pasteStyleEnabled(_clipKind ?? ''))
+                    if (pasteStyleChecked[p]!) p,
+                })
+              : null,
+          onSubPage: () => true,
+        ),
+      ],
+      pasteKind: _clipKind,
+      onPasteStyle: pasteStyle,
+    );
   }
 
   List<Layer> get _scopeLayers =>
@@ -1794,30 +1867,6 @@ class _EditorPageState extends State<EditorPage>
       ),
   ];
 
-  Future<void> _pasteStyle(Layer l, String clip) async {
-    const parts = {
-      'color_fill': 'Color & Fill',
-      'border_shadow': 'Border & Shadow',
-      'blending_opacity': 'Blending & Opacity',
-      'transform': 'Move & Transform',
-      'text': 'Text Style',
-      'volume': 'Volume',
-      'effects': 'Effects',
-      'speed': 'Speed',
-    };
-    final picked = await showDialog<Set<String>>(
-      context: context,
-      builder: (_) => _PickDialog(title: 'Paste Style', options: parts),
-    );
-    if (picked == null || picked.isEmpty) return;
-    _edit({
-      'op': 'paste_style',
-      'path': l.path,
-      'xml': clip,
-      'parts': picked.toList(),
-    });
-  }
-
   Future<void> _settings() async {
     final s = await _call((v) => v.settings());
     if (!mounted) return;
@@ -1864,24 +1913,231 @@ class _EditorPageState extends State<EditorPage>
   }
 
   // shortcut: AM's solo-layer and camera preview modes are left out; they need renderer options.
-  Widget _railButton(
-    String icon,
-    String tooltip,
-    VoidCallback onTap, {
-    Color? color,
-  }) => SizedBox(
-    height: 52,
-    child: AmIconButton(
-      icon: icon,
-      tooltip: tooltip,
-      onPressed: onTap,
-      color: color,
-    ),
-  );
 
   void _setZoom(double z) {
-    setState(() => _zoom = z.clamp(0.25, 8.0));
+    setState(() => _zoom = z.clamp(0.01, 64.0));
     _show(_ms);
+  }
+
+  /// gLa/g.java: the zoom box's steps; + goes to the next one up, - to the next one down.
+  static const _zoomSteps = [
+    0.01,
+    0.05,
+    0.1,
+    0.25,
+    0.5,
+    1.0,
+    1.5,
+    2.0,
+    3.0,
+    4.0,
+    8.0,
+    16.0,
+    32.0,
+    64.0, //
+  ];
+
+  /// The view-mode Solo button (gLa/Ts): normal, only the selection, the selection at 50%.
+  int _soloMode = 0;
+  int _gridSpacing = 40;
+
+  /// The ids the Solo mode acts on: the selected layer or the multi-selection, main scene only.
+  List<int> get _soloIds => _scope.isNotEmpty
+      ? const []
+      : _selected != null
+      ? [_selected!.first]
+      : _multi.toList();
+
+  String _soloSent = '';
+  void _syncSolo() {
+    final v = _viewer;
+    if (v == null) return;
+    final ids = _soloIds;
+    final key = '$_soloMode $ids';
+    if (key == _soloSent) return;
+    _soloSent = key;
+    v.solo(ids.isEmpty ? 0 : _soloMode, ids);
+    _show(_ms);
+  }
+
+  /// EA.S77: turning the grid on asks its spacing (5..500) in a vertical spinner beside the
+  /// panel, its middle at the grid button's bottom.
+  void _gridSpinner(BuildContext anchor) {
+    final box = anchor.findRenderObject()! as RenderBox;
+    final at = box.localToGlobal(Offset.zero) & box.size;
+    showDialog<void>(
+      context: anchor,
+      barrierColor: Colors.transparent,
+      builder: (context) => Stack(
+        children: [
+          Positioned(
+            left: at.left - 50,
+            top: at.bottom - 179 / 2,
+            width: 45,
+            height: 179,
+            child: StatefulBuilder(
+              builder: (context, set) => Container(
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  color: AmColors.s9,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: RotatedBox(
+                        quarterTurns: 1,
+                        child: AmValueSpinner(
+                          value: _gridSpacing,
+                          min: 5,
+                          max: 500,
+                          bright: const {40},
+                          onChanged: (n) {
+                            set(() {});
+                            setState(() => _gridSpacing = n);
+                          },
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      height: 40,
+                      child: Center(
+                        child: Text(
+                          '$_gridSpacing',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            color: AmColors.w1,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The view-mode panel (viewmodeHolder): as wide as a play bar button, from the nav bar to
+  /// the play bar, S9; pixel, grid, solo and camera share the height, the zoom box takes 1.8.
+  Widget _viewModePanel(Viewer v, double width) {
+    final hasSelection = _selected != null || _multi.isNotEmpty;
+    final hasCamera = _layers.any((l) => l.kind == 'camera');
+    Widget cell(Widget child) => Expanded(flex: 10, child: child);
+    return Container(
+      width: width,
+      color: AmColors.s9,
+      child: Column(
+        children: [
+          cell(
+            AmIconButton(
+              icon: _pixel
+                  ? 'ic_viewmode_pixel_preview_on'
+                  : 'ic_viewmode_pixel_preview_off',
+              tooltip: 'Pixel preview',
+              onPressed: () => setState(() => _pixel = !_pixel),
+            ),
+          ),
+          cell(
+            Builder(
+              builder: (anchor) => AmIconButton(
+                icon: 'ic_preview_mode_grid_off',
+                tooltip: _grid ? 'Hide grid' : 'Show grid',
+                color: _grid ? AmColors.y1 : AmColors.w1,
+                onPressed: () {
+                  setState(() => _grid = !_grid);
+                  if (_grid) _gridSpinner(anchor);
+                },
+              ),
+            ),
+          ),
+          cell(
+            hasSelection
+                ? AmIconButton(
+                    icon: switch (_soloMode) {
+                      1 => 'ic_preview_mode_solo_on',
+                      2 => 'ic_preview_mode_solo_off_50',
+                      _ => 'ic_preview_mode_solo_off',
+                    },
+                    tooltip: 'Solo',
+                    onPressed: () =>
+                        setState(() => _soloMode = (_soloMode + 1) % 3),
+                  )
+                // Disabled with nothing selected, as AM's is (EA:6567-6585).
+                : const Center(
+                    child: AmIcon('ic_preview_mode_solo_off_disabled'),
+                  ),
+          ),
+          cell(
+            // shortcut: Active Camera View is not built (inventory session 13); AM disables
+            // the button when the scene has no camera, and so does Motive for now.
+            Center(
+              child: AmIcon(
+                'ic_preview_mode_camera_off',
+                color: hasCamera ? AmColors.s1 : AmColors.s1,
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 18,
+            child: Padding(
+              padding: const EdgeInsets.all(5),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: AmColors.a10,
+                  borderRadius: BorderRadius.circular(3),
+                ),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: AmIconButton(
+                        icon: 'ic_viewmode_zoom_in',
+                        tooltip: 'Zoom in',
+                        onPressed: () => _setZoom(
+                          _zoomSteps.firstWhere(
+                            (s) => s > _zoom + 1e-6,
+                            orElse: () => 64,
+                          ),
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      height: 20,
+                      child: Center(
+                        child: Text(
+                          _zoom * 100 >= 99999
+                              ? '99999+'
+                              : '${(_zoom * 100).toInt()}%',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            color: AmColors.w1,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: AmIconButton(
+                        icon: 'ic_viewmode_zoom_out',
+                        tooltip: 'Zoom out',
+                        onPressed: () => _setZoom(
+                          _zoomSteps.lastWhere(
+                            (s) => s < _zoom - 1e-6,
+                            orElse: () => 0.01,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<String?> _ask(
@@ -2255,7 +2511,7 @@ class _EditorPageState extends State<EditorPage>
               onPrevFrame: () => _skip(-1),
               onPlay: _togglePlay,
               onNextFrame: () => _skip(1),
-              copyPaste: () => _copyPasteMenu(selected),
+              copyPaste: (anchor) => _copyPasteMenu(anchor, selected),
               previewOpen: _rail,
               onPreviewModes: () => setState(() => _rail = !_rail),
             ),
@@ -2436,6 +2692,37 @@ class _EditorPageState extends State<EditorPage>
                   'shape': s.id,
                   'label': '',
                   ..._newSpan(),
+                });
+              },
+              onNull: () {
+                setState(() => _addOpen = false);
+                _edit({'op': 'add_null', 'parent': _scope, ..._newSpan()});
+              },
+              onEmptyGroup: () {
+                setState(() => _addOpen = false);
+                // pT.EPL: 2000 ms whatever the default layer duration is.
+                final span = _newSpan();
+                _edit({
+                  'op': 'add_empty_group',
+                  'parent': _scope,
+                  'start_ms': span['start_ms'],
+                  'end_ms': span['end_ms']! - defaultLayerDuration.value + 2000,
+                });
+              },
+              onCamera: () {
+                setState(() => _addOpen = false);
+                // pT.NLH: from the playhead to the end of the project.
+                final span = _newSpan();
+                final total = _scope.isEmpty
+                    ? _endMs
+                    : _find(_scope)!.endMs - _find(_scope)!.startMs;
+                _edit({
+                  'op': 'add_camera',
+                  'parent': _scope,
+                  'start_ms': total == 0
+                      ? span['start_ms']
+                      : math.min(span['start_ms']!, total - 1),
+                  'end_ms': total == 0 ? span['end_ms'] : total,
                 });
               },
             ),
@@ -2640,7 +2927,7 @@ class _EditorPageState extends State<EditorPage>
                     : CustomPaint(
                         foregroundPainter: _tfOverlay(v),
                         child: CustomPaint(
-                          foregroundPainter: _grid ? const _ThirdsGrid() : null,
+                          foregroundPainter: null,
                           child: _spoidOn
                               ? _spoidLayer(_frameView())
                               : _gradientShown != null
@@ -2659,48 +2946,32 @@ class _EditorPageState extends State<EditorPage>
             ),
           ),
         ),
+        // RBR/QR + grid.frag: over the whole preview, through the scene's middle.
+        if (_grid)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final fit = math.min(
+                    box.maxWidth / v.width,
+                    box.maxHeight / v.height,
+                  );
+                  return CustomPaint(
+                    painter: _AmGrid(
+                      _gridSpacing * fit * _zoom,
+                      MediaQuery.devicePixelRatioOf(context),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
         if (_rail)
           Positioned(
             right: 0,
             top: 0,
             bottom: 0,
-            width: 56,
-            child: ColoredBox(
-              color: AmColors.a9,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  _railButton(
-                    _pixel
-                        ? 'ic_viewmode_pixel_preview_on'
-                        : 'ic_viewmode_pixel_preview_off',
-                    'Pixel preview',
-                    () => setState(() => _pixel = !_pixel),
-                  ),
-                  _railButton(
-                    'ic_preview_mode_grid_off',
-                    _grid ? 'Hide grid' : 'Show grid',
-                    () => setState(() => _grid = !_grid),
-                    color: _grid ? AmColors.y1 : null,
-                  ),
-                  const SizedBox(height: 12),
-                  _railButton(
-                    'ic_viewmode_zoom_in',
-                    'Zoom in',
-                    () => _setZoom(_zoom * 1.25),
-                  ),
-                  Text(
-                    '${(_zoom * 100).round()}%',
-                    style: const TextStyle(fontSize: 12, color: AmColors.w1),
-                  ),
-                  _railButton(
-                    'ic_viewmode_zoom_out',
-                    'Zoom out',
-                    () => _setZoom(_zoom / 1.25),
-                  ),
-                ],
-              ),
-            ),
+            child: _viewModePanel(v, MediaQuery.sizeOf(context).width / 7),
           ),
         if (_error != null || _skipped.isNotEmpty)
           Positioned(
@@ -5573,30 +5844,33 @@ class _TransformMarks extends CustomPainter {
       old.sceneWidth != sceneWidth;
 }
 
-class _ThirdsGrid extends CustomPainter {
-  const _ThirdsGrid();
+/// AM's preview grid: lines [spacing] apart through the middle, one device pixel wide, light
+/// gray at 30%, gone once the cells are under 4.5 device pixels.
+class _AmGrid extends CustomPainter {
+  const _AmGrid(this.spacing, this.dpr);
+
+  final double spacing, dpr;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final p = Paint()
-      ..color = const Color(0x99ffffff)
-      ..strokeWidth = 1;
-    for (var i = 1; i < 3; i++) {
-      canvas.drawLine(
-        Offset(size.width * i / 3, 0),
-        Offset(size.width * i / 3, size.height),
-        p,
-      );
-      canvas.drawLine(
-        Offset(0, size.height * i / 3),
-        Offset(size.width, size.height * i / 3),
-        p,
-      );
+    if (spacing * dpr < 4.5) return;
+    final paint = Paint()
+      ..color = const Color(0x4dd9d9d9)
+      ..strokeWidth = 1 / dpr;
+    final c = size.center(Offset.zero);
+    final nx = (c.dx / spacing).ceil(), ny = (c.dy / spacing).ceil();
+    for (var i = -nx; i <= nx; i++) {
+      final x = c.dx + i * spacing;
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (var i = -ny; i <= ny; i++) {
+      final y = c.dy + i * spacing;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
     }
   }
 
   @override
-  bool shouldRepaint(_ThirdsGrid old) => false;
+  bool shouldRepaint(_AmGrid old) => old.spacing != spacing || old.dpr != dpr;
 }
 
 /// Checkboxes for the options; pops with the ticked keys.

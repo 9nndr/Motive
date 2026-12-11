@@ -23,6 +23,9 @@ struct Inner {
     project: Project,
     assets: Assets,
     renderer: Renderer,
+    /// AM's view-mode Solo button (gLa/Ts, SceneRenderingKt): 1 shows only the `ids` of the main
+    /// scene, 2 draws them at half opacity; 0 or no ids draws as usual. Preview only.
+    solo: (i32, Vec<i64>),
     /// The window the renderer draws into; after `renderer`, so its surface goes first.
     #[cfg(target_os = "android")]
     window: Option<NativeWindow>,
@@ -97,7 +100,7 @@ pub unsafe extern "C" fn am_viewer_present(viewer: *mut Viewer, t_ms: i64) -> *m
     }
     // SAFETY: guaranteed by the caller.
     let v = unsafe { lock(viewer) };
-    to_c(match catch_unwind(AssertUnwindSafe(|| v.renderer.present(&v.project.scene, &v.assets, t_ms))) {
+    to_c(match catch_unwind(AssertUnwindSafe(|| v.renderer.present(&preview_scene(&v), &v.assets, t_ms))) {
         Ok(Ok(skipped)) => json!({ "ok": true, "skipped": skipped }),
         Ok(Err(e)) => error(e),
         Err(_) => error("internal error"),
@@ -134,6 +137,7 @@ fn open(bytes: &[u8], assets: PathBuf, media: Option<PathBuf>) -> Result<(Viewer
         project: Project::new(scene),
         assets,
         renderer,
+        solo: (0, Vec::new()),
         #[cfg(target_os = "android")]
         window: None,
     };
@@ -240,7 +244,7 @@ pub unsafe extern "C" fn am_viewer_render(viewer: *mut Viewer, t_ms: i64, w: u32
     }
     // SAFETY: guaranteed by the caller.
     let v = unsafe { lock(viewer) };
-    let value = match catch_unwind(AssertUnwindSafe(|| v.renderer.render_sized(&v.project.scene, &v.assets, t_ms, w, h))) {
+    let value = match catch_unwind(AssertUnwindSafe(|| v.renderer.render_sized(&preview_scene(&v), &v.assets, t_ms, w, h))) {
         Ok(Ok(frame)) if frame.rgba.len() == len => {
             // SAFETY: `rgba` has `len` writable bytes, and `len` is the frame's size.
             unsafe { std::ptr::copy_nonoverlapping(frame.rgba.as_ptr(), rgba, len) };
@@ -459,6 +463,45 @@ pub unsafe extern "C" fn am_viewer_play(viewer: *mut Viewer, t_ms: i64) -> *mut 
     to_c(json!({ "ok": true }))
 }
 
+/// The scene the preview draws: the project's, changed by the Solo mode.
+fn preview_scene(v: &Inner) -> std::borrow::Cow<'_, am_core::model::scene::Scene> {
+    let (mode, ids) = &v.solo;
+    if *mode == 0 || ids.is_empty() {
+        return std::borrow::Cow::Borrowed(&v.project.scene);
+    }
+    let mut scene = v.project.scene.clone();
+    for e in &mut scene.elements {
+        let picked = ids.contains(&e.id);
+        match mode {
+            1 if !picked => e.hidden = true,
+            2 if picked => e.transform.opacity = am_core::model::keyable::Keyable::constant(0.5),
+            _ => {}
+        }
+    }
+    std::borrow::Cow::Owned(scene)
+}
+
+/// Sets the Solo mode: `mode` 0 normal, 1 solo, 2 half opacity, for the main scene layers
+/// `ids` (a JSON array).
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `ids` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_solo(viewer: *mut Viewer, mode: i32, ids: *const c_char) -> *mut c_char {
+    if viewer.is_null() || ids.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let (mut v, ids) = (unsafe { lock(viewer) }, unsafe { CStr::from_ptr(ids) }.to_string_lossy());
+    to_c(match serde_json::from_str::<Vec<i64>>(&ids) {
+        Ok(ids) => {
+            v.solo = (mode, ids);
+            json!({ "ok": true })
+        }
+        Err(e) => error(e.to_string()),
+    })
+}
+
 /// The files of the media URIs whose sound the mix plays.
 fn sound_files(v: &Inner) -> std::collections::HashMap<String, PathBuf> {
     let uris = v.project.scene.elements.iter().flat_map(|e| [e.src.as_deref(), e.fill_video.as_deref()]).flatten();
@@ -599,7 +642,8 @@ pub unsafe extern "C" fn am_viewer_layers(viewer: *mut Viewer, t_ms: i64) -> *mu
     })
 }
 
-/// The layer at `path` (a JSON array of ids) as XML in `xml`, for the `paste` and `paste_style` ops.
+/// The layer at `path` (a JSON array of ids), or the layers at several paths (an array of such
+/// arrays), as XML in `xml`, for the `paste` and `paste_style` ops.
 ///
 /// # Safety
 /// `viewer` comes from `am_viewer_open` and is not closed; `path` is null or NUL-terminated.
@@ -611,8 +655,11 @@ pub unsafe extern "C" fn am_viewer_copy(viewer: *mut Viewer, path: *const c_char
     // SAFETY: guaranteed by the caller.
     let (v, path) = (unsafe { lock(viewer) }, unsafe { CStr::from_ptr(path) }.to_string_lossy());
     let value = catch_unwind(AssertUnwindSafe(|| {
-        let path: Vec<i64> = serde_json::from_str(&path).map_err(|e| e.to_string())?;
-        am_core::model::ops::copy_xml(&v.project.scene, &path)
+        let paths: Vec<Vec<i64>> = match serde_json::from_str::<Vec<i64>>(&path) {
+            Ok(one) => vec![one],
+            Err(_) => serde_json::from_str(&path).map_err(|e| e.to_string())?,
+        };
+        am_core::model::ops::copy_layers_xml(&v.project.scene, &paths)
     }));
     to_c(match value {
         Ok(Ok(xml)) => json!({ "ok": true, "xml": xml }),

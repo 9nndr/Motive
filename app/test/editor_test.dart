@@ -362,19 +362,14 @@ void main() {
     Future<void> menu(String tooltip, String item) async {
       await t.tap(find.byTooltip(tooltip));
       await t.pumpAndSettle();
-      await t.tap(
-        find.descendant(
-          of: find.byWidgetPredicate((w) => w is PopupMenuItem),
-          matching: find.text(item),
-        ),
-      );
+      await t.tap(find.text(item).last);
       await t.pump();
     }
 
     await settle(t, () => tip('Hide'));
     await tapFirstBar(t);
     await settle(t, () => tip('Speed'));
-    await menu('Copy and paste', 'Copy Layer (including style)');
+    await menu('Copy and paste', 'Copy Layer');
     await settle(t, () => shows('Layer copied'));
     await menu('Copy and paste', 'Paste Layer');
     await settle(t, () => kept.isNotEmpty);
@@ -419,7 +414,8 @@ void main() {
     await t.pump();
     await t.tap(find.byTooltip('Zoom in'));
     await t.pump();
-    expect(find.text('125%'), findsOneWidget);
+    // AM's zoom steps: 100% -> 150%.
+    expect(find.text('150%'), findsOneWidget);
 
     await t.pumpWidget(const SizedBox());
     await t.runAsync(
@@ -711,6 +707,8 @@ void main() {
     await t.tap(find.byTooltip('Add layer'));
     await settle(t, () => tip('Media'));
     await t.tap(find.byTooltip('Media'));
+    await t.pump();
+    await t.tap(find.text('View All'));
     await settle(t, () => kept.isNotEmpty);
     expect(File('${dir.path}/media/dot.png').readAsBytesSync(), png);
     // As large as fits the 40 × 20 scene: 20 × 20, so half sizes of 10.

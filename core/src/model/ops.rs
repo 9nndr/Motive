@@ -184,6 +184,14 @@ pub enum Op {
     },
     /// A text layer's content, size (AM points) and alignment (`left`, `center`, `right`).
     SetText { path: Vec<i64>, content: Option<String>, size: Option<f32>, align: Option<String> },
+    /// AM's Object tab Null (pT.bd): "Null N" at the scene's middle, from `start_ms` to `end_ms`.
+    AddNull { parent: Vec<i64>, start_ms: i32, end_ms: i32 },
+    /// AM's Object tab Camera (pT.NLH): "Camera N" looking at the scene from the distance where
+    /// one unit shows at scale 1 for a 60 degree view, focus and fog set from that distance.
+    AddCamera { parent: Vec<i64>, start_ms: i32, end_ms: i32 },
+    /// AM's Object tab Empty Group (pT.EPL): "Group N" holding an empty scene the size of the
+    /// one it is added to, transparent, at its middle.
+    AddEmptyGroup { parent: Vec<i64>, start_ms: i32, end_ms: i32 },
     /// AM's Group, Group & Mask and Group & Exclude (ElementGroupingKt.groupElements): the
     /// layers `ids` of the scene at `parent` move into a new group named "`label` N" at the
     /// bottom-most one's place. `frame` is the group's scene in the parent (`[left, top, right,
@@ -281,8 +289,14 @@ pub enum Op {
     },
     /// Links a layer to another layer in the same list, or unlinks it (`parent` null).
     SetParent { path: Vec<i64>, parent: Option<i64> },
-    /// Layers copied with [`copy_xml`], on top of the layers in `parent`, with new ids.
-    Paste { parent: Vec<i64>, xml: String },
+    /// Layers copied with [`copy_xml`], on top of the layers in `parent`, with new ids. With
+    /// `at_ms` they move in time so the earliest one starts there (ik action_paste_element).
+    Paste {
+        parent: Vec<i64>,
+        xml: String,
+        #[serde(default)]
+        at_ms: Option<i32>,
+    },
     /// AM's Paste Style: copies `parts` of the first layer in `xml` onto the layer at `path`.
     /// Parts: `color_fill`, `border_shadow`, `blending_opacity`, `transform`, `text`, `volume`,
     /// `effects`, `speed`.
@@ -776,6 +790,59 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
         }
         Op::TrimStart { path, ms } => trim_start(element(scene, path)?, *ms)?,
         Op::TrimEnd { path, ms } => trim_end(element(scene, path)?, *ms)?,
+        Op::AddNull { parent, start_ms, end_ms } => {
+            let id = max_id(scene) + 1;
+            let target = layers(scene, parent)?;
+            let mut e = new_layer(id, &numbered(&target.elements, "Null"), *end_ms);
+            timed(&mut e, Some(*start_ms), Some(*end_ms))?;
+            e.transform.location = Keyable::constant([target.width as f32 / 2.0, target.height as f32 / 2.0, 0.0]);
+            e.kind = ElementKind::NullObject;
+            target.elements.push(e);
+        }
+        Op::AddCamera { parent, start_ms, end_ms } => {
+            let id = max_id(scene) + 1;
+            let target = layers(scene, parent)?;
+            let (w, h) = (target.width as f32, target.height as f32);
+            // CameraElementKt.calcCameraZoom with AM's default 60 degree field of view.
+            let zoom = w.max(h) / (30.0f32.to_radians()).tan() / 2.0;
+            let mut e = new_layer(id, &numbered(&target.elements, "Camera"), *end_ms);
+            timed(&mut e, Some(*start_ms), Some(*end_ms))?;
+            e.transform.location = Keyable::constant([w / 2.0, h / 2.0, -zoom]);
+            e.kind = ElementKind::Camera(Box::new(Camera {
+                orthographic: false,
+                fov: Keyable::constant(60.0),
+                focus_blur: false,
+                blur_strength: Keyable::constant(0.5),
+                depth_of_field: Keyable::constant(zoom / 10.0),
+                focus_distance: Keyable::constant(zoom),
+                fog: false,
+                fog_color: Keyable::constant(Color::WHITE),
+                fog_near: Keyable::constant(zoom),
+                fog_far: Keyable::constant(zoom * 2.0),
+            }));
+            target.elements.push(e);
+        }
+        Op::AddEmptyGroup { parent, start_ms, end_ms } => {
+            let id = max_id(scene) + 1;
+            let target = layers(scene, parent)?;
+            let (w, h) = (target.width, target.height);
+            let nested = Scene {
+                width: w,
+                height: h,
+                export_width: target.export_width,
+                export_height: target.export_height,
+                fphs: target.fphs,
+                background: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+                retime: Retime::Off,
+                ..Scene::default()
+            };
+            let mut g = new_layer(id, &numbered(&target.elements, "Group"), *end_ms);
+            timed(&mut g, Some(*start_ms), Some(*end_ms))?;
+            g.transform.location = Keyable::constant([w as f32 / 2.0, h as f32 / 2.0, 0.0]);
+            g.fill_type = FillType::Intrinsic;
+            g.kind = ElementKind::Nested { link: None, properties: Vec::new(), scene: Box::new(nested) };
+            target.elements.push(g);
+        }
         Op::Group { parent, ids, label, blending, frame, actual } => {
             let id = max_id(scene) + 1;
             let target = layers(scene, parent)?;
@@ -1095,12 +1162,18 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             }
             list[i].parent = *parent;
         }
-        Op::Paste { parent, xml } => {
+        Op::Paste { parent, xml, at_ms } => {
             let clip = read_clip(xml)?;
             let mut next = max_id(scene);
             let target = layers(scene, parent)?;
             let mut pasted = clip.elements;
             reid(&mut pasted, &mut next);
+            if let (Some(at), Some(first)) = (at_ms, pasted.iter().map(|e| e.start_time).min()) {
+                for e in &mut pasted {
+                    e.start_time += at - first;
+                    e.end_time += at - first;
+                }
+            }
             let ids: Vec<i64> = pasted.iter().map(|e| e.id).collect();
             for e in &mut pasted {
                 // A parent left behind in the other project is not here.
@@ -1216,11 +1289,25 @@ fn set_params(props: &mut Vec<Property>, params: &[EffectParam]) -> R<()> {
 /// The layer at `path` as a small project of its own, for [`Op::Paste`] and [`Op::PasteStyle`];
 /// it keeps the media list, so pasting into another project finds the files.
 pub fn copy_xml(scene: &Scene, path: &[i64]) -> R<String> {
+    copy_layers_xml(scene, &[path.to_vec()])
+}
+
+/// AM's Copy Layers (ik action_copy_element): the layers at `paths`, in the order of the list
+/// holding them, as one clip; a parent link to a layer not copied is dropped on paste.
+pub fn copy_layers_xml(scene: &Scene, paths: &[Vec<i64>]) -> R<String> {
     let mut copy = scene.clone();
-    let e = find(&mut copy, path)?;
-    let e = e.0[e.1].clone();
+    let mut picked = Vec::new();
+    for path in paths {
+        let (list, i) = find(&mut copy, path)?;
+        picked.push((i, list[i].clone()));
+    }
+    if picked.is_empty() {
+        return Err("nothing to copy".into());
+    }
+    picked.sort_by_key(|(i, _)| *i);
     let media = copy.media.clone();
-    Ok(write::write_project(&Scene { elements: vec![e], media, ..Scene { title: "clip".into(), ..scene.clone() } }))
+    let elements = picked.into_iter().map(|(_, e)| e).collect();
+    Ok(write::write_project(&Scene { elements, media, ..Scene { title: "clip".into(), ..scene.clone() } }))
 }
 
 fn read_clip(xml: &str) -> R<Scene> {
@@ -1936,6 +2023,45 @@ mod tests {
     }
 
     #[test]
+    fn adds_nulls_and_cameras_like_am() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"add_null","parent":[],"start_ms":100,"end_ms":2133}"#)).unwrap();
+        p.apply(&op(r#"{"op":"add_null","parent":[],"start_ms":0,"end_ms":10}"#)).unwrap();
+        p.apply(&op(r#"{"op":"add_camera","parent":[],"start_ms":0,"end_ms":2000}"#)).unwrap();
+        let n = p.scene.elements.len();
+        let labels: Vec<_> = p.scene.elements[n - 3..].iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, ["Null 1", "Null 2", "Camera 1"]);
+        let cam = &p.scene.elements[n - 1];
+        let (w, h) = (p.scene.width as f32, p.scene.height as f32);
+        let zoom = w.max(h) / 30f32.to_radians().tan() / 2.0;
+        assert_eq!(cam.transform.location.keyframes[0].value, [w / 2.0, h / 2.0, -zoom]);
+        let ElementKind::Camera(c) = &cam.kind else { panic!("not a camera") };
+        assert_eq!(c.fog_far.keyframes[0].value, zoom * 2.0);
+        assert!(matches!(p.scene.elements[n - 3].kind, ElementKind::NullObject));
+        p.apply(&op(r#"{"op":"add_empty_group","parent":[],"start_ms":0,"end_ms":2000}"#)).unwrap();
+        let g = p.scene.elements.last().unwrap();
+        assert_eq!(g.label, "Group 1");
+        let ElementKind::Nested { scene, .. } = &g.kind else { panic!("not a group") };
+        assert_eq!((scene.width, scene.height, scene.elements.len()), (p.scene.width, p.scene.height, 0));
+    }
+
+    #[test]
+    fn copies_several_layers_and_pastes_them_at_the_playhead() {
+        let mut p = project();
+        let add = |p: &mut Project, l: &str, s: i32, e: i32| {
+            p.apply(&op(&format!(r#"{{"op":"add_shape","parent":[],"shape":"rect","label":"{l}","start_ms":{s},"end_ms":{e}}}"#))).unwrap();
+            p.scene.elements.last().unwrap().id
+        };
+        let (a, b) = (add(&mut p, "a", 1000, 2000), add(&mut p, "b", 1500, 3000));
+        // Asked top first; copied in list order.
+        let xml = copy_layers_xml(&p.scene, &[vec![b], vec![a]]).unwrap();
+        let before = p.scene.elements.len();
+        p.apply(&Op::Paste { parent: vec![], xml, at_ms: Some(4000) }).unwrap();
+        let got: Vec<_> = p.scene.elements[before..].iter().map(|e| (e.label.as_str(), e.start_time, e.end_time)).collect();
+        assert_eq!(got, [("a", 4000, 5000), ("b", 4500, 6000)]);
+    }
+
+    #[test]
     fn groups_like_am() {
         let mut p = project();
         let add = |p: &mut Project, l: &str, s: i32, e: i32| {
@@ -2070,7 +2196,7 @@ mod tests {
 
         // The group (7, holding 3) is copied and pasted: every id is new, inside too.
         let xml = copy_xml(&p.scene, &[7]).unwrap();
-        p.apply(&Op::Paste { parent: vec![], xml: xml.clone() }).unwrap();
+        p.apply(&Op::Paste { parent: vec![], xml: xml.clone(), at_ms: None }).unwrap();
         let top = p.scene.elements.last().unwrap();
         assert_eq!(top.id, 10);
         let ElementKind::Nested { scene, .. } = &top.kind else { panic!() };
