@@ -34,8 +34,34 @@ enum Param {
 
 struct ShapeDef {
     params: Vec<(String, Param)>,
+    handles: Vec<HandleDef>,
     script: String,
     deprecated: bool,
+}
+
+/// A live shape's `<handle>` (LiveShapeParserKt): what dragging it on the preview edits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HandleDef {
+    pub id: String,
+    pub param: String,
+    /// x, y, xy, axis, angle or radius.
+    pub kind: String,
+    pub invert_x: bool,
+    pub invert_y: bool,
+    pub lock_ratio: bool,
+    /// round or square.
+    pub style: String,
+    /// none, dot, hollow-dot, grip, arrow or hollow-arrow.
+    pub icon: String,
+}
+
+/// `PositionedShapeHandle`: a handle where `getHandles` puts it, in layer coordinates, and the
+/// unit axis its icon and square follow.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedHandle {
+    pub def: HandleDef,
+    pub pos: Vec2,
+    pub axis: Vec2,
 }
 
 /// `LiveShapeKt.liveShapeSortOrder`: the add menu lists these first, in this order.
@@ -73,6 +99,7 @@ impl Assets {
             let Some(id) = root.attr("id") else { continue };
             let deprecated = root.attr("deprecated").as_deref() == Some("true");
             let mut params = Vec::new();
+            let mut handles = Vec::new();
             let mut script = String::new();
             for c in root.elements() {
                 match c.name().as_str() {
@@ -96,10 +123,24 @@ impl Assets {
                         }
                     }
                     "script" => script.push_str(&c.text()),
+                    "handle" => {
+                        let (Some(hid), Some(param)) = (c.attr("id"), c.attr("param")) else { continue };
+                        let invert = c.attr("invert").unwrap_or_default();
+                        handles.push(HandleDef {
+                            id: hid,
+                            param,
+                            kind: c.attr("type").unwrap_or_default(),
+                            invert_x: invert.contains('x'),
+                            invert_y: invert.contains('y'),
+                            lock_ratio: c.attr("lock-ratio").as_deref() == Some("true"),
+                            style: c.attr("style").unwrap_or_else(|| "round".into()),
+                            icon: c.attr("icon").unwrap_or_else(|| "none".into()),
+                        });
+                    }
                     _ => {}
                 }
             }
-            shapes.insert(id, ShapeDef { params, script, deprecated });
+            shapes.insert(id, ShapeDef { params, handles, script, deprecated });
         }
         let runtime = Runtime::new().map_err(|e| e.to_string())?;
         let effects = crate::effects::load(&dir.join("effects"))?;
@@ -163,6 +204,72 @@ impl Assets {
     /// Outline of live shape `id` with the element's parameter values at `env`; parameters the
     /// file lacks take the definition default.
     pub fn live_outline(&self, id: &str, props: &[Property], env: &Env) -> Result<Outline, String> {
+        self.call(id, props, env, "getPath", |_, result| Ok(script_outline(result)))
+    }
+
+    /// `LiveShapeScriptKt.getShapeHandles`: every `<handle>` of shape `id`, in file order, where
+    /// the script's `getHandles` puts it ((0, 0) when it gives none), with its axis by type.
+    pub fn live_handles(&self, id: &str, props: &[Property], env: &Env) -> Result<Vec<PlacedHandle>, String> {
+        let defs = &self.shapes.get(id).ok_or_else(|| format!("unknown live shape `{id}`"))?.handles;
+        if defs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let found: Vec<Option<(Vec2, Vec2)>> = self.call(id, props, env, "getHandles", |_, result| {
+            let Some(obj) = result.as_object() else { return Ok(vec![None; defs.len()]) };
+            let f = |v: &Value| v.as_number().map(|n| n as f32);
+            let two = |v: &Value| {
+                let a = v.as_array()?;
+                (a.len() == 2).then(|| Some([f(&a.get(0).ok()?)?, f(&a.get(1).ok()?)?])).flatten()
+            };
+            Ok(defs
+                .iter()
+                .map(|d| {
+                    let v: Value = obj.get(d.id.as_str()).ok()?;
+                    if v.is_array() {
+                        return two(&v).map(|p| (p, [0.0, 0.0]));
+                    }
+                    let o = v.as_object()?;
+                    let (x, y): (Value, Value) = (o.get("x").ok()?, o.get("y").ok()?);
+                    let axis = o.get::<_, Value>("axis").ok().and_then(|a| two(&a)).unwrap_or([0.0, 0.0]);
+                    Some(([f(&x)?, f(&y)?], axis))
+                })
+                .collect())
+        })?;
+        let unit = |v: Vec2| {
+            let l = v[0].hypot(v[1]);
+            if l == 0.0 { v } else { [v[0] / l, v[1] / l] }
+        };
+        Ok(defs
+            .iter()
+            .zip(found)
+            .map(|(d, f)| {
+                let (pos, given) = f.unwrap_or(([0.0, 0.0], [0.0, 0.0]));
+                let axis = match d.kind.as_str() {
+                    "x" => [1.0, 0.0],
+                    "y" => [0.0, 1.0],
+                    "xy" => [1.0, 1.0],
+                    // perpCCw(normalize(pos)).
+                    "angle" => {
+                        let n = unit(pos);
+                        [n[1], -n[0]]
+                    }
+                    "radius" => unit(pos),
+                    _ => unit(given),
+                };
+                PlacedHandle { def: d.clone(), pos, axis }
+            })
+            .collect())
+    }
+
+    /// Calls `function(params)` in shape `id`'s script with the element's values at `env`.
+    fn call<T>(
+        &self,
+        id: &str,
+        props: &[Property],
+        env: &Env,
+        function: &str,
+        read: impl for<'js> FnOnce(rquickjs::Ctx<'js>, Value<'js>) -> rquickjs::Result<T>,
+    ) -> Result<T, String> {
         let def = self.shapes.get(id).ok_or_else(|| format!("unknown live shape `{id}`"))?;
         let mut contexts = self.contexts.borrow_mut();
         if !contexts.contains_key(id) {
@@ -174,33 +281,34 @@ impl Assets {
             .map_err(|e| format!("{id}: script failed: {e}"))?;
             contexts.insert(id.to_owned(), ctx);
         }
-        contexts[id].with(|ctx| {
-            let params = Object::new(ctx.clone())?;
-            for (name, default) in &def.params {
-                let given = props.iter().find(|p| &p.name == name).map(|p| &p.value);
-                let value = match (given, default) {
-                    (Some(PropValue::Float(k)), _) => Param::Num(k.at(env) as f64),
-                    (Some(PropValue::Int(i)), _) => Param::Num(*i as f64),
-                    (Some(PropValue::Bool(b)), _) => Param::Bool(*b),
-                    (Some(PropValue::Vec2(k)), _) => Param::Vec2(k.at(env)),
-                    (_, d) => d.clone(),
-                };
-                match value {
-                    Param::Num(n) => params.set(name.as_str(), n)?,
-                    Param::Bool(b) => params.set(name.as_str(), b)?,
-                    Param::Vec2([x, y]) => {
-                        let o = Object::new(ctx.clone())?;
-                        o.set("x", x)?;
-                        o.set("y", y)?;
-                        params.set(name.as_str(), o)?;
+        contexts[id]
+            .with(|ctx| {
+                let params = Object::new(ctx.clone())?;
+                for (name, default) in &def.params {
+                    let given = props.iter().find(|p| &p.name == name).map(|p| &p.value);
+                    let value = match (given, default) {
+                        (Some(PropValue::Float(k)), _) => Param::Num(k.at(env) as f64),
+                        (Some(PropValue::Int(i)), _) => Param::Num(*i as f64),
+                        (Some(PropValue::Bool(b)), _) => Param::Bool(*b),
+                        (Some(PropValue::Vec2(k)), _) => Param::Vec2(k.at(env)),
+                        (_, d) => d.clone(),
+                    };
+                    match value {
+                        Param::Num(n) => params.set(name.as_str(), n)?,
+                        Param::Bool(b) => params.set(name.as_str(), b)?,
+                        Param::Vec2([x, y]) => {
+                            let o = Object::new(ctx.clone())?;
+                            o.set("x", x)?;
+                            o.set("y", y)?;
+                            params.set(name.as_str(), o)?;
+                        }
                     }
                 }
-            }
-            let get_path: Function = ctx.globals().get("getPath")?;
-            let result: Value = get_path.call((params,))?;
-            Ok(script_outline(result))
-        })
-        .map_err(|e: rquickjs::Error| format!("{id}: getPath failed: {e}"))
+                let f: Function = ctx.globals().get(function)?;
+                let result: Value = f.call((params,))?;
+                read(ctx, result)
+            })
+            .map_err(|e: rquickjs::Error| format!("{id}: {function} failed: {e}"))
     }
 }
 

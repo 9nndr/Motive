@@ -1116,3 +1116,37 @@ fn live_shapes_get_missing_parameters_at_their_defaults() {
     let ElementKind::Nested { scene: inner, .. } = &scene.elements[1].kind else { panic!() };
     assert!(props(&inner.elements[0].kind).iter().any(|p| p.name == "closed" && p.value == PropValue::Bool(false)));
 }
+
+#[test]
+fn live_shape_handles_come_from_the_script() {
+    let Some(assets) = assets() else { return };
+    let src = br##"<scene width="200" height="100" fps="30">
+      <shape id="1" startTime="0" endTime="1000" s=".roundrect">
+        <transform><location value="100.0,50.0,0.0" /><rotation value="90.0" /></transform>
+        <property name="size" type="vec2" value="40.0,30.0" />
+      </shape>
+      <shape id="2" startTime="0" endTime="1000" s=".pie" />
+      <shape id="3" startTime="0" endTime="1000"><path d="M 0 0 L 1 1 Z" /></shape>
+    </scene>"##;
+    let (mut scene, _) = read_project(&Document::parse(src).unwrap()).unwrap();
+    assets.fill_live_params(&mut scene);
+    let r = Renderer::new().unwrap();
+    let h = r.handles(&scene, &assets, &[1], 0).unwrap();
+    let all = h["handles"].as_array().unwrap();
+    let ids: Vec<&str> = all.iter().map(|x| x["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["r", "e", "w", "n", "s", "se", "ne", "sw", "nw"]);
+    // r sits at (-width + radius, -height) with the default radius 25.
+    assert_eq!(all[0]["pos"], serde_json::json!([-15.0, -30.0]));
+    assert_eq!((all[0]["style"].as_str(), all[0]["icon"].as_str()), (Some("square"), Some("grip")));
+    assert_eq!(all[2]["invert"], serde_json::json!([true, false]));
+    assert_eq!(all[5]["lock_ratio"], serde_json::json!(true));
+    assert_eq!(h["location"], serde_json::json!([100.0, 50.0]));
+    assert_eq!(h["rotation"], serde_json::json!(90.0));
+    // The angle handle's axis is perpendicular to its position.
+    let pie = r.handles(&scene, &assets, &[2], 0).unwrap();
+    let s = &pie["handles"].as_array().unwrap()[1];
+    let (p, a) = (&s["pos"], &s["axis"]);
+    let dot = p[0].as_f64().unwrap() * a[0].as_f64().unwrap() + p[1].as_f64().unwrap() * a[1].as_f64().unwrap();
+    assert!(dot.abs() < 1e-3, "{p} {a}");
+    assert!(r.handles(&scene, &assets, &[3], 0).unwrap().is_null());
+}

@@ -17,6 +17,7 @@ import 'am_effect_browser.dart';
 import 'am_editor_bars.dart';
 import 'am_panels.dart';
 import 'am_settings.dart';
+import 'am_shape_handles.dart';
 import 'am_text_editor.dart';
 import 'am_transform.dart';
 import 'am_timeline.dart';
@@ -221,6 +222,15 @@ class _EditorPageState extends State<EditorPage>
   // AM's editmode_gradient_endpoints: the bounds the ends sit on, read for one layer tree and
   // path (null when they could not be read), and the ends [sx, sy, ex, ey] while one is dragged.
   (List<Layer>, List<int>, List<double>?)? _gradBox;
+
+  /// The shown live shape's handle data by layer tree, path and playhead.
+  (List<Layer>, List<int>, int, Map<String, dynamic>?)? _hBox;
+  bool _hLoading = false, _hStale = false;
+  AmHandleDrag? _hDrag;
+  int? _hPointer;
+
+  /// Edit Shape's selectedPoint after a handle drag; a row picked in the panel clears it.
+  int? _hSel;
   List<double>? _gradEnds;
   bool _gradStart = true, _gradMoved = false;
   Offset _gradFrom = Offset.zero;
@@ -594,6 +604,224 @@ class _EditorPageState extends State<EditorPage>
       });
     }
     return _gradBox!.$3;
+  }
+
+  /// The live shape whose handles show (editmode_live_shape): the one selected layer, with no
+  /// tool open but Edit Shape.
+  // shortcut: top-level layers only, as the gradient ends (a group's transform is not applied),
+  // and not while playing, when AM still draws them.
+  Layer? get _handlesShown {
+    final sel = _selected;
+    if (sel == null || sel.length != 1 || _playing || _spoid) return null;
+    if (_tool != null && _tool != AmTool.editShape) return null;
+    final l = _find(sel);
+    return l?.shape != null && l!.path.length == 1 ? l : null;
+  }
+
+  /// [l]'s handle data at the playhead, read again when the layers or the playhead change.
+  Map<String, dynamic>? _handlesOf(Layer l) {
+    final h = _hBox;
+    if (h == null ||
+        !identical(h.$1, _layers) ||
+        !_samePath(h.$2, l.path) ||
+        h.$3 != _ms) {
+      _hBox = (
+        _layers,
+        l.path,
+        _ms,
+        h != null && _samePath(h.$2, l.path) ? h.$4 : null,
+      );
+      if (_shapeDefs == null) _readCatalog();
+      _readHandles(l.path);
+    }
+    return _hBox!.$4;
+  }
+
+  void _readHandles(List<int> path) {
+    if (_hLoading) {
+      _hStale = true;
+      return;
+    }
+    _hLoading = true;
+    final ms = _ms;
+    _call((v) => v.handles(path, ms))
+        .then<Map<String, dynamic>?>((h) => h, onError: (_) => null)
+        .then((h) {
+          _hLoading = false;
+          if (!mounted) return;
+          final b = _hBox;
+          if (b != null && _samePath(b.$2, path)) {
+            setState(() => _hBox = (b.$1, b.$2, b.$3, h));
+          }
+          if (_hStale) {
+            _hStale = false;
+            _readHandles(path);
+          }
+        });
+  }
+
+  /// The handle drawn as selected: the dragged one; in Edit Shape the one last dragged, else
+  /// the selected row's first.
+  int? _hSelected(Layer l, Map<String, dynamic> h) {
+    if (_hDrag != null) return _hDrag!.index;
+    if (_tool != AmTool.editShape) return null;
+    final rows = _shapeRows(l);
+    if (rows.isEmpty) return null;
+    final row = _edgeKey(rows);
+    final handles = (h['handles'] as List).cast<Map<String, dynamic>>();
+    final s = _hSel;
+    if (s != null && s < handles.length && handles[s]['param'] == row) return s;
+    final i = handles.indexWhere((x) => x['param'] == row);
+    return i < 0 ? null : i;
+  }
+
+  /// gLa.X.S on DOWN at scene point [p]: takes the nearest handle unless the layer's location
+  /// is nearer or the handle is more than 15% of the scene away.
+  bool _handleDown(Layer l, Map<String, dynamic> h, Offset p, Viewer v) {
+    final handles = (h['handles'] as List).cast<Map<String, dynamic>>();
+    if (handles.isEmpty) return false;
+    final m = h['matrix'] as List;
+    var best = 0;
+    var dist = double.infinity;
+    for (final (i, x) in handles.indexed) {
+      final d = (amApply(m, x['pos'] as List) - p).distance;
+      if (d < dist) (best, dist) = (i, d);
+    }
+    final loc = h['location'] as List;
+    final toLoc =
+        (p - Offset((loc[0] as num).toDouble(), (loc[1] as num).toDouble()))
+            .distance;
+    if (toLoc < dist || dist / math.min(v.width, v.height) > 0.15) {
+      return false;
+    }
+    final handle = handles[best];
+    final params = _shapeParams(l);
+    final param = params.where((x) => x['id'] == handle['param']).firstOrNull;
+    if (param == null) return false;
+    final points = [
+      for (final x in params)
+        if (x['tag'] == 'point') x['id'] as String,
+    ];
+    final centred = [
+      for (final x in params)
+        if (x['tag'] == 'point' &&
+            !const {'size', 'offset'}.contains((x['attrs'] as Map)['type']))
+          x['id'] as String,
+    ];
+    final keyed =
+        (l.props['location']?.keyed ?? false) ||
+        centred.any((x) => l.props['shape.$x']?.keyed ?? false);
+    setState(() {
+      _hDrag = AmHandleDrag(
+        index: best,
+        handle: handle,
+        param: param,
+        values: {
+          for (final x in {...points, handle['param'] as String})
+            x: [..._value(l, 'shape.$x')],
+        },
+        recenter: keyed ? const {} : centred.toSet(),
+        last: p,
+      );
+      // In Edit Shape the handle's row becomes the selected one (swm.vS).
+      if (_tool == AmTool.editShape) _selectEdgeRow(handle['param'] as String);
+      _hSel = best;
+    });
+    return true;
+  }
+
+  /// The edit one drag step makes: the layer's move since the last one, then every value.
+  Map<String, Object?> _handleOps(Layer l, AmHandleDrag d) {
+    final by = d.moved - d.sent;
+    d.sent = d.moved;
+    return {
+      'op': 'batch',
+      'ops': [
+        if (by != Offset.zero)
+          {
+            'op': 'translate',
+            'path': l.path,
+            'by': [by.dx, by.dy, 0],
+          },
+        for (final e in d.values.entries)
+          ?_valueOp(l, 'shape.${e.key}', e.value),
+      ],
+    };
+  }
+
+  void _handleMove(Layer l, Map<String, dynamic> h, Offset p) {
+    final d = _hDrag;
+    if (d == null) return;
+    d.step(
+      p,
+      h,
+      lock: _lockAspect.value,
+      fromCenter: _sizeFromCenter.value,
+    );
+    _live(() => _handleOps(l, d));
+    _liveRun?.whenComplete(() => _readHandles(l.path));
+  }
+
+  /// UP or CANCEL: the drag's edits become one undo step; outside Edit Shape the handle is no
+  /// longer selected.
+  void _handleUp(Layer l) {
+    final d = _hDrag;
+    _hPointer = null;
+    if (d == null) return;
+    setState(() {
+      _hDrag = null;
+      if (_tool != AmTool.editShape) _hSel = null;
+    });
+    if (!_batchOpen && _liveRun == null) return;
+    () async {
+      await _liveRun;
+      await _edit(_handleOps(l, d));
+      if (_batchOpen && !_disposed) {
+        _batchOpen = false;
+        await _call((v) => v.batch(false));
+      }
+    }();
+  }
+
+  /// The live shape's outline and handles over the frame, and their drags.
+  Widget _handleLayer(Widget frame, Layer l, Viewer v) {
+    final h = _handlesOf(l);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final k = box.maxWidth / v.width;
+        final ms = _msIn(l);
+        final shown = h != null && ms >= l.startMs && ms < l.endMs;
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (e) {
+            if (h == null || _hPointer != null) return;
+            if (_handleDown(l, h, e.localPosition / k, v)) _hPointer = e.pointer;
+          },
+          onPointerMove: (e) {
+            if (e.pointer == _hPointer && h != null) {
+              _handleMove(l, h, e.localPosition / k);
+            }
+          },
+          onPointerUp: (e) {
+            if (e.pointer == _hPointer) _handleUp(l);
+          },
+          onPointerCancel: (e) {
+            if (e.pointer == _hPointer) _handleUp(l);
+          },
+          child: CustomPaint(
+            foregroundPainter: shown
+                ? AmShapeHandles(
+                    h,
+                    k,
+                    selected: _hSelected(l, h),
+                    dragging: _hDrag != null,
+                  )
+                : null,
+            child: frame,
+          ),
+        );
+      },
+    );
   }
 
   void _message(String text) {
@@ -1725,6 +1953,7 @@ class _EditorPageState extends State<EditorPage>
                         _pivotTab = false;
                         // A panel opens with no row picked (paramName null).
                         _edgeParam = null;
+                        _hSel = null;
                       });
                       if (t == AmTool.effects || t == AmTool.editShape) {
                         _openParams(selected, t);
@@ -1987,6 +2216,8 @@ class _EditorPageState extends State<EditorPage>
                               ? _gradientLayer(_frameView(), _gradientShown!, v)
                               : _shadowDragged != null
                               ? _shadowDragLayer(_frameView(), _shadowDragged!)
+                              : _handlesShown != null
+                              ? _handleLayer(_frameView(), _handlesShown!, v)
                               : _frameView(),
                         ),
                       ),
@@ -2873,7 +3104,11 @@ class _EditorPageState extends State<EditorPage>
   String _edgeKey(Set<String> rows) =>
       rows.contains(_edgeParam) ? _edgeParam! : rows.first;
 
-  void _selectEdgeRow(String name) => setState(() => _edgeParam = name);
+  void _selectEdgeRow(String name) => setState(() {
+    // swm.B7 only runs for another row; it points the selection at that row's first handle.
+    if (name != _edgeParam) _hSel = null;
+    _edgeParam = name;
+  });
 
   /// color_switch_holder: 37.5 dp; the stroke's color view (Stroke only), the title, the switch.
   Widget _edgeHeader(Layer l, String title, String edge) {
@@ -3857,22 +4092,27 @@ class _EditorPageState extends State<EditorPage>
   /// Reads the catalog and Edit Shape's preferences once. Live shapes already hold every
   /// parameter: the renderer fills them in on load and add, as AM does.
   Future<void> _openParams(Layer l, AmTool tool) async {
-    if (_fx == null) {
-      try {
-        final all = await _call((v) => v.catalog());
-        if (!mounted) return;
-        setState(() {
-          _fx = {for (final e in all.effects) e['id']: e};
-          _shapeDefs = {for (final e in all.shapes) e['id']: e};
-        });
-      } on RenderFailure catch (e) {
-        _message('Not read: $e');
-        return;
-      }
-    }
+    if (!await _readCatalog()) return;
     if (tool != AmTool.editShape) return;
     await Future.wait([_lockAspect.ready, _sizeFromCenter.ready]);
     if (mounted) setState(() {});
+  }
+
+  /// Reads the effect and shape catalog once; false when it cannot be read.
+  Future<bool> _readCatalog() async {
+    if (_fx != null) return true;
+    try {
+      final all = await _call((v) => v.catalog());
+      if (!mounted) return false;
+      setState(() {
+        _fx = {for (final e in all.effects) e['id']: e};
+        _shapeDefs = {for (final e in all.shapes) e['id']: e};
+      });
+      return true;
+    } on RenderFailure catch (e) {
+      _message('Not read: $e');
+      return false;
+    }
   }
 
   List<Map<String, dynamic>> _shapeParams(Layer l) =>

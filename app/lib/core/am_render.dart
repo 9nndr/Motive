@@ -81,6 +81,11 @@ final _bounds = _lib
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Int64),
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int)
     >('am_viewer_bounds');
+final _handles = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Int64),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int)
+    >('am_viewer_handles');
 final _present = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>, Int64),
@@ -447,6 +452,22 @@ class Viewer {
         );
       } finally {
         malloc.free(buf);
+        malloc.free(p);
+      }
+    });
+  }
+
+  /// The live shape at [path] at [ms] for AM's live shape edit mode: `matrix` (a, b, c, d, tx,
+  /// ty), `location`, `scale`, `rotation`, `own_scale`, the `outline` in the scene and the
+  /// `handles` in layer coordinates. Null for other layers.
+  Future<Map<String, dynamic>?> handles(List<int> path, int ms) {
+    final address = _address, text = jsonEncode(path);
+    return Isolate.run(() {
+      final p = text.toNativeUtf8();
+      try {
+        return _take(_handles(Pointer.fromAddress(address), p, ms))['handles']
+            as Map<String, dynamic>?;
+      } finally {
         malloc.free(p);
       }
     });

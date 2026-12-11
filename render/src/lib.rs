@@ -682,6 +682,61 @@ impl Renderer {
         Err("empty path".into())
     }
 
+    /// What AM's live shape edit mode needs of the live shape at `path` at `time_ms`: its
+    /// transform with parenting (camera left out), its outline in the scene and its handles in
+    /// layer coordinates (`LiveShapeScriptKt.getShapeHandles`). Null for any other layer.
+    pub fn handles(&self, scene: &Scene, assets: &Assets, path: &[i64], time_ms: i64) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        let mut holder = scene;
+        for (n, id) in path.iter().enumerate() {
+            let i = holder.elements.iter().position(|x| x.id == *id).ok_or(format!("no layer {id}"))?;
+            if n + 1 < path.len() {
+                let ElementKind::Nested { scene: inner, .. } = &holder.elements[i].kind else { return Err(format!("layer {id} is not a group")) };
+                holder = inner;
+                continue;
+            }
+            let e = &holder.elements[i];
+            let ElementKind::Shape { live: Some(live), properties, .. } = &e.kind else { return Ok(serde_json::Value::Null) };
+            let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: n > 0 };
+            let env = Env::for_element(e, at.ms, at.root_fphs);
+            let mut st = ElState { tv: e.transform.at(&env), fill: e.fill_color.at(&env), disabled: HashMap::new(), text: content(e) };
+            if has_scripts(e, assets) {
+                let prev = e.transform.at(&Env { time: env.previous_time, ..env });
+                let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
+                assets.run_scripts(holder, e, Group::All, &clock, &prev, [0.0; 2], &mut st, &mut |_| {});
+            }
+            let own = st.tv;
+            let tv = parented(holder, e, own, assets, at, &mut Vec::new(), &mut |_| {}).unwrap_or(own);
+            let m = tv.matrix();
+            let outline = assets.live_outline(live, properties, &env)?;
+            let o = transformed(&outline, &m);
+            let handles: Vec<_> = assets
+                .live_handles(live, properties, &env)?
+                .into_iter()
+                .map(|h| {
+                    json!({
+                        "id": h.def.id, "param": h.def.param, "type": h.def.kind,
+                        "invert": [h.def.invert_x, h.def.invert_y], "lock_ratio": h.def.lock_ratio,
+                        "style": h.def.style, "icon": h.def.icon, "pos": h.pos, "axis": h.axis,
+                    })
+                })
+                .collect();
+            return Ok(json!({
+                "matrix": [m.a, m.b, m.c, m.d, m.tx, m.ty],
+                "location": [tv.location[0], tv.location[1]],
+                "scale": tv.scale,
+                "rotation": tv.rotation,
+                "own_scale": own.scale,
+                "outline": {
+                    "closed": o.closed,
+                    "knots": o.knots.iter().map(|k| json!([k.p, k.handle_in, k.handle_out])).collect::<Vec<_>>(),
+                },
+                "handles": handles,
+            }));
+        }
+        Err("empty path".into())
+    }
+
     /// The frame at `time_ms`, `w` x `h` (both even), as the YUV 4:2:0 bytes a video encoder takes:
     /// NV12 when `interleaved`, else I420. Converted on the GPU, so only those bytes come back.
     pub fn render_yuv(&self, scene: &Scene, assets: &Assets, time_ms: i64, w: u32, h: u32, interleaved: bool) -> Result<Vec<u8>, String> {
