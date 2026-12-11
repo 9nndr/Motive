@@ -24,13 +24,26 @@ void main() {
     // Rewriting a makes it the last changed.
     // File times can be whole seconds.
     await Future<void>.delayed(const Duration(milliseconds: 1100));
+    // A kept card picture lasts until the project is rewritten.
+    expect(await store.thumbnail(a), isNull);
+    await store.keepThumbnail(a, Uint8List.fromList([9]));
+    expect(await store.thumbnail(a), [9]);
     await store.write(a, Uint8List.fromList([3]));
+    expect(await store.thumbnail(a), isNull);
     expect(await store.list(), [a, b]);
     expect(await store.read(a), [3]);
     expect((await store.list()).first.mediaDir, a.mediaDir);
 
+    // A duplicate is a new project, last changed, with its own copy of the media.
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    final c = await store.duplicate(a, Uint8List.fromList([4]));
+    expect(await store.list(), [c, a, b]);
+    expect(await store.read(c), [4]);
+    expect(File('${c.mediaDir}/clip.mp4').readAsBytesSync(), [7]);
+
     await store.delete(a);
-    expect(await store.list(), [b]);
+    expect(await store.list(), [c, b]);
+    expect(File('${c.mediaDir}/clip.mp4').existsSync(), isTrue);
     tmp.deleteSync(recursive: true);
   });
 }

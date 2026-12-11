@@ -8,9 +8,13 @@ import 'project_source.dart';
 
 /// One stored project.
 class StoredProject {
-  StoredProject(this.id, {this.mediaDir});
+  StoredProject(this.id, {this.mediaDir, DateTime? modified})
+    : modified = modified ?? DateTime.now();
 
   final String id;
+
+  /// When the project file was last written; AM sorts and dates the list by it.
+  final DateTime modified;
 
   /// The package's media, unpacked; null for a project without any.
   final String? mediaDir;
@@ -35,6 +39,14 @@ abstract interface class ProjectStore {
   Future<void> write(StoredProject p, Uint8List bytes);
 
   Future<void> delete(StoredProject p);
+
+  /// A new project holding [xml] and a copy of [p]'s media, as AM's Duplicate.
+  Future<StoredProject> duplicate(StoredProject p, Uint8List xml);
+
+  /// The card picture kept for the project as a PNG; null once the project has changed.
+  Future<Uint8List?> thumbnail(StoredProject p);
+
+  Future<void> keepThumbnail(StoredProject p, Uint8List png);
 }
 
 /// Projects as folders: `project.xml`, and `media/` when it came from a package.
@@ -49,10 +61,14 @@ class DiskProjectStore implements ProjectStore {
 
   Directory _dir(StoredProject p) => Directory('${root.path}/${p.id}');
   File _xml(String id) => File('${root.path}/$id/project.xml');
+  File _thumb(String id) => File('${root.path}/$id/card.png');
 
   // The folder may not exist yet: it is made when media is first added.
-  StoredProject _project(String id) =>
-      StoredProject(id, mediaDir: '${root.path}/$id/media');
+  StoredProject _project(String id) => StoredProject(
+    id,
+    mediaDir: '${root.path}/$id/media',
+    modified: _xml(id).existsSync() ? _xml(id).lastModifiedSync() : null,
+  );
 
   @override
   Future<List<StoredProject>> list() async {
@@ -61,19 +77,23 @@ class DiskProjectStore implements ProjectStore {
       for (final d in root.listSync().whereType<Directory>())
         d.path.split(Platform.pathSeparator).last,
     ].where((id) => _xml(id).existsSync()).toList();
-    final modified = {for (final id in ids) id: _xml(id).lastModifiedSync()};
-    ids.sort((a, b) => modified[b]!.compareTo(modified[a]!));
-    return [for (final id in ids) _project(id)];
+    final all = [for (final id in ids) _project(id)];
+    all.sort((a, b) => b.modified.compareTo(a.modified));
+    return all;
   }
 
-  @override
-  Future<StoredProject> add(PickedProject picked) async {
+  Future<String> _newId() async {
     var n = DateTime.now().microsecondsSinceEpoch;
     while (Directory('${root.path}/$n').existsSync()) {
       n++;
     }
-    final id = '$n';
-    await Directory('${root.path}/$id').create(recursive: true);
+    await Directory('${root.path}/$n').create(recursive: true);
+    return '$n';
+  }
+
+  @override
+  Future<StoredProject> add(PickedProject picked) async {
+    final id = await _newId();
     final media = picked.mediaDir;
     if (media != null && Directory(media).existsSync()) {
       await _move(Directory(media), Directory('${root.path}/$id/media'));
@@ -91,10 +111,39 @@ class DiskProjectStore implements ProjectStore {
     final tmp = File('${_xml(p.id).path}.tmp');
     await tmp.writeAsBytes(bytes, flush: true);
     await tmp.rename(_xml(p.id).path);
+    // The kept picture shows the old project.
+    if (_thumb(p.id).existsSync()) await _thumb(p.id).delete();
   }
 
   @override
+  Future<Uint8List?> thumbnail(StoredProject p) async =>
+      _thumb(p.id).existsSync() ? _thumb(p.id).readAsBytes() : null;
+
+  @override
+  Future<void> keepThumbnail(StoredProject p, Uint8List png) =>
+      _thumb(p.id).writeAsBytes(png, flush: true);
+
+  @override
   Future<void> delete(StoredProject p) => _dir(p).delete(recursive: true);
+
+  @override
+  Future<StoredProject> duplicate(StoredProject p, Uint8List xml) async {
+    final id = await _newId();
+    final media = Directory(p.mediaDir!);
+    if (media.existsSync()) {
+      await for (final e in media.list(recursive: true)) {
+        final rel = e.path.substring(media.path.length);
+        if (e is File) {
+          await File(
+            '${root.path}/$id/media$rel',
+          ).parent.create(recursive: true);
+          await e.copy('${root.path}/$id/media$rel');
+        }
+      }
+    }
+    await _xml(id).writeAsBytes(xml, flush: true);
+    return _project(id);
+  }
 
   /// Rename when both sit on one file system, as cache and documents do on a phone; else copy.
   static Future<void> _move(Directory from, Directory to) async {

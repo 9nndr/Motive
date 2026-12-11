@@ -76,6 +76,10 @@ pub struct SceneInfo {
     pub total_time: Option<String>,
     pub amver: Option<String>,
     pub amplatform: Option<String>,
+    /// The root's `type`: `element` or `preset`; absent for a plain project.
+    pub kind: Option<String>,
+    /// Where an imported project came from; AM lists such projects under Your Templates.
+    pub template_link: Option<String>,
 }
 
 #[derive(Debug)]
@@ -110,6 +114,8 @@ pub fn inspect(doc: &Document) -> Inspection {
         total_time: root.attr("totalTime"),
         amver: root.attr("amver"),
         amplatform: root.attr("amplatform"),
+        kind: root.attr("type"),
+        template_link: root.attr("templateLink"),
     };
     collect_layers(root, 0, &mut out.layers);
     out

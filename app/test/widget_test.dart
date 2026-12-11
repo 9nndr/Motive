@@ -18,8 +18,12 @@ class FakeSource implements ProjectSource {
   Future<PickedProject?> pick() => next();
 }
 
-Inspection sample() => Inspection({
+/// The demo scene; its templateLink is read from [bytes], as the core would.
+Inspection sample([Uint8List? bytes]) => Inspection({
   'scene': {
+    'template_link': RegExp(r'templateLink="([^"]*)"')
+        .firstMatch(String.fromCharCodes(bytes ?? Uint8List(0)))
+        ?.group(1),
     'title': 'demo',
     'width': '1080',
     'height': '1920',
@@ -70,6 +74,16 @@ class MemoryStore implements ProjectStore {
 
   @override
   Future<void> delete(StoredProject p) async => projects.remove(p.id);
+
+  @override
+  Future<StoredProject> duplicate(StoredProject p, Uint8List xml) =>
+      add(PickedProject('copy.xml', xml));
+
+  @override
+  Future<Uint8List?> thumbnail(StoredProject p) async => null;
+
+  @override
+  Future<void> keepThumbnail(StoredProject p, Uint8List png) async {}
 }
 
 Future<void> pump(
@@ -88,30 +102,26 @@ Future<void> pump(
     .then((_) => t.pump());
 
 void main() {
-  final bytes = Uint8List.fromList([1]);
+  final bytes = Uint8List.fromList('<scene/>'.codeUnits);
 
   testWidgets('empty, then loaded', (t) async {
     await pump(
       t,
       FakeSource(() async => PickedProject('a.xml', bytes)),
-      (_) async => sample(),
+      (b) async => sample(b),
     );
-    expect(
-      find.textContaining('only reads it, never changes it'),
-      findsOneWidget,
-    );
+    expect(find.text('No projects... yet!'), findsOneWidget);
     await t.tap(find.text('Upload'));
     await t.pumpAndSettle();
     // AM's project card: title, ratio, resolution, file size, frame rate, duration.
-    for (final text in ['demo', '9:16', '1080p', '1b', '60fps', '00:00:02']) {
+    for (final text in ['demo', '9:16', '1080p', '8b', '60fps', '00:00:02']) {
       expect(find.text(text), findsOneWidget, reason: text);
     }
-    expect(find.textContaining('mystery ×2'), findsOneWidget);
     expect(find.byType(RawImage), findsNothing);
   });
 
   testWidgets('cancel keeps the empty state', (t) async {
-    await pump(t, FakeSource(() async => null), (_) async => sample());
+    await pump(t, FakeSource(() async => null), (b) async => sample(b));
     await t.tap(find.text('Upload'));
     await t.pumpAndSettle();
     expect(find.text('Upload'), findsOneWidget);
@@ -147,7 +157,7 @@ void main() {
     await pump(
       t,
       FakeSource(() async => PickedProject('slow.xml', bytes)),
-      (_) => Future.delayed(const Duration(seconds: 1), sample),
+      (b) => Future.delayed(const Duration(seconds: 1), () => sample(b)),
     );
     await t.tap(find.text('Upload'));
     await t.pump();
@@ -167,8 +177,8 @@ void main() {
       MotiveApp(
         store: Future.value(MemoryStore()),
         source: FakeSource(() async => PickedProject('a.xml', bytes)),
-        inspector: (_) async => sample(),
-        thumbnailer: (_, _) async => image!,
+        inspector: (b) async => sample(b),
+        thumbnailer: (_, _) async => image!.clone(),
       ),
     );
     await t.tap(find.text('Upload'));
@@ -182,7 +192,7 @@ void main() {
       MotiveApp(
         store: Future.value(MemoryStore()),
         source: FakeSource(() async => PickedProject('a.xml', bytes)),
-        inspector: (_) async => sample(),
+        inspector: (b) async => sample(b),
         opener: (_, _) => opened.future,
       ),
     );
@@ -244,12 +254,12 @@ void main() {
   });
 
   testWidgets('closing New project changes nothing', (t) async {
-    await pump(t, FakeSource(() async => null), (_) async => sample());
+    await pump(t, FakeSource(() async => null), (b) async => sample(b));
     await t.tap(find.byTooltip('New project'));
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('Cancel'));
     await t.pumpAndSettle();
-    expect(find.textContaining('Tap + to start'), findsOneWidget);
+    expect(find.text('No projects... yet!'), findsOneWidget);
   });
 
   testWidgets('lists stored projects and deletes one after asking', (t) async {
@@ -258,7 +268,7 @@ void main() {
     await pump(
       t,
       FakeSource(() async => null),
-      (_) async => sample(),
+      (b) async => sample(b),
       store: store,
     );
     await t.pumpAndSettle();
@@ -268,7 +278,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Delete'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Cancel'));
+    await t.tap(find.text('CANCEL'));
     await t.pumpAndSettle();
     expect(store.projects, hasLength(1));
 
@@ -276,10 +286,11 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Delete'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Delete').last);
+    expect(find.text('Delete 1 project'), findsOneWidget);
+    await t.tap(find.text('DELETE'));
     await t.pumpAndSettle();
     expect(store.projects, isEmpty);
-    expect(find.textContaining('Tap + to start'), findsOneWidget);
+    expect(find.text('No projects... yet!'), findsOneWidget);
   });
 
   testWidgets('an upload is kept in the store', (t) async {
@@ -287,11 +298,104 @@ void main() {
     await pump(
       t,
       FakeSource(() async => PickedProject('a.xml', bytes)),
-      (_) async => sample(),
+      (b) async => sample(b),
       store: store,
     );
     await t.tap(find.text('Upload'));
     await t.pumpAndSettle();
-    expect(store.projects.values.single, bytes);
+    // AM's import: the original under Your Templates, an editable copy under Projects.
+    expect(store.projects.values.map(String.fromCharCodes), [
+      '<scene templateLink="xml:a.xml"/>',
+      '<scene/>',
+    ]);
+    expect(find.text('demo'), findsOneWidget);
+    await t.tap(find.text('Your Templates'));
+    await t.pumpAndSettle();
+    expect(find.text('Your templates'), findsOneWidget);
+    expect(find.text('XML'), findsOneWidget);
+  });
+
+  testWidgets('selects by long press, duplicates as AM names copies', (
+    t,
+  ) async {
+    final store = MemoryStore();
+    await store.add(
+      PickedProject(
+        'a.xml',
+        Uint8List.fromList('<scene title="demo"/>'.codeUnits),
+      ),
+    );
+    await pump(
+      t,
+      FakeSource(() async => null),
+      (b) async => sample(b),
+      store: store,
+    );
+    await t.pumpAndSettle();
+    await t.longPress(find.text('demo'));
+    await t.pumpAndSettle();
+    expect(find.text('1 selected'), findsOneWidget);
+    await t.tap(find.text('Duplicate'));
+    await t.pumpAndSettle();
+    expect(find.text('Duplicate 1 project'), findsOneWidget);
+    await t.tap(find.text('DUPLICATE'));
+    await t.pumpAndSettle();
+    expect(store.projects, hasLength(2));
+    expect(
+      String.fromCharCodes(store.projects.values.last),
+      '<scene title="demo Copy"/>',
+    );
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(find.text('1 selected'), findsNothing);
+  });
+
+  testWidgets('sorts by name without date headers', (t) async {
+    final store = MemoryStore();
+    await store.add(PickedProject('a.xml', bytes));
+    await pump(
+      t,
+      FakeSource(() async => null),
+      (b) async => sample(b),
+      store: store,
+    );
+    await t.pumpAndSettle();
+    expect(find.text(longDate(DateTime.now())), findsOneWidget);
+    await t.tap(find.text('Sort by Date'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Name'));
+    await t.pumpAndSettle();
+    expect(find.text('Sort by Name'), findsOneWidget);
+    expect(find.text(longDate(DateTime.now())), findsNothing);
+    // Back to AM's default, so the saved choice does not leak into other tests.
+    await t.tap(find.text('Sort by Name'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Date'));
+    await t.pumpAndSettle();
+  });
+
+  test('AM names, sizes and titles', () {
+    expect(duplicateTitle('a', {}), 'a Copy');
+    expect(duplicateTitle('a', {'a Copy', 'a Copy 2'}), 'a Copy 3');
+    expect(
+      [876, 1331, 12288, 1024 * 1024 * 3 / 2].map((b) => sizeLabel(b.toInt())),
+      ['876b', '1.2KB', '12KB', '1.5MB'],
+    );
+    expect(
+      String.fromCharCodes(
+        retitle(
+          Uint8List.fromList('<?xml?><scene a="1" title="x">'.codeUnits),
+          'a&"b',
+        ),
+      ),
+      '<?xml?><scene a="1" title="a&amp;&quot;b">',
+    );
+    expect(
+      String.fromCharCodes(
+        retitle(Uint8List.fromList('<scene w="1"/>'.codeUnits), 'n'),
+      ),
+      '<scene title="n" w="1"/>',
+    );
+    expect(longDate(DateTime(2026, 12, 11)), 'December 11, 2026');
   });
 }

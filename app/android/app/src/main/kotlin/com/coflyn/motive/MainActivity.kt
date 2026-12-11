@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.app.ActivityManager
 import android.os.Build
 import android.os.StatFs
 import android.os.ParcelFileDescriptor
@@ -85,6 +86,7 @@ class MainActivity : FlutterActivity() {
                     .onSuccess { result.success(it) }
                     .onFailure { result.error("save", it.message, null) }
                 "freeSpace" -> result.success(StatFs(filesDir.path).availableBytes)
+                "about" -> result.success(about())
                 "share" -> runCatching { share(call.argument<String>("path")!!, call.argument<String>("mime")!!) }
                     .onSuccess { result.success(null) }
                     .onFailure { result.error("share", it.message, null) }
@@ -164,5 +166,23 @@ class MainActivity : FlutterActivity() {
         // Denied media simply fail to open; the renderer then lists them as not drawn.
         afterPermission?.invoke()
         afterPermission = null
+    }
+
+    /** AM's About table (AboutActivity): the values Motive can read the same way. */
+    private fun about(): Map<String, Any> {
+        val p = packageManager.getPackageInfo(packageName, 0)
+        @Suppress("DEPRECATION")
+        val code = if (Build.VERSION.SDK_INT >= 28) p.longVersionCode else p.versionCode.toLong()
+        val mem = ActivityManager.MemoryInfo().also {
+            (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
+        }
+        val fs = StatFs(filesDir.path)
+        return mapOf(
+            "version" to "${p.versionName} (${String.format("%04d", code)})",
+            "device" to "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL} (${Build.PRODUCT})",
+            "system" to "Android ${Build.VERSION.RELEASE}",
+            "ramFree" to mem.availMem, "ramTotal" to mem.totalMem,
+            "storageFree" to fs.availableBytes, "storageTotal" to fs.totalBytes,
+        )
     }
 }

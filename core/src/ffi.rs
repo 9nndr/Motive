@@ -37,6 +37,7 @@ fn inspect_json(bytes: &[u8]) -> Value {
         "scene": {
             "title": s.title, "width": s.width, "height": s.height, "fps": s.fps,
             "total_time": s.total_time, "amver": s.amver, "amplatform": s.amplatform,
+            "type": s.kind, "template_link": s.template_link,
         },
         "layers": layers,
         "unknown_elements": i.unknown_elements,
@@ -98,6 +99,9 @@ mod tests {
         assert_eq!(v["scene"]["title"], "a & \"b\"");
         assert_eq!(v["layers"][0]["id"], "1");
         assert_eq!(v["unknown_elements"]["mystery"], 1);
+        assert_eq!(v["scene"]["type"], serde_json::Value::Null);
+        assert_eq!(call(br#"<scene type="element"/>"#)["scene"]["type"], "element");
+        assert_eq!(call(br#"<scene templateLink="xml:a.xml"/>"#)["scene"]["template_link"], "xml:a.xml");
     }
 
     #[test]

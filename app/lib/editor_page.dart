@@ -114,9 +114,14 @@ class EditorPage extends StatefulWidget {
     required this.onChanged,
     this.saver = saveProject,
     this.mediaPicker = pickMedia,
+    this.startWithExport = false,
   });
 
   final String name;
+
+  /// AM's Export from the project list: Export & Share opens at once, and the editor closes
+  /// once it is done.
+  final bool startWithExport;
   final Uint8List bytes;
   final String? mediaDir;
   final EditorOpener opener;
@@ -260,9 +265,17 @@ class _EditorPageState extends State<EditorPage>
   int _inFlight = 0;
   bool _disposed = false;
 
+  // AM pauses in EditActivity.onPause; without this the sound plays on after leaving the app.
+  late final _lifecycle = AppLifecycleListener(
+    onHide: () {
+      if (_playing) setState(_togglePlay);
+    },
+  );
+
   @override
   void initState() {
     super.initState();
+    _lifecycle;
     _ticker = createTicker(_tick);
     if (_direct) {
       // The app came back from the background with a new surface.
@@ -285,6 +298,12 @@ class _EditorPageState extends State<EditorPage>
             _refreshThumbs();
             _readScene();
             _readLoop();
+            if (widget.startWithExport) {
+              WidgetsBinding.instance.addPostFrameCallback((_) async {
+                await _share();
+                if (mounted) Navigator.of(context).pop();
+              });
+            }
           },
           onError: (Object e) {
             if (!_disposed) setState(() => _error = 'Could not open: $e');
@@ -295,7 +314,10 @@ class _EditorPageState extends State<EditorPage>
   @override
   void dispose() {
     _disposed = true;
+    _lifecycle.dispose();
     _ticker.dispose();
+    _viewer
+        ?.stop(); // Silent at once, even while a native call keeps the viewer open.
     if (_texture != null) {
       _surface.setMethodCallHandler(null);
       _released = _surface.invokeMethod<void>('release');

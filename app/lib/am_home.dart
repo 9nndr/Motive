@@ -1,0 +1,2036 @@
+// AM's home screen (MainActivity in 5.0.273), the parts that work without AM's servers.
+// Sizes, colors and strings follow re/notes/home-spec.md; section numbers below point there.
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'am_color_picker.dart' show AmPref;
+import 'am_ui.dart';
+import 'core/am_core.dart';
+import 'core/project_source.dart';
+import 'core/project_store.dart';
+import 'editor_page.dart';
+import 'new_project.dart';
+
+typedef Inspector = Future<Inspection> Function(Uint8List bytes);
+typedef Thumbnailer =
+    Future<ui.Image> Function(Uint8List bytes, String? mediaDir);
+
+/// Colors of AM's home (1.7, 2.x).
+abstract final class _H {
+  static const background = Color(0xfff6f6f6);
+  static const ink = Color(0xff1f2238);
+  static const grey = Color(0xff8d8d8d);
+  static const thumbBack = Color(0xffd5d5d5);
+  static const uploadButton = Color(0xffd8dcff);
+  // AM writes the details in #bbbbbb, under 2:1 on white; this grey reaches WCAG AA.
+  static const detailText = Color(0xff6b6d76);
+  static const selectionBar = Color(0xff43486b);
+  static const menuShade = Color(0xccededed);
+  static const radio = Color(0xff03dac6);
+  static const dash = Color(0xffbbbbbb);
+  static const error = Color(0xffc62828);
+  static const shadow = Color(0x0c1f2238);
+
+  static final theme = ThemeData(
+    brightness: Brightness.light,
+    fontFamily: 'SpaceGrotesk',
+    scaffoldBackgroundColor: background,
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: ink,
+      primary: ink,
+      surface: background,
+      onSurface: ink,
+    ),
+  );
+}
+
+/// AM's Space Grotesk styles (T/Db, T/Tuh): size and line height in sp.
+TextStyle _sg(
+  double size,
+  FontWeight weight,
+  double line, {
+  Color color = _H.ink,
+}) => TextStyle(
+  fontFamily: 'SpaceGrotesk',
+  fontSize: size,
+  fontWeight: weight,
+  height: line / size,
+  color: color,
+);
+
+const _b = FontWeight.w700, _m = FontWeight.w500, _r = FontWeight.w400;
+
+/// The card shadow AM's shadow helper draws (blur 12 dp).
+List<BoxShadow> _shadow([Color c = _H.shadow, double blur = 12]) => [
+  BoxShadow(color: c, blurRadius: blur),
+];
+
+// 2.4: projectSortOrder; Date (newest first) unless Name was picked.
+final _sortByName = AmPref('project_sort_name', false);
+
+/// A stored project as the list shows it.
+class _Entry {
+  _Entry(this.project);
+  StoredProject project;
+  Uint8List bytes = Uint8List(0);
+
+  /// Null while it is read, or when it cannot be read ([error] says why).
+  Inspection? inspection;
+  String? error;
+  ui.Image? thumbnail;
+  final key = GlobalKey();
+
+  bool get isElement => inspection?.scene.type?.toLowerCase() == 'element';
+
+  /// The sub tab AM lists it under (KS:71-87): an import's original is a template.
+  _Kind get kind => isElement
+      ? _Kind.element
+      : (inspection?.scene.templateLink ?? '').isNotEmpty
+      ? _Kind.template
+      : _Kind.project;
+
+  /// The title as AM shows it; "(No Title)" when blank (2.6).
+  String get title {
+    final t = inspection?.scene.title ?? '';
+    return t.trim().isEmpty ? '(No Title)' : t;
+  }
+}
+
+enum _Tab { home, projects }
+
+/// The Projects tab's sub tabs in AM's order (2.3), with their list titles.
+enum _Kind {
+  project('Projects', 'Your projects'),
+  template('Your Templates', 'Your templates'),
+  element('Elements', 'Your elements');
+
+  const _Kind(this.chip, this.title);
+  final String chip, title;
+}
+
+class ProjectsPage extends StatefulWidget {
+  const ProjectsPage({
+    super.key,
+    required this.source,
+    required this.inspector,
+    required this.store,
+    this.opener = openEditor,
+    this.thumbnailer,
+  });
+
+  final ProjectSource source;
+  final Inspector inspector;
+  final Future<ProjectStore> store;
+  final EditorOpener opener;
+  final Thumbnailer? thumbnailer;
+
+  @override
+  State<ProjectsPage> createState() => _ProjectsPageState();
+}
+
+class _ProjectsPageState extends State<ProjectsPage> {
+  /// Null until the stored projects are listed.
+  List<_Entry>? _entries;
+  String? _busy, _failure;
+
+  // Saves run one after another, so an older one never lands last.
+  Future<void> _writes = Future.value();
+
+  // AM starts on Projects (1.6, Il()).
+  var _tab = _Tab.projects;
+  final _pager = PageController();
+  var _page = 0; // an index into _Kind
+  final _selected = <_Entry>{};
+  _Entry? _menuFor;
+  var _sortOpen = false;
+  var _drawerOpen = false;
+  final _scaffold = GlobalKey<ScaffoldState>();
+  final _tabBox = GlobalKey();
+
+  bool get _selecting => _selected.isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    _sortByName.ready.then((_) => mounted ? setState(() {}) : null);
+    _list();
+  }
+
+  @override
+  void dispose() {
+    for (final e in _entries ?? const <_Entry>[]) {
+      e.thumbnail?.dispose();
+    }
+    _pager.dispose();
+    super.dispose();
+  }
+
+  Future<void> _list() async {
+    try {
+      final all = await (await widget.store).list();
+      final entries = [for (final p in all) _Entry(p)];
+      // Details of every card first, then the kept pictures, then the ones that need a render:
+      // no card waits for another card's render.
+      await Future.wait(entries.map(_inspect));
+      if (!mounted) return;
+      setState(() => _entries = entries);
+      await Future.wait(entries.map((e) => _thumb(e, render: false)));
+      for (final e in entries) {
+        if (e.thumbnail == null) await _thumb(e);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _entries = [];
+          _failure = 'Could not list your projects: $e';
+        });
+      }
+    }
+  }
+
+  Future<void> _inspect(_Entry e) async {
+    try {
+      e.bytes = await (await widget.store).read(e.project);
+      e.inspection = await widget.inspector(e.bytes);
+      e.error = null;
+    } catch (err) {
+      e.inspection = null;
+      e.error = 'Cannot read this project: $err';
+    }
+  }
+
+  /// Reads [e]'s file again and redraws its card.
+  Future<void> _read(_Entry e) async {
+    await _inspect(e);
+    if (!mounted) return;
+    setState(() {});
+    await _thumb(e);
+  }
+
+  /// Shows [e]'s kept picture; without one, and with [render], draws it and keeps it.
+  Future<void> _thumb(_Entry e, {bool render = true}) async {
+    final draw = widget.thumbnailer;
+    if (draw == null || e.inspection == null) return;
+    try {
+      final store = await widget.store;
+      final kept = await store.thumbnail(e.project);
+      if (kept == null && !render) return;
+      final image = kept == null
+          ? await draw(e.bytes, e.project.mediaDir)
+          : (await (await ui.instantiateImageCodec(kept)).getNextFrame()).image;
+      if (kept == null) {
+        // Not awaited: the card does not wait for the file.
+        image
+            .toByteData(format: ui.ImageByteFormat.png)
+            .then((png) {
+              if (png != null) {
+                return store.keepThumbnail(e.project, png.buffer.asUint8List());
+              }
+            })
+            .catchError((Object _) {});
+      }
+      if (!mounted) return image.dispose();
+      setState(() {
+        e.thumbnail?.dispose();
+        e.thumbnail = image;
+      });
+    } catch (_) {} // A thumbnail that fails to draw leaves the plain square.
+  }
+
+  /// Takes the stores' modification times again, so the list order follows the files (2.14).
+  Future<void> _restamp() async {
+    final fresh = {for (final p in await (await widget.store).list()) p.id: p};
+    for (final e in _entries ?? const <_Entry>[]) {
+      e.project = fresh[e.project.id] ?? e.project;
+    }
+  }
+
+  Future<void> _open() => _import(widget.source.pick, asTemplate: true);
+
+  /// AM's create-project sheet: an empty project, opened in the editor at once as AM does.
+  Future<void> _create() async {
+    final e = await _import(() => showNewProjectSheet(context));
+    if (e != null && mounted) await _edit(e);
+  }
+
+  /// Keeps the project [pick] gives as a new stored project; null if cancelled or unreadable.
+  /// With [asTemplate], AM's import: the original is kept under Your Templates with a
+  /// templateLink, and a copy without one goes to Projects for editing; the copy is returned.
+  Future<_Entry?> _import(
+    Future<PickedProject?> Function() pick, {
+    bool asTemplate = false,
+  }) async {
+    try {
+      final picked = await pick();
+      if (picked == null) return null; // Cancelled: keep what was shown.
+      setState(() {
+        _busy = 'Reading ${picked.name}…';
+        _failure = null;
+      });
+      await widget.inspector(picked.bytes); // Refuses what AM could not read.
+      final store = await widget.store;
+      final copy = setSceneAttr(picked.bytes, 'templateLink', null);
+      final link = picked.name.toLowerCase().endsWith('.xml')
+          ? 'xml:${picked.name}'
+          : 'package:${picked.name}';
+      final original = asTemplate
+          ? setSceneAttr(picked.bytes, 'templateLink', link)
+          : picked.bytes;
+      final first = await store.add(
+        PickedProject(picked.name, original, mediaDir: picked.mediaDir),
+      );
+      final added = [
+        _Entry(first)..bytes = original,
+        if (asTemplate)
+          _Entry(await store.duplicate(first, copy))..bytes = copy,
+      ];
+      for (final e in added) {
+        await _inspect(e);
+      }
+      if (!mounted) return null;
+      setState(() {
+        _busy = null;
+        _entries = [...added.reversed, ...?_entries];
+      });
+      added.forEach(_thumb);
+      return added.last;
+    } on InspectFailure catch (e) {
+      _fail('Not a readable Alight Motion XML export: $e');
+    } on ProjectTooLarge catch (e) {
+      _fail(e.toString());
+    } catch (e) {
+      _fail('Could not open the file: $e');
+    }
+    return null;
+  }
+
+  void _fail(String message) {
+    if (mounted) {
+      setState(() {
+        _busy = null;
+        _failure = message;
+      });
+    }
+  }
+
+  Future<void> _edit(_Entry e, {bool export = false}) async {
+    final store = await widget.store;
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => EditorPage(
+          name: '${e.title}.xml',
+          bytes: e.bytes,
+          mediaDir: e.project.mediaDir,
+          opener: widget.opener,
+          startWithExport: export,
+          onChanged: (xml) =>
+              _writes = _writes.then((_) => store.write(e.project, xml)),
+        ),
+      ),
+    );
+    await _writes.catchError(
+      (Object err) => _fail('Could not keep edits: $err'),
+    );
+    if (!mounted) return;
+    // Only a written file moves up the list, as in AM: its time is the file's.
+    await _restamp();
+    await _read(e);
+  }
+
+  // ---- Selection, row menu and their actions (2.9 to 2.12)
+
+  void _toggle(_Entry e) => setState(() {
+    _menuFor = null;
+    if (!_selected.remove(e)) _selected.add(e);
+  });
+
+  void _clearSelection() => setState(_selected.clear);
+
+  List<_Entry> _targets() => _selected.isEmpty
+      ? [?_menuFor]
+      : [
+          for (final e in _entries ?? const <_Entry>[])
+            if (_selected.contains(e)) e,
+        ];
+
+  /// AM's message under the dialog title: the titles, at most 15 with "…" in the middle.
+  static String _titles(List<_Entry> es) {
+    final t = [for (final e in es) e.title];
+    if (t.length <= 15) return t.join('\n');
+    return [...t.take(7), '…', ...t.skip(t.length - 7)].join('\n');
+  }
+
+  static String _count(String verb, List<_Entry> es) {
+    final kinds = es.map((e) => e.kind).toSet();
+    final noun = kinds.length == 1 && kinds.single != _Kind.project
+        ? kinds.single.name
+        : 'project';
+    return '$verb ${es.length} $noun${es.length == 1 ? '' : 's'}';
+  }
+
+  Future<bool> _confirm(String title, String message, String action) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
+          title: Text(title, style: const TextStyle(fontSize: 20)),
+          content: Text(message, style: const TextStyle(fontSize: 16)),
+          actions: [
+            for (final (label, value) in [('CANCEL', false), (action, true)])
+              TextButton(
+                onPressed: () => Navigator.of(c).pop(value),
+                style: TextButton.styleFrom(foregroundColor: _H.radio),
+                child: Text(label),
+              ),
+          ],
+        ),
+      ) ==
+      true;
+
+  Future<void> _deleteSelected() async {
+    final es = _targets();
+    setState(() => _menuFor = null);
+    if (es.isEmpty ||
+        !await _confirm(_count('Delete', es), _titles(es), 'DELETE')) {
+      return;
+    }
+    final store = await widget.store;
+    try {
+      for (final e in es) {
+        await store.delete(e.project);
+      }
+    } catch (err) {
+      _fail('Could not delete: $err');
+    }
+    if (!mounted) return;
+    setState(() {
+      for (final e in es) {
+        e.thumbnail?.dispose();
+      }
+      _entries = _entries?.where((x) => !es.contains(x)).toList();
+      _selected.clear();
+    });
+  }
+
+  /// AM's Duplicate: "<title> Copy", or the first free "<title> Copy N" (2.10.1).
+  Future<void> _duplicateSelected() async {
+    final es = _targets();
+    setState(() => _menuFor = null);
+    if (es.isEmpty ||
+        !await _confirm(_count('Duplicate', es), _titles(es), 'DUPLICATE')) {
+      return;
+    }
+    final store = await widget.store;
+    final taken = {for (final e in _entries ?? const <_Entry>[]) e.title};
+    try {
+      for (final e in es) {
+        final name = duplicateTitle(e.title, taken);
+        taken.add(name);
+        final xml = retitle(e.bytes, name);
+        final p = await store.duplicate(e.project, xml);
+        final copy = _Entry(p)..bytes = xml;
+        await _inspect(copy);
+        if (!mounted) return;
+        setState(() => _entries = [copy, ...?_entries]);
+        _thumb(copy);
+      }
+    } catch (err) {
+      _fail('Could not duplicate: $err');
+    }
+  }
+
+  /// One project: AM's Export & Share. Several: AM offers only XML for those, so each is
+  /// saved as XML.
+  Future<void> _exportSelected() async {
+    final es = _targets();
+    setState(() => _menuFor = null);
+    if (es.length == 1) return _edit(es.single, export: true);
+    for (final e in es) {
+      try {
+        if (!await saveProject('${e.title}.xml', e.bytes)) return;
+      } catch (err) {
+        _fail('Could not save ${e.title}: $err');
+        return;
+      }
+    }
+  }
+
+  void _showTab(_Tab t) => setState(() {
+    _tab = t;
+    _selected.clear();
+    _menuFor = null;
+    _sortOpen = false;
+  });
+
+  void _showPage(int i) {
+    setState(() {
+      _page = i;
+      _sortOpen = false;
+    });
+    _pager.animateToPage(
+      i,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOut,
+    );
+  }
+
+  List<_Entry> _sorted(Iterable<_Entry> es) {
+    final out = es.toList();
+    if (_sortByName.value) {
+      out.sort(
+        (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+      );
+    } else {
+      out.sort((a, b) => b.project.modified.compareTo(a.project.modified));
+    }
+    return out;
+  }
+
+  // ---- Build
+
+  @override
+  Widget build(BuildContext context) {
+    // Back closes these first (1.7); the drawer is counted here, or Android's back would leave
+    // the app with the drawer open.
+    final busy = _menuFor != null || _sortOpen || _selecting || _drawerOpen;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.dark.copyWith(
+        statusBarColor: _H.background,
+        systemNavigationBarColor: Colors.transparent,
+      ),
+      child: Theme(
+        data: _H.theme,
+        child: PopScope(
+          canPop: !busy,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            setState(() {
+              if (_drawerOpen) {
+                _scaffold.currentState?.closeDrawer();
+              } else if (_menuFor != null) {
+                _menuFor = null;
+              } else if (_sortOpen) {
+                _sortOpen = false;
+              } else {
+                _selected.clear();
+              }
+            });
+          },
+          child: Scaffold(
+            key: _scaffold,
+            backgroundColor: _H.background,
+            drawer: const _SettingsDrawer(),
+            onDrawerChanged: (open) => setState(() => _drawerOpen = open),
+            body: SafeArea(
+              child: Stack(
+                children: [
+                  Column(
+                    children: [
+                      _selecting
+                          ? _SelectionHeader(
+                              count: _selected.length,
+                              onCancel: _clearSelection,
+                            )
+                          : _TopBar(
+                              onMenu: () =>
+                                  _scaffold.currentState?.openDrawer(),
+                            ),
+                      Expanded(
+                        child: IndexedStack(
+                          index: _tab.index,
+                          children: [_homeTab(), _projectsTab()],
+                        ),
+                      ),
+                      const SizedBox(height: 72),
+                    ],
+                  ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: _selecting
+                        ? _SelectionBar(
+                            onExport: _exportSelected,
+                            onDuplicate: _duplicateSelected,
+                            onDelete: _deleteSelected,
+                          )
+                        : _TabBar(
+                            tab: _tab,
+                            onTab: _showTab,
+                            onCreate: _create,
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // 3.1: New Home's "Latest projects", the only Home section that works offline.
+  Widget _homeTab() {
+    final latest = [
+      for (final e in _entries ?? const <_Entry>[])
+        if (e.inspection != null && e.kind == _Kind.project) e,
+    ]..sort((a, b) => b.project.modified.compareTo(a.project.modified));
+    return ListView(
+      padding: const EdgeInsets.only(top: 16, bottom: 16),
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('Latest projects', style: _sg(18, _b, 24)),
+              InkWell(
+                onTap: () {
+                  _showTab(_Tab.projects);
+                  _showPage(0);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text('View all', style: _sg(16, _r, 20)),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Column(
+            spacing: 12,
+            children: [
+              _CreateProjectCard(onTap: _create),
+              for (final e in latest.take(5))
+                _ProjectRow(entry: e, showMenu: false, onTap: () => _edit(e)),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _projectsTab() {
+    return Stack(
+      key: _tabBox,
+      children: [
+        GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: _sortOpen ? () => setState(() => _sortOpen = false) : null,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: _UploadCard(onUpload: _open),
+              ),
+              if (_busy != null || _failure != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: _busy != null
+                      ? _Card(
+                          child: Row(
+                            children: [
+                              const SizedBox.square(
+                                dimension: 24,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 3,
+                                ),
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(child: _BodyText(_busy!)),
+                            ],
+                          ),
+                        )
+                      : _ErrorCard(_failure!),
+                ),
+              const SizedBox(height: 24),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: _SubTabs(
+                  page: _page,
+                  enabled: !_selecting,
+                  onPage: _showPage,
+                ),
+              ),
+              const SizedBox(height: 24),
+              Expanded(
+                child: PageView(
+                  controller: _pager,
+                  physics: _selecting
+                      ? const NeverScrollableScrollPhysics()
+                      : null,
+                  onPageChanged: (i) => setState(() {
+                    _page = i;
+                    _sortOpen = false;
+                  }),
+                  children: [for (final k in _Kind.values) _listPage(k)],
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_menuFor case final e?) _rowMenu(e),
+      ],
+    );
+  }
+
+  Widget _listPage(_Kind kind) {
+    final all = _entries;
+    if (all == null) return const Center(child: CircularProgressIndicator());
+    final items = _sorted(
+      all.where(
+        (e) => e.inspection == null ? kind == _Kind.project : e.kind == kind,
+      ),
+    );
+    final elements = kind == _Kind.element;
+    // AM's empty Your Templates keeps its header (2.13); its Explore Templates button is online.
+    if (items.isEmpty && kind != _Kind.template) {
+      return _busy != null ? const SizedBox() : _EmptyState(elements: elements);
+    }
+    final byDate = !_sortByName.value;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: SizedBox(
+            height: 24,
+            child: Row(
+              children: [
+                Expanded(child: Text(kind.title, style: _sg(18, _b, 24))),
+                InkWell(
+                  onTap: _selecting
+                      ? null
+                      : () => setState(() => _sortOpen = !_sortOpen),
+                  child: Row(
+                    children: [
+                      Text(
+                        byDate ? 'Sort by Date' : 'Sort by Name',
+                        style: _sg(14, _r, 16),
+                      ),
+                      const SizedBox(width: 4),
+                      const AmIcon(
+                        'ic_project_list_sort_menu',
+                        width: 16,
+                        height: 16,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Expanded(
+          child: Stack(
+            children: [
+              if (items.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 24,
+                  ),
+                  child: Text('No templates found.', style: _sg(16, _r, 20)),
+                ),
+              _ProjectList(
+                items: items,
+                byDate: byDate,
+                scrollable: !_sortOpen && _menuFor == null,
+                row: (e) => _ProjectRow(
+                  key: e.key,
+                  entry: e,
+                  selecting: _selecting,
+                  selected: _selected.contains(e),
+                  onTap: _sortOpen || _menuFor != null
+                      ? null
+                      : _selecting
+                      ? () => _toggle(e)
+                      : e.inspection == null
+                      ? null
+                      : () => _edit(e),
+                  onLongPress: _sortOpen || _menuFor != null
+                      ? null
+                      : () => _toggle(e),
+                  onMenu: () => setState(() {
+                    _sortOpen = false;
+                    _menuFor = e;
+                  }),
+                ),
+              ),
+              if (_sortOpen)
+                Positioned(
+                  top: 0,
+                  right: 16,
+                  child: LayoutBuilder(
+                    builder: (context, _) => _SortMenu(
+                      width: (MediaQuery.sizeOf(context).width - 32) * 0.6,
+                      byName: _sortByName.value,
+                      onPick: (name) => setState(() {
+                        _sortByName.set(name);
+                        _sortOpen = false;
+                      }),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 2.9: the tab dimmed, a copy of the row where it was, and the menu under it, or above it
+  /// when there is no room below.
+  Widget _rowMenu(_Entry e) {
+    final row = e.key.currentContext?.findRenderObject() as RenderBox?;
+    final box = _tabBox.currentContext?.findRenderObject() as RenderBox?;
+    if (row == null || box == null || !row.attached) return const SizedBox();
+    final top = row.localToGlobal(Offset.zero, ancestor: box).dy;
+    final items = [
+      ('Select', 'ic_project_list_menu_select', () => _toggle(e)),
+      ('Export', 'ic_project_list_menu_export', _exportSelected),
+      ('Duplicate', 'ic_project_list_menu_duplicate', _duplicateSelected),
+      ('Delete', 'ic_project_list_menu_delete', _deleteSelected),
+    ];
+    final menuHeight = 48.0 * items.length;
+    final below = top + 104 + menuHeight <= box.size.height;
+    final width = (box.size.width - 32) * 0.7;
+    void close() => setState(() => _menuFor = null);
+    return Positioned.fill(
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: close,
+              child: const ColoredBox(color: _H.menuShade),
+            ),
+          ),
+          Positioned(
+            left: 16,
+            right: 16,
+            top: top,
+            child: _ProjectRow(entry: e, onMenu: close),
+          ),
+          Positioned(
+            right: 16,
+            top: below ? top + 104 : top - 8 - menuHeight,
+            width: width,
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: _shadow(),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Material(
+                color: Colors.white,
+                child: Column(
+                  children: [
+                    for (final (label, icon, act) in items)
+                      InkWell(
+                        onTap: act,
+                        child: SizedBox(
+                          height: 48,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(label, style: _sg(16, _m, 20)),
+                                ),
+                                AmIcon(icon, width: 24, height: 24),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// AM's duplicate name: "<title> Copy", then "<title> Copy 2" and up.
+// shortcut: AM's second pattern hides in a pairip constant; "Copy N" is a guess, check on AM.
+String duplicateTitle(String title, Set<String> taken) {
+  final first = '$title Copy';
+  if (!taken.contains(first)) return first;
+  for (var n = 2; n <= 1000; n++) {
+    if (!taken.contains('$first $n')) return '$first $n';
+  }
+  return first;
+}
+
+/// [xml] with the root scene's `title` set to [title].
+Uint8List retitle(Uint8List xml, String title) =>
+    setSceneAttr(xml, 'title', title);
+
+/// [xml] with the root scene's attribute [name] set to [value], escaped, or removed when null.
+Uint8List setSceneAttr(Uint8List xml, String name, String? value) {
+  final s = String.fromCharCodes(xml);
+  final open = RegExp(r'<scene\b[^>]*>').firstMatch(s);
+  if (open == null) return xml;
+  final tag = open.group(0)!;
+  final attr = RegExp('\\s$name\\s*=\\s*("[^"]*"|\'[^\']*\')');
+  final esc = value
+      ?.replaceAll('&', '&amp;')
+      .replaceAll('"', '&quot;')
+      .replaceAll('<', '&lt;');
+  final next = esc == null
+      ? tag.replaceFirst(attr, '')
+      : attr.hasMatch(tag)
+      ? tag.replaceFirst(attr, ' $name="$esc"')
+      : tag.replaceFirst('<scene', '<scene $name="$esc"');
+  return Uint8List.fromList(
+    s.replaceRange(open.start, open.end, next).codeUnits,
+  );
+}
+
+/// "December 11, 2026", as FormatStyle.LONG writes the date in English (2.5).
+String longDate(DateTime d) {
+  const months = [
+    'January', 'February', 'March', 'April', 'May', 'June', 'July', //
+    'August', 'September', 'October', 'November', 'December',
+  ];
+  return '${months[d.month - 1]} ${d.day}, ${d.year}';
+}
+
+/// AM's size label (Av.Hf9): 876b, 1.3KB, 12KB; a decimal only when it is not zero and the
+/// whole part is under 1000.
+String sizeLabel(int bytes) {
+  if (bytes < 1024) return '${bytes}b';
+  var v = bytes / 1024;
+  var unit = 'KB';
+  for (final u in ['MB', 'GB']) {
+    if (v < 1024) break;
+    v /= 1024;
+    unit = u;
+  }
+  final tenth = (v * 10).floor() / 10;
+  final whole = tenth.floor();
+  return tenth != whole && whole < 1000
+      ? '${tenth.toStringAsFixed(1)}$unit'
+      : '$whole$unit';
+}
+
+// ---- Bars
+
+class _TopBar extends StatelessWidget {
+  const _TopBar({required this.onMenu});
+
+  final VoidCallback onMenu;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 57,
+    child: Row(
+      children: [
+        SizedBox.square(
+          dimension: 50,
+          child: IconButton(
+            tooltip: 'Menu',
+            onPressed: onMenu,
+            icon: const AmIcon(
+              'ac_ic_hamburger_menu',
+              width: 18,
+              height: 13,
+              color: Color(0xff0f1418),
+            ),
+          ),
+        ),
+        // AM's logo sits here; Motive has no logo yet, so its name stands in.
+        Expanded(
+          child: Center(child: Text('Motive', style: _sg(24, _b, 30))),
+        ),
+        const SizedBox(width: 50),
+      ],
+    ),
+  );
+}
+
+/// 1.5: replaces the top bar while projects are selected.
+class _SelectionHeader extends StatelessWidget {
+  const _SelectionHeader({required this.count, required this.onCancel});
+
+  final int count;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    height: 57,
+    color: _H.background,
+    alignment: Alignment.bottomCenter,
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+    child: Row(
+      children: [
+        Text('$count selected', style: _sg(18, _b, 24)),
+        const Spacer(),
+        InkWell(
+          onTap: onCancel,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text('Cancel', style: _sg(18, _r, 24)),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// 1.4: the bottom tab bar and the add button over its middle.
+class _TabBar extends StatelessWidget {
+  const _TabBar({
+    required this.tab,
+    required this.onTab,
+    required this.onCreate,
+  });
+
+  final _Tab tab;
+  final ValueChanged<_Tab> onTab;
+  final VoidCallback onCreate;
+
+  Widget _item(_Tab t, String label, String on, String off) => Flexible(
+    child: SizedBox(
+      width: 158,
+      child: InkWell(
+        onTap: () => onTab(t),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AmIcon(t == tab ? on : off, width: 24, height: 24),
+            const SizedBox(height: 8),
+            Text(
+              label,
+              maxLines: 1,
+              style: _sg(12, _m, 16, color: const Color(0xff1f2239)),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 88,
+    child: Stack(
+      alignment: Alignment.bottomCenter,
+      children: [
+        Container(
+          height: 72,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            boxShadow: _shadow(const Color(0x261f2238), 30),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _item(_Tab.home, 'Home', 'ic_home_on', 'ic_home_off'),
+              const SizedBox(width: 56),
+              _item(
+                _Tab.projects,
+                'Projects',
+                'ic_projects_on',
+                'ic_projects_off',
+              ),
+            ],
+          ),
+        ),
+        Positioned(
+          bottom: 32,
+          child: Tooltip(
+            message: 'New project',
+            child: GestureDetector(
+              onTap: onCreate,
+              child: Container(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  boxShadow: _shadow(const Color(0x2601ffa8), 30),
+                ),
+                child: const AmIcon(
+                  'ic_create_project_big',
+                  width: 56,
+                  height: 56,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// 1.5: the action bar while projects are selected.
+class _SelectionBar extends StatelessWidget {
+  const _SelectionBar({
+    required this.onExport,
+    required this.onDuplicate,
+    required this.onDelete,
+  });
+
+  final VoidCallback onExport, onDuplicate, onDelete;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    height: 72,
+    color: _H.selectionBar,
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+    child: Row(
+      children: [
+        for (final (icon, label, act) in [
+          ('ic_project_export', 'Export', onExport),
+          ('ic_project_duplicate', 'Duplicate', onDuplicate),
+          ('ic_project_delete', 'Delete', onDelete),
+        ])
+          Expanded(
+            child: InkWell(
+              onTap: act,
+              child: SizedBox(
+                height: 48,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    AmIcon(icon, width: 24, height: 24),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      style: _sg(12, _m, 16, color: Colors.white),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+// ---- Projects tab parts
+
+/// 2.3: Projects and Elements; AM's Your Templates and Cloud need its servers.
+class _SubTabs extends StatelessWidget {
+  const _SubTabs({
+    required this.page,
+    required this.enabled,
+    required this.onPage,
+  });
+
+  final int page;
+  final bool enabled;
+  final ValueChanged<int> onPage;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    child: Row(
+      spacing: 12,
+      children: [
+        for (final (i, label) in [
+          for (final k in _Kind.values) (k.index, k.chip),
+        ])
+          Container(
+            height: 40,
+            decoration: BoxDecoration(
+              color: i == page && enabled
+                  ? _H.ink
+                  : enabled
+                  ? Colors.white
+                  : const Color(0xffdddddd),
+              borderRadius: BorderRadius.circular(12),
+              boxShadow: _shadow(
+                i == page && enabled ? const Color(0x331f2238) : _H.shadow,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                onTap: enabled ? () => onPage(i) : null,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 2),
+                  child: Center(
+                    child: Text(
+                      label,
+                      style: _sg(
+                        16,
+                        _m,
+                        20,
+                        color: i == page && enabled ? Colors.white : _H.grey,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+class _SortMenu extends StatelessWidget {
+  const _SortMenu({
+    required this.width,
+    required this.byName,
+    required this.onPick,
+  });
+
+  final double width;
+  final bool byName;
+  final ValueChanged<bool> onPick;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: width,
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(12),
+      boxShadow: _shadow(const Color(0x331f2238)),
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: Material(
+      color: Colors.white,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final (label, name) in [('Name', true), ('Date', false)])
+            InkWell(
+              onTap: () => onPick(name),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                child: Row(
+                  children: [
+                    Text(label, style: _sg(16, _m, 20)),
+                    const Spacer(),
+                    SizedBox.square(
+                      dimension: 24,
+                      child: RadioGroup<bool>(
+                        groupValue: byName,
+                        onChanged: (_) => onPick(name),
+                        child: Radio<bool>(
+                          value: name,
+                          activeColor: _H.radio,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// 2.5: rows 12 dp apart, a date over the first row of each day when sorted by date, and a
+/// shadow at the top once scrolled.
+class _ProjectList extends StatefulWidget {
+  const _ProjectList({
+    required this.items,
+    required this.byDate,
+    required this.scrollable,
+    required this.row,
+  });
+
+  final List<_Entry> items;
+  final bool byDate, scrollable;
+  final Widget Function(_Entry) row;
+
+  @override
+  State<_ProjectList> createState() => _ProjectListState();
+}
+
+class _ProjectListState extends State<_ProjectList> {
+  var _scrolled = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final items = widget.items;
+    String day(int i) => longDate(items[i].project.modified);
+    return Stack(
+      children: [
+        NotificationListener<ScrollUpdateNotification>(
+          onNotification: (n) {
+            final s = n.metrics.pixels > 0;
+            if (s != _scrolled) setState(() => _scrolled = s);
+            return false;
+          },
+          child: ListView.separated(
+            physics: widget.scrollable
+                ? null
+                : const NeverScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            itemCount: items.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 12),
+            itemBuilder: (_, i) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (widget.byDate && (i == 0 || day(i) != day(i - 1)))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(day(i), style: _sg(14, _r, 20)),
+                  ),
+                widget.row(items[i]),
+              ],
+            ),
+          ),
+        ),
+        if (_scrolled)
+          const Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            height: 25,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0x261f2238), Color(0x001f2238)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 2.6 to 2.8: one project card, 96 dp high.
+class _ProjectRow extends StatelessWidget {
+  const _ProjectRow({
+    super.key,
+    required this.entry,
+    this.selecting = false,
+    this.selected = false,
+    this.showMenu = true,
+    this.onTap,
+    this.onLongPress,
+    this.onMenu,
+  });
+
+  final _Entry entry;
+  final bool selecting, selected, showMenu;
+  final VoidCallback? onTap, onLongPress, onMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = entry;
+    if (e.error case final err?) {
+      return _ErrorCard(err, onDelete: onLongPress);
+    }
+    final scene = e.inspection?.scene;
+    final w = int.tryParse(scene?.width ?? '');
+    final h = int.tryParse(scene?.height ?? '');
+    final (ratio, res) = _ratio(w, h);
+    final fps = double.tryParse(scene?.fps ?? '');
+    final ms = int.tryParse(scene?.totalTime ?? '');
+    final card = Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: _shadow(),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        color: Colors.white,
+        child: Stack(
+          children: [
+            Semantics(
+              button: true,
+              label: 'Edit ${e.title}',
+              excludeSemantics: true,
+              child: InkWell(
+                onTap: onTap,
+                onLongPress: onLongPress,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(8, 8, showMenu ? 36 : 12, 8),
+                  child: Row(
+                    children: [
+                      _Thumb(
+                        image: e.thumbnail,
+                        ms: ms,
+                        xml: (scene?.templateLink ?? '').startsWith('xml:'),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              e.inspection == null ? '' : e.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: _sg(16, _b, 20),
+                            ),
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: 168,
+                              child: Column(
+                                spacing: 4,
+                                children: [
+                                  Row(
+                                    children: [
+                                      if (ratio != null)
+                                        _Detail('ic_project_list_ratio', ratio),
+                                      _Detail('ic_project_list_res', res),
+                                    ],
+                                  ),
+                                  Row(
+                                    children: [
+                                      _Detail(
+                                        'ic_project_list_size',
+                                        sizeLabel(e.bytes.length),
+                                      ),
+                                      _Detail(
+                                        'ic_project_list_fps',
+                                        fps == null
+                                            ? '?fps'
+                                            : '${fps == fps.roundToDouble() ? fps.round() : fps.toStringAsFixed(2)}fps',
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (showMenu)
+              Positioned(
+                right: 0,
+                top: 24,
+                width: 48,
+                height: 48,
+                child: IconButton(
+                  tooltip: 'More',
+                  onPressed: selecting ? null : onMenu,
+                  icon: const AmIcon(
+                    'ic_more_horiz_white_24dp',
+                    width: 24,
+                    height: 24,
+                    color: _H.grey,
+                  ),
+                ),
+              ),
+            if (selecting && !selected)
+              Positioned.fill(
+                right: showMenu ? 36 : 12,
+                child: const IgnorePointer(
+                  child: ColoredBox(color: Color(0x80ffffff)),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    return SizedBox(
+      height: 96,
+      child: Stack(
+        children: [
+          Positioned(
+            left: 2,
+            top: 0,
+            bottom: 0,
+            child: Center(
+              child: SizedBox.square(
+                dimension: 20,
+                // The row's tap selects it, as in AM; the radio only shows the state.
+                child: IgnorePointer(
+                  child: RadioGroup<bool>(
+                    groupValue: selected,
+                    onChanged: (_) {},
+                    child: const Radio<bool>(
+                      value: true,
+                      activeColor: _H.ink,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          AnimatedPositioned(
+            duration: const Duration(milliseconds: 300),
+            left: selecting ? 40 : 0,
+            right: selecting ? -40 : 0,
+            top: 0,
+            bottom: 0,
+            child: card,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// AM's ratio and resolution labels (row:3183-3204), integer math as in AM.
+  static (String?, String) _ratio(int? w, int? h) {
+    if (w == null || h == null) return (null, '?');
+    if (w == h * 16 ~/ 9) return ('16:9', '${h}p');
+    if (w == h * 9 ~/ 16) return ('9:16', '${w}p');
+    if (w == h * 4 ~/ 3) return ('4:3', '${h}p');
+    if (w == h) return ('1:1', '${w}p');
+    return (null, '${w}x$h');
+  }
+}
+
+/// 2.7: the thumbnail square with its duration tag.
+class _Thumb extends StatelessWidget {
+  const _Thumb({required this.image, required this.ms, this.xml = false});
+
+  final ui.Image? image;
+  final int? ms;
+
+  /// AM's blue "XML" tag on an original imported from XML (PI isXml).
+  final bool xml;
+
+  /// hh:mm:ss, always three groups.
+  static String durationLabel(int ms) {
+    final s = ms ~/ 1000;
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(s ~/ 3600)}:${two(s ~/ 60 % 60)}:${two(s % 60)}';
+  }
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(8),
+    child: Container(
+      width: 80,
+      height: 80,
+      color: _H.thumbBack,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (image != null) RawImage(image: image, fit: BoxFit.contain),
+          if (xml)
+            Positioned(
+              left: 4,
+              top: 4,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                decoration: BoxDecoration(
+                  color: const Color(0xff528cfc),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text('XML', style: _sg(10, _m, 10, color: Colors.white)),
+              ),
+            ),
+          if (ms != null)
+            Positioned(
+              left: 4,
+              bottom: 4,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                decoration: BoxDecoration(
+                  color: _H.ink,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  durationLabel(ms!),
+                  style: _sg(12, _m, 16, color: Colors.white),
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _Detail extends StatelessWidget {
+  const _Detail(this.icon, this.text);
+
+  final String icon, text;
+
+  @override
+  Widget build(BuildContext context) => Expanded(
+    child: SizedBox(
+      height: 16,
+      child: Row(
+        children: [
+          AmIcon(icon, width: 16, height: 16, color: _H.grey),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: _sg(12, _r, 16, color: _H.detailText),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// 2.13: no header, the title, the line and the arrow down to the add button.
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({required this.elements});
+
+  final bool elements;
+
+  @override
+  // Centered in the page, and scrolls when the page is too short for it.
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 35),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: box.maxHeight),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              elements ? 'No elements... yet!' : 'No projects... yet!',
+              textAlign: TextAlign.center,
+              style: _sg(24, _b, 30, color: const Color(0xff1f2239)),
+            ),
+            const SizedBox(height: 8),
+            Text.rich(
+              TextSpan(
+                text: 'Unleash your imagination,\n',
+                children: [
+                  TextSpan(
+                    text: elements ? 'create an element' : 'create a project',
+                    style: const TextStyle(fontWeight: _b),
+                  ),
+                ],
+              ),
+              textAlign: TextAlign.center,
+              style: _sg(16, _r, 20, color: const Color(0xff1f2239)),
+            ),
+            const SizedBox(height: 30),
+            const AmIcon('ic_project_list_empty_state', width: 46, height: 135),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// 3.1: New Home's "Create New Project" card, with its dashed #BBBBBB edge.
+class _CreateProjectCard extends StatelessWidget {
+  const _CreateProjectCard({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => CustomPaint(
+    foregroundPainter: _DashedEdge(),
+    child: Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 18),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            spacing: 17,
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: const BoxDecoration(
+                  color: AmColors.accent,
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: const AmIcon('ic_ac_add_mini', width: 15, height: 15),
+              ),
+              Text('Create New Project', style: _sg(18, _m, 24)),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _DashedEdge extends CustomPainter {
+  // shortcut: AM's dash lengths come from an undecoded helper; 6 on, 4 off was read by eye.
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(
+          (Offset.zero & size).deflate(1),
+          const Radius.circular(12),
+        ),
+      );
+    final paint = Paint()
+      ..color = _H.dash
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    for (final m in path.computeMetrics()) {
+      for (var d = 0.0; d < m.length; d += 10) {
+        canvas.drawPath(m.extractPath(d, math.min(d + 6, m.length)), paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedEdge old) => false;
+}
+
+class _UploadCard extends StatelessWidget {
+  const _UploadCard({required this.onUpload});
+
+  final VoidCallback onUpload;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 93,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: _shadow(),
+      ),
+      child: Row(
+        children: [
+          const AmIcon('ic_xml_upload', width: 64, height: 64),
+          const SizedBox(width: 10),
+          Expanded(child: Text('Upload XML file', style: _sg(18, _b, 24))),
+          TextButton(
+            onPressed: onUpload,
+            style: TextButton.styleFrom(
+              backgroundColor: _H.uploadButton,
+              foregroundColor: _H.ink,
+              shape: const StadiumBorder(),
+              minimumSize: const Size(92, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              textStyle: _sg(18, _b, 24),
+            ),
+            child: const Text('Upload'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ErrorCard extends StatelessWidget {
+  const _ErrorCard(this.message, {this.onDelete});
+
+  final String message;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) => _Card(
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Icon(Icons.error_outline, color: _H.error),
+        const SizedBox(width: 12),
+        Expanded(child: _BodyText(message)),
+        if (onDelete != null)
+          IconButton(
+            tooltip: 'Select',
+            onPressed: onDelete,
+            icon: const Icon(Icons.check_circle_outline, color: _H.ink),
+          ),
+      ],
+    ),
+  );
+}
+
+class _Card extends StatelessWidget {
+  const _Card({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: child,
+  );
+}
+
+class _BodyText extends StatelessWidget {
+  const _BodyText(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Text(text, style: _sg(15, _r, 19.5));
+}
+
+// ---- Drawer and About (3.2, 3.3)
+
+/// AM's drawer. Low Quality Preview, Demo Mode, Default Layer Duration and Audio Resampling
+/// are left out until Motive has what they switch; the rest of AM's rows need its servers.
+class _SettingsDrawer extends StatelessWidget {
+  const _SettingsDrawer();
+
+  Widget _row(BuildContext context, String label, VoidCallback onTap) =>
+      Padding(
+        padding: const EdgeInsets.only(top: 15),
+        child: Material(
+          color: const Color(0xffeaeaec),
+          borderRadius: BorderRadius.circular(6),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () {
+              Navigator.of(context).pop(); // AM closes the drawer first.
+              onTap();
+            },
+            child: SizedBox(
+              height: 44,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 15),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.black,
+                        ),
+                      ),
+                    ),
+                    const AmIcon('ic_tutorial_cue', width: 24, height: 24),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final nav = Navigator.of(context);
+    return Drawer(
+      width: 280,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(),
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: ListView(
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(left: 5, bottom: 10),
+                child: SizedBox(
+                  height: 50,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Settings',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.black,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              _row(
+                context,
+                'About',
+                () => nav.push(
+                  MaterialPageRoute<void>(builder: (_) => const AboutPage()),
+                ),
+              ),
+              _row(
+                context,
+                'Open Source Libraries',
+                () => nav.push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        const LicensePage(applicationName: 'Motive'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// AM's AboutActivity (appendix C.2) with the rows Motive can fill: no website, chipset,
+/// codecs or support code.
+class AboutPage extends StatefulWidget {
+  const AboutPage({super.key});
+
+  @override
+  State<AboutPage> createState() => _AboutPageState();
+}
+
+class _AboutPageState extends State<AboutPage> {
+  Map<String, Object?>? _info;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!Platform.isAndroid) {
+      _info = {'system': Platform.operatingSystemVersion};
+      return;
+    }
+    const MethodChannel('motive/media')
+        .invokeMapMethod<String, Object?>('about')
+        .then(
+          (m) => mounted ? setState(() => _info = m ?? {}) : null,
+          onError: (Object e) =>
+              mounted ? setState(() => _error = 'Not available: $e') : null,
+        );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const text = Color(0xff1e2239);
+    final i = _info;
+    String bytes(String free, String total) =>
+        i?[free] is int && i?[total] is int
+        ? '${sizeLabel(i![free] as int)} available / ${sizeLabel(i[total] as int)} total'
+        : '';
+    final rows = [
+      ('Version', i?['version'] as String? ?? ''),
+      ('Device', i?['device'] as String? ?? ''),
+      ('System', i?['system'] as String? ?? ''),
+      ('RAM', bytes('ramFree', 'ramTotal')),
+      ('Storage', bytes('storageFree', 'storageTotal')),
+      (
+        'Languages',
+        ui.PlatformDispatcher.instance.locales
+            .map((l) => l.toLanguageTag())
+            .join(','),
+      ),
+    ];
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: Colors.white,
+        body: Column(
+          children: [
+            Container(
+              color: text,
+              child: SafeArea(
+                bottom: false,
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        SizedBox.square(
+                          dimension: 50,
+                          child: IconButton(
+                            tooltip: 'Back',
+                            onPressed: () => Navigator.of(context).pop(),
+                            icon: const AmIcon(
+                              'ac_ic_back',
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    // AM's logo stands here; Motive has none yet.
+                    const SizedBox(
+                      height: 166,
+                      child: Center(
+                        child: Text(
+                          'Motive',
+                          style: TextStyle(
+                            fontFamily: 'SpaceGrotesk',
+                            fontSize: 48,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 42),
+            if (i == null && _error == null)
+              const CircularProgressIndicator()
+            else if (_error != null)
+              Text(_error!, style: const TextStyle(color: _H.error))
+            else
+              Padding(
+                padding: const EdgeInsets.only(left: 32, right: 20),
+                child: Table(
+                  columnWidths: const {0: IntrinsicColumnWidth()},
+                  defaultVerticalAlignment: TableCellVerticalAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    for (final (label, value) in rows)
+                      TableRow(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 5),
+                            child: Text(
+                              label,
+                              style: const TextStyle(fontSize: 12, color: text),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(left: 20, bottom: 5),
+                            child: Text(
+                              value,
+                              maxLines: label == 'Version' ? 1 : null,
+                              style: TextStyle(
+                                fontSize: label == 'Version' ? 18 : 12,
+                                color: text,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}

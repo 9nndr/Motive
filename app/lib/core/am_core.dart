@@ -48,10 +48,18 @@ class SceneInfo {
       fps = j['fps'],
       totalTime = j['total_time'],
       amver = j['amver'],
-      amplatform = j['amplatform'];
+      amplatform = j['amplatform'],
+      type = j['type'],
+      templateLink = j['template_link'];
 
   // Values as written in the file; meanings beyond these names are not assumed.
   final String? title, width, height, fps, totalTime, amver, amplatform;
+
+  /// `element` or `preset` as written; null for a plain project.
+  final String? type;
+
+  /// Set on an imported original, which AM lists under Your Templates.
+  final String? templateLink;
 }
 
 class LayerInfo {
