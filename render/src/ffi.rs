@@ -334,6 +334,30 @@ pub unsafe extern "C" fn am_viewer_hits(viewer: *mut Viewer, parent: *const c_ch
     })
 }
 
+/// The selection outline of the layer at `path` (a JSON array of ids) at `t_ms`, as
+/// `Renderer::selection` gives it: `polys` (lists of `[x, y]` in the scene holding the layer) and
+/// `dot` (or null).
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `path` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_selection(viewer: *mut Viewer, path: *const c_char, t_ms: i64) -> *mut c_char {
+    if viewer.is_null() || path.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let (v, path) = (unsafe { lock(viewer) }, unsafe { CStr::from_ptr(path) }.to_string_lossy());
+    let value = catch_unwind(AssertUnwindSafe(|| {
+        let path: Vec<i64> = serde_json::from_str(&path).map_err(|e| e.to_string())?;
+        v.renderer.selection(&v.project.scene, &v.assets, &path, t_ms)
+    }));
+    to_c(match value {
+        Ok(Ok((polys, dot))) => json!({ "ok": true, "polys": polys, "dot": dot }),
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    })
+}
+
 /// The live shape edit mode data of the layer at `path` (a JSON array of ids) at `t_ms`, as
 /// `Renderer::handles` gives it, under `handles`.
 ///

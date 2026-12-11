@@ -86,6 +86,11 @@ final _solo = _lib
       Pointer<Utf8> Function(Pointer<Void>, Int32, Pointer<Utf8>),
       Pointer<Utf8> Function(Pointer<Void>, int, Pointer<Utf8>)
     >('am_viewer_solo');
+final _selection = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Int64),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int)
+    >('am_viewer_selection');
 final _hits = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Float, Float, Int64),
@@ -299,6 +304,8 @@ class Layer {
       edges = j['edges'] as Map<String, dynamic>? ?? const {},
       fill = j['fill'] as Map<String, dynamic>? ?? const {},
       parent = j['parent'] as int?,
+      tag = j['tag'] as String?,
+      clippingMask = j['clipping_mask'] as bool? ?? false,
       effects = [
         for (final e in j['effects'] as List? ?? const [])
           (id: e['id'] as String, hidden: e['hidden'] as bool),
@@ -329,6 +336,11 @@ class Layer {
   /// A group scene's width and height.
   final List<int> sceneSize;
   final String label, kind, blending;
+
+  /// The color tag (`+red` and the rest), or null; and whether the layer is clipped by the one
+  /// below it.
+  final String? tag;
+  final bool clippingMask;
   final bool hidden;
 
   /// Whether width and height scale together (Move & Transform's link button).
@@ -500,6 +512,35 @@ class Viewer {
                   as List)
             (n as num).toDouble(),
         ];
+      } finally {
+        malloc.free(p);
+      }
+    });
+  }
+
+  /// AM's selection outline of the layer at [path] at [ms] (renderSelection): polygons in the
+  /// scene holding it and the location dot; both empty outside its span.
+  Future<({List<List<ui.Offset>> polys, ui.Offset? dot})> selection(
+    List<int> path,
+    int ms,
+  ) {
+    final address = _address, text = jsonEncode(path);
+    return Isolate.run(() {
+      final p = text.toNativeUtf8();
+      try {
+        final j = _take(_selection(Pointer.fromAddress(address), p, ms));
+        ui.Offset pt(Object? v) {
+          final l = v as List;
+          return ui.Offset((l[0] as num).toDouble(), (l[1] as num).toDouble());
+        }
+
+        return (
+          polys: [
+            for (final poly in j['polys'] as List)
+              [for (final v in poly as List) pt(v)],
+          ],
+          dot: j['dot'] == null ? null : pt(j['dot']),
+        );
       } finally {
         malloc.free(p);
       }

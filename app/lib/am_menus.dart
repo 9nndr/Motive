@@ -16,9 +16,15 @@ class AmMenuItem {
     this.sub,
     this.onTap,
     this.onSubPage,
+    this.divider = false,
   });
 
-  final String icon, label;
+  /// Null for AM's text-only rows (the layer menu).
+  final String? icon;
+  final String label;
+
+  /// A 1 dp #55000000 line over the row (AlightMenu.S).
+  final bool divider;
   final String? sub;
   final VoidCallback? onTap;
   final bool Function()? onSubPage;
@@ -63,6 +69,7 @@ Future<void> showAmMenu(
   List<AmMenuItem> items, {
   String? pasteKind,
   void Function(Set<String> parts)? onPasteStyle,
+  Widget Function(VoidCallback close)? footer,
 }) {
   final box = anchor.findRenderObject()! as RenderBox;
   final at = box.localToGlobal(Offset.zero) & box.size;
@@ -72,8 +79,10 @@ Future<void> showAmMenu(
     builder: (context) {
       final screen = MediaQuery.sizeOf(context);
       const width = 250.0;
-      final height = 40.0 * items.length;
-      final left = at.left.clamp(0.0, math.max(0.0, screen.width - width)).toDouble();
+      final height = 40.0 * (items.length + (footer == null ? 0 : 1));
+      final left = at.left
+          .clamp(0.0, math.max(0.0, screen.width - width))
+          .toDouble();
       final below = at.bottom + height <= screen.height;
       return Stack(
         children: [
@@ -82,6 +91,7 @@ Future<void> showAmMenu(
             top: below ? at.bottom : math.max(0.0, at.top - height),
             width: width,
             child: _AmMenu(
+              footer: footer,
               items: items,
               pasteKind: pasteKind,
               onPasteStyle: onPasteStyle,
@@ -94,9 +104,15 @@ Future<void> showAmMenu(
 }
 
 class _AmMenu extends StatefulWidget {
-  const _AmMenu({required this.items, this.pasteKind, this.onPasteStyle});
+  const _AmMenu({
+    required this.items,
+    this.pasteKind,
+    this.onPasteStyle,
+    this.footer,
+  });
 
   final List<AmMenuItem> items;
+  final Widget Function(VoidCallback close)? footer;
   final String? pasteKind;
   final void Function(Set<String> parts)? onPasteStyle;
 
@@ -142,8 +158,10 @@ class _AmMenuState extends State<_AmMenu> with SingleTickerProviderStateMixin {
               : null,
           child: Row(
             children: [
-              const SizedBox(width: 14),
-              SizedBox(width: 26, height: 40, child: AmIcon(it.icon)),
+              if (it.icon case final icon?) ...[
+                const SizedBox(width: 14),
+                SizedBox(width: 26, height: 40, child: AmIcon(icon)),
+              ],
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -347,7 +365,17 @@ class _AmMenuState extends State<_AmMenu> with SingleTickerProviderStateMixin {
       clipBehavior: Clip.antiAlias,
       child: Column(
         mainAxisSize: MainAxisSize.min,
-        children: [for (final it in widget.items) _row(it)],
+        children: [
+          for (final it in widget.items) ...[
+            if (it.divider)
+              Container(height: 1, color: const Color(0x55000000)),
+            _row(it),
+          ],
+          if (widget.footer case final f?) ...[
+            Container(height: 1, color: const Color(0x55000000)),
+            SizedBox(height: 40, child: f(() => Navigator.of(context).pop())),
+          ],
+        ],
       ),
     );
     return Material(
@@ -386,4 +414,79 @@ class _AmMenuState extends State<_AmMenu> with SingleTickerProviderStateMixin {
       ),
     );
   }
+}
+
+/// AM's color tags (ElementTag): XML id and gradient start and end; null is NONE.
+const amTags = <(String?, Color, Color)>[
+  (null, Color(0x00000000), Color(0x00000000)),
+  ('+ruby', Color(0xffff1d00), Color(0xffef4f1b)),
+  ('+red', Color(0xffee4767), Color(0xffba2d42)),
+  ('+orange', Color(0xfffaa261), Color(0xffd66d32)),
+  ('+yellow', Color(0xfffad961), Color(0xfffff9a1)),
+  ('+green', Color(0xff52ccbc), Color(0xff90f7ec)),
+  ('+blue', Color(0xff46a7ee), Color(0xff52c8f6)),
+  ('+darkblue', Color(0xff1d6bd6), Color(0xff0e579c)),
+  ('+purple', Color(0xff9621f0), Color(0xffcb6fda)),
+  ('+magenta', Color(0xffd500ff), Color(0xffc817a5)),
+  ('+gray', Color(0xfff0f0f0), Color(0xffa9a9a9)),
+  ('+black', Color(0xff595959), Color(0xff242424)),
+];
+
+/// The start color of [tag], or null for none.
+Color? amTagColor(String? tag) {
+  for (final (id, start, _) in amTags) {
+    if (id != null && id == tag) return start;
+  }
+  return null;
+}
+
+/// uKQ.MZX: the layer menu's tag row, 34 x 40 dp cells scrolling sideways, the current one
+/// framed in white.
+class AmTagRow extends StatelessWidget {
+  const AmTagRow({super.key, required this.current, required this.onPick});
+
+  final String? current;
+  final ValueChanged<String?> onPick;
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.symmetric(horizontal: 10),
+    children: [
+      for (final (id, start, end) in amTags)
+        Tooltip(
+          message: id == null ? 'No tag' : id.substring(1),
+          child: InkWell(
+            onTap: () => onPick(id),
+            child: SizedBox(
+              width: 34,
+              height: 40,
+              child: Center(
+                child: Container(
+                  width: 24,
+                  height: 25,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(2),
+                    color: id == null ? const Color(0xff8c8e93) : null,
+                    gradient: id == null
+                        ? null
+                        : LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [start, end],
+                          ),
+                    border: id == current
+                        ? Border.all(color: AmColors.w1, width: 2)
+                        : null,
+                  ),
+                  child: id == null
+                      ? const Icon(Icons.close, size: 18, color: AmColors.w1)
+                      : null,
+                ),
+              ),
+            ),
+          ),
+        ),
+    ],
+  );
 }

@@ -863,7 +863,9 @@ class _EditorPageState extends State<EditorPage>
     });
     if (_scope.isNotEmpty) return frame;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_disposed) _refreshMultiBoxes();
+      if (_disposed) return;
+      _refreshMultiBoxes();
+      _refreshSel();
     });
     return LayoutBuilder(
       builder: (context, box) {
@@ -934,7 +936,12 @@ class _EditorPageState extends State<EditorPage>
             _endTouchDrag();
           },
           child: _multi.isEmpty
-              ? frame
+              ? CustomPaint(
+                  foregroundPainter: _selShown()
+                      ? _SelOutline(_sel!, k, _zoom)
+                      : null,
+                  child: frame,
+                )
               : CustomPaint(
                   foregroundPainter: _MultiOutlines(
                     [for (final o in _picked()) ?_multiBoxes[o.path.last]],
@@ -946,6 +953,35 @@ class _EditorPageState extends State<EditorPage>
         );
       },
     );
+  }
+
+  /// The selected layer's outline and location dot (renderSelection), fetched after changes.
+  ({List<List<Offset>> polys, Offset? dot})? _sel;
+  String _selKey = '';
+
+  /// AM hides the outline while a drag or pinch runs, and Move & Transform and Edit Shape
+  /// draw their own marks.
+  bool _selShown() =>
+      _sel != null &&
+      _selected != null &&
+      _tool == null &&
+      _handlesShown == null &&
+      !_touchDragged &&
+      !_layerPinch;
+
+  void _refreshSel() {
+    final path = _selected;
+    final key = '$path $_ms ${identityHashCode(_layers)}';
+    if (key == _selKey) return;
+    _selKey = key;
+    if (path == null) {
+      _sel = null;
+      return;
+    }
+    final local = _ms - _base(path.sublist(0, path.length - 1));
+    _call((v) => v.selection(path, local)).then((s) {
+      if (mounted && key == _selKey) setState(() => _sel = s);
+    }, onError: (Object _) {});
   }
 
   /// Picked layers' bounds at the playhead, for their outlines; fetched after each change.
@@ -971,6 +1007,139 @@ class _EditorPageState extends State<EditorPage>
   }
 
   Offset _touchMoved = Offset.zero;
+
+  // ---- Two fingers on the preview (RL scale listener; gLa/OV canvas pan and zoom) ----
+
+  Offset _pan = Offset.zero, _prevPan = Offset.zero;
+  double _prevZoom = 1;
+  bool _canvasMode = false, _zoomTextShown = false, _zoomTextVisible = false;
+  final _fingers = <int, Offset>{};
+  double? _span;
+  Offset? _focus;
+  bool _layerPinch = false, _twoMoved = false;
+  int _lastTwoTap = 0;
+  Offset _pinchShift = Offset.zero;
+  double _pinchScale = 1;
+  Offset _pinchAbout = Offset.zero;
+
+  /// The scene point under [p] (in the preview's box of [size]).
+  Offset _sceneAt(Offset p, Size size, Viewer v) {
+    final s = math.min(size.width / v.width, size.height / v.height) * _zoom;
+    final c = size.center(Offset.zero) + _pan;
+    return (p - c) / s + Offset(v.width / 2, v.height / 2);
+  }
+
+  void _pinchDown(PointerDownEvent e) {
+    _fingers[e.pointer] = e.localPosition;
+    if (_fingers.length == 2) {
+      _span = null;
+      _twoMoved = false;
+    }
+  }
+
+  void _pinchMove(PointerMoveEvent e, Size size, Viewer v) {
+    if (!_fingers.containsKey(e.pointer)) return;
+    _fingers[e.pointer] = e.localPosition;
+    if (_fingers.length < 2) return;
+    final pts = _fingers.values.take(2).toList();
+    final focus = (pts[0] + pts[1]) / 2;
+    final span = (pts[0] - pts[1]).distance;
+    final prevSpan = _span, prevFocus = _focus;
+    _span = span;
+    _focus = focus;
+    if (prevSpan == null || prevFocus == null || prevSpan < 1) return;
+    _twoMoved = true;
+    final f = span / prevSpan;
+    final targets = _selected != null
+        ? [_selected!]
+        : [for (final o in _picked()) o.path];
+    if (targets.isEmpty || _canvasMode || _scope.isNotEmpty) {
+      // OV: the canvas zooms (0.01..64) and pans with the fingers.
+      setState(() {
+        _zoom = (_zoom * f).clamp(0.01, 64.0);
+        _pan += focus - prevFocus;
+        _zoomTextShown = _zoomTextVisible = true;
+      });
+      return;
+    }
+    // RL: every picked layer scales about the fingers and follows them; one undo step.
+    if (_touchDragged) return;
+    _layerPinch = true;
+    if (_playing) _stopPlay();
+    final a = _sceneAt(prevFocus, size, v), b = _sceneAt(focus, size, v);
+    _pinchShift += b - a;
+    _pinchScale *= f;
+    _pinchAbout = b;
+    _live(() {
+      final shift = _pinchShift, k = _pinchScale, about = _pinchAbout;
+      _pinchShift = Offset.zero;
+      _pinchScale = 1;
+      if (shift == Offset.zero && k == 1) return null;
+      return {
+        'op': 'batch',
+        'ops': [
+          for (final path in targets) ...[
+            {
+              'op': 'translate',
+              'path': path,
+              'by': [shift.dx, shift.dy, 0],
+            },
+            {
+              'op': 'scale_by',
+              'path': path,
+              'by': [k, k],
+              'about': [about.dx, about.dy],
+            },
+          ],
+        ],
+      };
+    });
+  }
+
+  void _pinchUp(PointerEvent e) {
+    final was = _fingers.length;
+    _fingers.remove(e.pointer);
+    if (was == 2 && _fingers.length == 1) {
+      // A two-finger tap twice within the double-tap time resets the canvas, or brings
+      // the last view back (OV:204-224).
+      final now = e.timeStamp.inMilliseconds;
+      if (!_twoMoved) {
+        if (now - _lastTwoTap < 300) {
+          setState(() {
+            if (_zoom == 1 && _pan == Offset.zero) {
+              _zoom = _prevZoom;
+              _pan = _prevPan;
+            } else {
+              _prevZoom = _zoom;
+              _prevPan = _pan;
+              _zoom = 1;
+              _pan = Offset.zero;
+            }
+          });
+          _lastTwoTap = 0;
+        } else {
+          _lastTwoTap = now;
+        }
+      }
+    }
+    if (_fingers.length < 2) {
+      _span = null;
+      _focus = null;
+      if (_zoomTextShown) setState(() => _zoomTextShown = false);
+      if (_layerPinch) {
+        _layerPinch = false;
+        () async {
+          await _liveRun;
+          await _edit({'op': 'batch', 'ops': []});
+          if (_batchOpen && !_disposed) {
+            _batchOpen = false;
+            await _call((v) => v.batch(false));
+          }
+        }();
+      }
+    }
+  }
+
   final _touchHandle = <int>{};
 
   Future<void> _touchUp(
@@ -1032,8 +1201,13 @@ class _EditorPageState extends State<EditorPage>
       if (tool != null) _openTool(sel, tool);
       return;
     }
+    // EditActivity.TW: a short tap off the layer, or any tap while a tool panel is open,
+    // pops every panel, so the layer is deselected (preview-layermenu-spec A.5).
     if (now - _touchDownAt < 400 && (!onIt || !mainPanel)) {
-      setState(() => _tool == null ? _selected = null : _tool = null);
+      setState(() {
+        _tool = null;
+        _selected = null;
+      });
     }
   }
 
@@ -1855,6 +2029,140 @@ class _EditorPageState extends State<EditorPage>
     }
   }
 
+  /// AM's layer menu (uKQ.ySH, preview-layermenu-spec B.2), text rows over the tag row.
+  // shortcut: Save to My Elements, the camera's Fit to Composition Area, Convert to Outline and
+  // Media Info are not built; Extract Audio shows for any video fill (AM also checks it has a
+  // sound track).
+  void _layerMenu(BuildContext anchor, Layer l) {
+    const visual = {'shape', 'text', 'group', 'drawing'};
+    final transform = l.kind != 'audio' && l.kind != 'camera';
+    final sibs = _siblings(l.path);
+    final i = sibs.indexWhere((o) => o.path.last == l.path.last);
+    // Rows are top first, so the layer below is the next one.
+    final below = i >= 0 && i + 1 < sibs.length ? sibs[i + 1] : null;
+    final media = l.fill['media'] as String?;
+    final video =
+        l.fill['type'] == 'media' &&
+        (mediaMime(media ?? '')?.startsWith('video/') ?? false);
+    void fit(String how) => _fitToScene(l, how);
+    showAmMenu(
+      anchor,
+      [
+        if (transform) ...[
+          AmMenuItem(
+            null,
+            'Flip Horizontally',
+            onTap: () => _edit({
+              'op': 'scale_by',
+              'path': l.path,
+              'by': [-1, 1],
+            }),
+          ),
+          AmMenuItem(
+            null,
+            'Flip Vertically',
+            onTap: () => _edit({
+              'op': 'scale_by',
+              'path': l.path,
+              'by': [1, -1],
+            }),
+          ),
+          AmMenuItem(null, 'Fit Composition Area', onTap: () => fit('fit')),
+          AmMenuItem(null, 'Fill Composition Area', onTap: () => fit('fill')),
+          AmMenuItem(
+            null,
+            'Stretch to Composition Area',
+            onTap: () => fit('stretch'),
+          ),
+        ],
+        if (visual.contains(l.kind))
+          AmMenuItem(
+            null,
+            l.clippingMask ? 'Release Clipping Mask' : 'Create Clipping Mask',
+            divider: true,
+            onTap:
+                !l.clippingMask &&
+                    (below == null || !visual.contains(below.kind))
+                ? null
+                : () => _edit({
+                    'op': 'set_clipping_mask',
+                    'path': l.path,
+                    'on': !l.clippingMask,
+                  }),
+          ),
+        if (l.kind == 'group')
+          AmMenuItem(
+            null,
+            'Ungroup',
+            onTap: () async {
+              await _edit({
+                'op': 'ungroup',
+                'path': l.path,
+                'ms': _ms - _base(l.path.sublist(0, l.path.length - 1)),
+              });
+              if (mounted) setState(_deselect);
+            },
+          ),
+        if (video)
+          AmMenuItem(
+            null,
+            'Extract Audio',
+            onTap: () async {
+              await _edit({'op': 'extract_audio', 'path': l.path});
+              if (mounted) setState(_deselect);
+            },
+          ),
+      ],
+      footer: (close) => AmTagRow(
+        current: l.tag,
+        onPick: (tag) {
+          close();
+          _edit({'op': 'set_tag', 'path': l.path, 'tag': tag});
+        },
+      ),
+    );
+  }
+
+  /// Fit, Fill and Stretch to Composition Area (ik:1664-1742, 1075-1091): the layer's box at
+  /// the playhead moves to the scene's middle and every scale keyframe takes the factor.
+  Future<void> _fitToScene(Layer l, String how) async {
+    final parent = l.path.sublist(0, l.path.length - 1);
+    final List<double> b;
+    try {
+      b = await _call((v) => v.bounds(l.path, _ms - _base(parent)));
+    } on RenderFailure catch (e) {
+      _message('$e');
+      return;
+    }
+    final (bw, bh) = (b[2] - b[0], b[3] - b[1]);
+    if (bw <= 0 || bh <= 0) return;
+    final group = parent.isEmpty ? null : _find(parent);
+    final w = (group?.sceneSize[0] ?? _viewer!.width).toDouble();
+    final h = (group?.sceneSize[1] ?? _viewer!.height).toDouble();
+    final (tw, th) = switch (how) {
+      'stretch' => (w, h),
+      _ when (how == 'fit') == (bh * w / bw <= h) => (w, bh * w / bw),
+      _ => (bw * h / bh, h),
+    };
+    final (dx, dy) = (w / 2 - (b[0] + b[2]) / 2, h / 2 - (b[1] + b[3]) / 2);
+    if (dx == 0 && dy == 0 && tw == bw && th == bh) return;
+    await _edit({
+      'op': 'batch',
+      'ops': [
+        {
+          'op': 'translate',
+          'path': l.path,
+          'by': [dx, dy, 0],
+        },
+        {
+          'op': 'scale_by',
+          'path': l.path,
+          'by': [tw / bw, th / bh],
+        },
+      ],
+    });
+  }
+
   /// [sel] with each layer's bounds and location at [local] ms (boundsAtTime).
   Future<List<Picked>> _pickedBounds(List<Layer> sel, int local) async => [
     for (final o in sel)
@@ -2481,12 +2789,7 @@ class _EditorPageState extends State<EditorPage>
               onBack: () => setState(_deselect),
               onRename: () => _rename(l),
               onDelete: () => _edit({'op': 'remove', 'path': l.path}),
-              onDuplicate: () => _edit({'op': 'duplicate', 'path': l.path}),
-              onToggleHidden: () => _edit({
-                'op': 'set_hidden',
-                'path': l.path,
-                'hidden': !l.hidden,
-              }),
+              onMore: (anchor) => _layerMenu(anchor, l),
               parents: [
                 for (final o in _siblings(l.path))
                   if (o.id != l.id) (o.id, o.label),
@@ -2911,31 +3214,46 @@ class _EditorPageState extends State<EditorPage>
 
   Widget _preview(Viewer v) => ColoredBox(
     color: AmColors.a11,
-    child: Stack(
-      children: [
-        LayoutBuilder(
-          builder: (context, box) {
-            final dpr = MediaQuery.devicePixelRatioOf(context);
-            final fit = math.min(
-              box.maxWidth / v.width,
-              box.maxHeight / v.height,
-            );
-            final px = Size(v.width * fit * dpr, v.height * fit * dpr);
-            if (px != _viewPx) {
-              final first = _viewPx == null;
-              _viewPx = px;
-              // A new size needs a new frame; the first one is already on its way.
-              if (!first) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (!_disposed) _show(_ms);
-                });
-              }
+    // Every finger on the preview passes here first, over the canvas or beside it.
+    child: LayoutBuilder(
+      builder: (context, box) => Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: _pinchDown,
+        onPointerMove: (e) => _pinchMove(e, box.biggest, v),
+        onPointerUp: _pinchUp,
+        onPointerCancel: _pinchUp,
+        child: _previewStack(v),
+      ),
+    ),
+  );
+
+  Widget _previewStack(Viewer v) => Stack(
+    children: [
+      LayoutBuilder(
+        builder: (context, box) {
+          final dpr = MediaQuery.devicePixelRatioOf(context);
+          final fit = math.min(
+            box.maxWidth / v.width,
+            box.maxHeight / v.height,
+          );
+          final px = Size(v.width * fit * dpr, v.height * fit * dpr);
+          if (px != _viewPx) {
+            final first = _viewPx == null;
+            _viewPx = px;
+            // A new size needs a new frame; the first one is already on its way.
+            if (!first) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!_disposed) _show(_ms);
+              });
             }
-            return const SizedBox.expand();
-          },
-        ),
-        ClipRect(
-          child: Center(
+          }
+          return const SizedBox.expand();
+        },
+      ),
+      ClipRect(
+        child: Center(
+          child: Transform.translate(
+            offset: _pan,
             child: Transform.scale(
               scale: _zoom,
               child: AspectRatio(
@@ -2966,54 +3284,97 @@ class _EditorPageState extends State<EditorPage>
             ),
           ),
         ),
-        // RBR/QR + grid.frag: over the whole preview, through the scene's middle.
-        if (_grid)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: LayoutBuilder(
-                builder: (context, box) {
-                  final fit = math.min(
-                    box.maxWidth / v.width,
-                    box.maxHeight / v.height,
-                  );
-                  return CustomPaint(
-                    painter: _AmGrid(
-                      _gridSpacing * fit * _zoom,
-                      MediaQuery.devicePixelRatioOf(context),
-                    ),
-                  );
-                },
-              ),
-            ),
+      ),
+      // buttonCanvasZoomMode: with a layer picked, toggles pinch-to-zoom the canvas.
+      if (_selected != null || _multi.isNotEmpty)
+        Positioned(
+          left: 10,
+          top: 10,
+          width: 40,
+          height: 40,
+          child: AmIconButton(
+            icon: _canvasMode
+                ? 'ic_viewmode_canvas_zoom_on'
+                : 'ic_viewmode_canvas_zoom_off',
+            tooltip: _canvasMode
+                ? 'Stop zooming the canvas'
+                : 'Zoom the canvas',
+            onPressed: () => setState(() => _canvasMode = !_canvasMode),
           ),
-        if (_rail)
-          Positioned(
-            right: 0,
-            top: 0,
-            bottom: 0,
-            child: _viewModePanel(v, MediaQuery.sizeOf(context).width / 7),
-          ),
-        if (_error != null || _skipped.isNotEmpty)
-          Positioned(
-            left: 8,
-            right: 8,
-            bottom: 4,
-            child: GestureDetector(
-              onTap: _skipped.isEmpty ? null : _showSkipped,
+        ),
+      // canvasZoomTextOnPreview: the zoom while a canvas pinch runs, fading after it.
+      if (_zoomTextVisible)
+        Positioned(
+          left: 5,
+          top: 50,
+          width: 50,
+          child: IgnorePointer(
+            child: AnimatedOpacity(
+              opacity: _zoomTextShown ? 1 : 0,
+              duration: Duration(milliseconds: _zoomTextShown ? 0 : 2000),
+              onEnd: () {
+                if (!_zoomTextShown) setState(() => _zoomTextVisible = false);
+              },
               child: Text(
-                _error ?? '${_skipped.length} not drawn',
+                '${(_zoom * 100).toInt()}%',
                 textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: _error != null
-                      ? const Color(0xfff16586)
-                      : AmColors.slateExtraLight,
+                style: const TextStyle(
+                  fontFamily: 'Roboto',
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0x998c8e93),
                 ),
               ),
             ),
           ),
-      ],
-    ),
+        ),
+      // RBR/QR + grid.frag: over the whole preview, through the scene's middle.
+      if (_grid)
+        Positioned.fill(
+          child: IgnorePointer(
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final fit = math.min(
+                  box.maxWidth / v.width,
+                  box.maxHeight / v.height,
+                );
+                return CustomPaint(
+                  painter: _AmGrid(
+                    _gridSpacing * fit * _zoom,
+                    MediaQuery.devicePixelRatioOf(context),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      if (_rail)
+        Positioned(
+          right: 0,
+          top: 0,
+          bottom: 0,
+          child: _viewModePanel(v, MediaQuery.sizeOf(context).width / 7),
+        ),
+      if (_error != null || _skipped.isNotEmpty)
+        Positioned(
+          left: 8,
+          right: 8,
+          bottom: 4,
+          child: GestureDetector(
+            onTap: _skipped.isEmpty ? null : _showSkipped,
+            child: Text(
+              _error ?? '${_skipped.length} not drawn',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 11,
+                color: _error != null
+                    ? const Color(0xfff16586)
+                    : AmColors.slateExtraLight,
+              ),
+            ),
+          ),
+        ),
+    ],
   );
 
   void _showSkipped() {
@@ -5975,4 +6336,51 @@ class _MultiOutlines extends CustomPainter {
       old.boxes.toString() != boxes.toString() ||
       old.k != k ||
       old.zoom != zoom;
+}
+
+/// preview-layermenu-spec A.3: the outline twice, black 2.5 dp under white 2 dp, the same width
+/// on screen at any zoom, and the faint location dot (1.25 dp grey disc, 1 dp black ring).
+class _SelOutline extends CustomPainter {
+  _SelOutline(this.sel, this.k, this.zoom);
+
+  final ({List<List<Offset>> polys, Offset? dot}) sel;
+  final double k, zoom;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path();
+    for (final p in sel.polys) {
+      if (p.isEmpty) continue;
+      path.addPolygon([for (final o in p) o * k], true);
+    }
+    for (final (w, c) in [(2.5, const Color(0xff000000)), (2.0, AmColors.w1)]) {
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = w / zoom
+          ..color = c,
+      );
+    }
+    if (sel.dot case final d?) {
+      final c = d * k;
+      canvas.drawCircle(
+        c,
+        1.25 / zoom,
+        Paint()..color = const Color(0x33b3b3b3),
+      );
+      canvas.drawCircle(
+        c,
+        1.0 / zoom,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.5 / zoom
+          ..color = const Color(0x55000000),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SelOutline old) =>
+      !identical(old.sel, sel) || old.k != k || old.zoom != zoom;
 }

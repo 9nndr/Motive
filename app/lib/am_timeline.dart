@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 
+import 'am_menus.dart' show amTagColor;
 import 'am_ui.dart';
 import 'core/am_render.dart';
 
@@ -731,6 +732,16 @@ class _Header extends StatelessWidget {
                   : RawImage(image: picture, fit: BoxFit.contain),
             ),
           ),
+        // trackTag: 10 dp of the tag's start color at the header's start, hidden when picked.
+        if (!picked)
+          if (amTagColor(layer.tag) case final c?)
+            Positioned(
+              left: 0,
+              top: 1.8,
+              bottom: 2,
+              width: 10,
+              child: ColoredBox(color: c),
+            ),
         // layerSelectionCheckmark: 30 dp wide, 10 dp in, 6 dp padding.
         if (picked)
           const Positioned(
@@ -834,6 +845,18 @@ class _BarsPainter extends CustomPainter {
         Paint()..shader = LinearGradient(colors: [c0, c1]).createShader(card),
       );
       _stripes(canvas, l, card);
+      // TimelineBackgroundView: the tag's start color in a triangle, legs half the bar high.
+      if (amTagColor(l.tag) case final c?) {
+        final leg = card.height / 2;
+        canvas.drawPath(
+          Path()
+            ..moveTo(card.left, card.top + leg)
+            ..lineTo(card.left, card.top)
+            ..lineTo(card.left + leg, card.top)
+            ..close(),
+          Paint()..color = c,
+        );
+      }
       _label(canvas, l, card);
       _keyframes(canvas, l, keyCard);
       canvas.restore();

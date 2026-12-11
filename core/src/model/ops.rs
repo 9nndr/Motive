@@ -184,6 +184,27 @@ pub enum Op {
     },
     /// A text layer's content, size (AM points) and alignment (`left`, `center`, `right`).
     SetText { path: Vec<i64>, content: Option<String>, size: Option<f32>, align: Option<String> },
+    /// Multiplies every scale keyframe by `by` (Flip: -1 on one axis; Fit and Fill; a pinch,
+    /// TransformKt.scaledBy). With `about`, every location keyframe also scales about that
+    /// point by the same factors, as a pinch scales about its focus. A camera's field of view
+    /// is multiplied instead (KeyableKt.scaleBy on fov).
+    ScaleBy {
+        path: Vec<i64>,
+        by: [f32; 2],
+        #[serde(default)]
+        about: Option<[f32; 2]>,
+    },
+    /// The layer's color tag (`+red` and the rest; null for none).
+    SetTag { path: Vec<i64>, tag: Option<String> },
+    /// Create or Release Clipping Mask: the layer is clipped by the one below it.
+    SetClippingMask { path: Vec<i64>, on: bool },
+    /// AM's Ungroup (ik:1158-1228): the group's layers take its place with new ids, times
+    /// moved by its start, and the group's location, pivot and scale at `ms` (its parent's
+    /// clock) applied to those with no parent. Its rotation, opacity and effects are dropped.
+    Ungroup { path: Vec<i64>, ms: i32 },
+    /// AM's Extract Audio (ik:1648-1662): a sound layer playing the video fill's file, the
+    /// same span and name, on top; the video is muted.
+    ExtractAudio { path: Vec<i64> },
     /// AM's Object tab Null (pT.bd): "Null N" at the scene's middle, from `start_ms` to `end_ms`.
     AddNull { parent: Vec<i64>, start_ms: i32, end_ms: i32 },
     /// AM's Object tab Camera (pT.NLH): "Camera N" looking at the scene from the distance where
@@ -790,6 +811,74 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
         }
         Op::TrimStart { path, ms } => trim_start(element(scene, path)?, *ms)?,
         Op::TrimEnd { path, ms } => trim_end(element(scene, path)?, *ms)?,
+        Op::ScaleBy { path, by, about } => {
+            if !by.iter().all(|v| v.is_finite()) {
+                return Err("scale needs finite numbers".into());
+            }
+            let e = element(scene, path)?;
+            if let ElementKind::Camera(c) = &mut e.kind {
+                for k in &mut c.fov.keyframes {
+                    k.value *= by[0];
+                }
+            } else {
+                for k in &mut e.transform.scale.keyframes {
+                    k.value = [k.value[0] * by[0], k.value[1] * by[1]];
+                }
+                if let Some(a) = about {
+                    for k in &mut e.transform.location.keyframes {
+                        k.value[0] = (k.value[0] - a[0]) * by[0] + a[0];
+                        k.value[1] = (k.value[1] - a[1]) * by[1] + a[1];
+                    }
+                }
+            }
+        }
+        Op::SetTag { path, tag } => {
+            element(scene, path)?.tag = tag.clone().filter(|t| !t.trim().is_empty());
+        }
+        Op::SetClippingMask { path, on } => element(scene, path)?.clipping_mask = *on,
+        Op::Ungroup { path, ms } => {
+            let mut next = max_id(scene);
+            let (list, i) = find(scene, path)?;
+            let g = list[i].clone();
+            let ElementKind::Nested { scene: inner, .. } = &g.kind else { return Err("not a group".into()) };
+            let span = (g.end_time - g.start_time).max(1) as f32;
+            let t = (*ms - g.start_time) as f32 / span;
+            let (gl, gp, gs) = (g.transform.location.value_at(t), g.transform.pivot.value_at(t), g.transform.scale.value_at(t));
+            let half = [inner.width as f32 / 2.0, inner.height as f32 / 2.0];
+            let mut kids = inner.elements.clone();
+            reid(&mut kids, &mut next);
+            for c in &mut kids {
+                c.start_time += g.start_time;
+                c.end_time += g.start_time;
+                if c.parent.is_some() {
+                    continue;
+                }
+                let cp = c.transform.pivot.value_at(0.0);
+                for k in &mut c.transform.location.keyframes {
+                    for a in 0..2 {
+                        k.value[a] = (k.value[a] - gp[a] - half[a] + cp[a]) * gs[a] - cp[a] + gp[a] + gl[a];
+                    }
+                }
+                for k in &mut c.transform.scale.keyframes {
+                    k.value = [k.value[0] * gs[0], k.value[1] * gs[1]];
+                }
+            }
+            list.splice(i..=i, kids);
+        }
+        Op::ExtractAudio { path } => {
+            let id = max_id(scene) + 1;
+            let (list, i) = find(scene, path)?;
+            let v = &mut list[i];
+            let video = v.fill_video.clone().ok_or("the layer plays no video")?;
+            let mut sound = v.clone();
+            v.gain = Keyable::constant(0.0);
+            sound.id = id;
+            sound.kind = ElementKind::Audio;
+            sound.fill_video = None;
+            sound.src = Some(video);
+            sound.parent = None;
+            list.push(sound);
+        }
         Op::AddNull { parent, start_ms, end_ms } => {
             let id = max_id(scene) + 1;
             let target = layers(scene, parent)?;
@@ -1639,6 +1728,8 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     "fill": fill,
                     "effects": effects,
                     "parent": e.parent,
+                    "tag": e.tag,
+                    "clipping_mask": e.clipping_mask,
                 });
                 if let ElementKind::Shape { live, .. } = &e.kind {
                     v["live"] = live.is_some().into();
@@ -2059,6 +2150,39 @@ mod tests {
         p.apply(&Op::Paste { parent: vec![], xml, at_ms: Some(4000) }).unwrap();
         let got: Vec<_> = p.scene.elements[before..].iter().map(|e| (e.label.as_str(), e.start_time, e.end_time)).collect();
         assert_eq!(got, [("a", 4000, 5000), ("b", 4500, 6000)]);
+    }
+
+    #[test]
+    fn flips_scales_tags_and_ungroups() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"a","start_ms":1000,"end_ms":3000}"#)).unwrap();
+        let a = p.scene.elements.last().unwrap().id;
+        let get = |p: &Project| p.scene.elements.iter().find(|e| e.id == a).unwrap().clone();
+        let loc = get(&p).transform.location.keyframes[0].value;
+        p.apply(&op(&format!(r#"{{"op":"scale_by","path":[{a}],"by":[-1,1]}}"#))).unwrap();
+        assert_eq!(get(&p).transform.scale.keyframes[0].value, [-1.0, 1.0]);
+        // A pinch about a point moves the location away from it too.
+        p.apply(&op(&format!(r#"{{"op":"scale_by","path":[{a}],"by":[2,2],"about":[0,0]}}"#))).unwrap();
+        assert_eq!(get(&p).transform.location.keyframes[0].value, [loc[0] * 2.0, loc[1] * 2.0, loc[2]]);
+        p.apply(&op(&format!(r#"{{"op":"set_tag","path":[{a}],"tag":"+red"}}"#))).unwrap();
+        p.apply(&op(&format!(r#"{{"op":"set_clipping_mask","path":[{a}],"on":true}}"#))).unwrap();
+        assert_eq!((get(&p).tag.as_deref(), get(&p).clipping_mask), (Some("+red"), true));
+
+        // Group it, move the group, then ungroup: the layer lands where it was shown.
+        let (w, h) = (p.scene.width as f32, p.scene.height as f32);
+        p.apply(&op(&format!(r#"{{"op":"group","parent":[],"ids":[{a}],"label":"Group","frame":[0,0,{w},{h}],"actual":[0,0,{w},{h}]}}"#))).unwrap();
+        let g = p.scene.elements.last().unwrap().id;
+        p.apply(&op(&format!(r#"{{"op":"translate","path":[{g}],"by":[10,20,0]}}"#))).unwrap();
+        let before = get_loc_in_group(&p, g);
+        p.apply(&op(&format!(r#"{{"op":"ungroup","path":[{g}],"ms":1000}}"#))).unwrap();
+        let e = p.scene.elements.last().unwrap();
+        assert_eq!((e.label.as_str(), e.start_time, e.end_time), ("a", 1000, 3000));
+        assert_eq!(e.transform.location.keyframes[0].value, [before[0] + 10.0, before[1] + 20.0, before[2]]);
+    }
+
+    fn get_loc_in_group(p: &Project, g: i64) -> [f32; 3] {
+        let ElementKind::Nested { scene, .. } = &p.scene.elements.iter().find(|e| e.id == g).unwrap().kind else { panic!() };
+        scene.elements[0].transform.location.keyframes[0].value
     }
 
     #[test]

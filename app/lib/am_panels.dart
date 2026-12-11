@@ -36,14 +36,16 @@ class AmElementBar extends StatelessWidget {
     required this.onBack,
     required this.onRename,
     required this.onDelete,
-    required this.onDuplicate,
-    required this.onToggleHidden,
+    required this.onMore,
     required this.parents,
     required this.onParent,
   });
 
   final Layer layer;
-  final VoidCallback onBack, onRename, onDelete, onDuplicate, onToggleHidden;
+  final VoidCallback onBack, onRename, onDelete;
+
+  /// Opens the layer menu (uKQ.ySH) under the button it gets.
+  final void Function(BuildContext anchor) onMore;
 
   /// The layers this one can link to: id and label.
   final List<(int, String)> parents;
@@ -124,28 +126,12 @@ class AmElementBar extends StatelessWidget {
           width: 40,
         ),
         const SizedBox(width: 1),
-        PopupMenuButton<String>(
-          tooltip: 'More',
-          color: AmColors.s8,
-          onSelected: (a) =>
-              a == 'duplicate' ? onDuplicate() : onToggleHidden(),
-          itemBuilder: (_) => [
-            const PopupMenuItem(
-              value: 'duplicate',
-              child: Text('Duplicate', style: TextStyle(color: AmColors.w1)),
-            ),
-            PopupMenuItem(
-              value: 'hide',
-              child: Text(
-                layer.hidden ? 'Show' : 'Hide',
-                style: const TextStyle(color: AmColors.w1),
-              ),
-            ),
-          ],
-          child: const SizedBox(
+        Builder(
+          builder: (anchor) => AmIconButton(
+            icon: 'ic_more',
+            tooltip: 'More',
+            onPressed: () => onMore(anchor),
             width: 40,
-            height: 42,
-            child: Center(child: AmIcon('ic_more')),
           ),
         ),
       ],

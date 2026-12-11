@@ -599,6 +599,37 @@ void main() {
     );
   }, skip: skip != false);
 
+  testWidgets('flips and tags a layer from its menu', (t) async {
+    final kept = <String>[];
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect" />',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    await settle(t, () => tip('Hide'));
+    await tapFirstBar(t);
+    await settle(t, () => tip('More'));
+    await t.tap(find.byTooltip('More'));
+    await t.pumpAndSettle();
+    expect(find.text('Create Clipping Mask'), findsOneWidget);
+    await t.tap(find.text('Flip Horizontally'));
+    await settle(t, () => kept.isNotEmpty);
+    expect(kept.last, contains('<scale value="-1.000000,1.000000"'));
+
+    await t.tap(find.byTooltip('More'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('red'));
+    await settle(t, () => kept.length == 2);
+    expect(kept.last, contains('tag="+red"'));
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
+
   testWidgets('adds text from the add menu and edits it', (t) async {
     final kept = <String>[];
     await open(

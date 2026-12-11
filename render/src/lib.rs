@@ -688,48 +688,39 @@ impl Renderer {
     /// scene. Audio, null and camera layers are never hit.
     // shortcut: the camera is left out, as in `handles`; add it with a camera hit fixture.
     pub fn hits(&self, scene: &Scene, assets: &Assets, parent: &[i64], x: f32, y: f32, time_ms: i64) -> Result<Vec<i64>, String> {
-        let mut holder = scene;
-        for id in parent {
-            let e = holder.elements.iter().find(|e| e.id == *id).ok_or(format!("no layer {id}"))?;
-            let ElementKind::Nested { scene: inner, .. } = &e.kind else { return Err(format!("layer {id} is not a group")) };
-            holder = inner;
-        }
+        let holder = scene_at(scene, parent)?;
         let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: !parent.is_empty() };
         let mut out = Vec::new();
         for (i, e) in holder.elements.iter().enumerate() {
             if time_ms < e.start_time as i64 || time_ms >= e.end_time as i64 {
                 continue;
             }
-            if matches!(e.kind, ElementKind::Audio | ElementKind::NullObject | ElementKind::Camera(_)) {
-                continue;
-            }
-            let env = Env::for_element(e, at.ms, at.root_fphs);
-            let mut st = ElState { tv: e.transform.at(&env), fill: e.fill_color.at(&env), disabled: HashMap::new(), text: content(e) };
-            if has_scripts(e, assets) {
-                let prev = e.transform.at(&Env { time: env.previous_time, ..env });
-                let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
-                assets.run_scripts(holder, e, Group::All, &clock, &prev, [0.0; 2], &mut st, &mut |_| {});
-            }
-            let own = st.tv;
-            let m = parented(holder, e, own, assets, at, &mut Vec::new(), &mut |_| {}).unwrap_or(own).matrix();
-            let outlines: Vec<Outline> = match &e.kind {
-                ElementKind::Shape { live: Some(id), properties, .. } => assets.live_outline(id, properties, &env).into_iter().collect(),
-                ElementKind::Shape { path, .. } => shapes::path_outline(path, &env),
-                _ => match prepare(holder, i, assets, at, false, &mut Vec::new()) {
-                    Ok(Some(layer)) => {
-                        let b = layer.bounds;
-                        vec![polyline(vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], true)]
-                    }
-                    _ => Vec::new(),
-                },
-            };
-            let polys: Vec<Vec<[f32; 2]>> = outlines.iter().map(|o| flatten(&transformed(o, &m))).collect();
-            if winding(&polys, [x, y]) != 0 {
-                out.push(e.id);
+            if let Some((polys, _)) = selection_shape(holder, i, assets, at) {
+                if winding(&polys, [x, y]) != 0 {
+                    out.push(e.id);
+                }
             }
         }
         Ok(out)
     }
+
+    /// What AM draws for the selected layer at `path` (renderSelection): its outline in the scene
+    /// holding it, as polygons (the transformed shape outline, or the transformed bounds box for
+    /// other drawn layers), and its location dot (location + pivot, the motion path hint). Empty
+    /// outside the layer's span or for audio, null and camera layers.
+    // shortcut: cameras get no frustum box; the camera transform is left out as in `hits`.
+    pub fn selection(&self, scene: &Scene, assets: &Assets, path: &[i64], time_ms: i64) -> Result<(Vec<Vec<[f32; 2]>>, Option<[f32; 2]>), String> {
+        let (last, parent) = path.split_last().ok_or("empty path")?;
+        let holder = scene_at(scene, parent)?;
+        let i = holder.elements.iter().position(|e| e.id == *last).ok_or(format!("no layer {last}"))?;
+        let e = &holder.elements[i];
+        if time_ms < e.start_time as i64 || time_ms >= e.end_time as i64 {
+            return Ok((Vec::new(), None));
+        }
+        let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: !parent.is_empty() };
+        Ok(selection_shape(holder, i, assets, at).map_or((Vec::new(), None), |(p, d)| (p, Some(d))))
+    }
+
 
     /// What AM's live shape edit mode needs of the live shape at `path` at `time_ms`: its
     /// transform with parenting (camera left out), its outline in the scene and its handles in
@@ -2497,6 +2488,49 @@ fn bounds_at(scene: &Scene, i: usize, assets: &Assets, at: At) -> [f32; 4] {
             _ => corners([0.0; 4]),
         },
     }
+}
+
+/// The scene a path of group ids leads to.
+fn scene_at<'a>(scene: &'a Scene, parent: &[i64]) -> Result<&'a Scene, String> {
+    let mut holder = scene;
+    for id in parent {
+        let e = holder.elements.iter().find(|e| e.id == *id).ok_or(format!("no layer {id}"))?;
+        let ElementKind::Nested { scene: inner, .. } = &e.kind else { return Err(format!("layer {id} is not a group")) };
+        holder = inner;
+    }
+    Ok(holder)
+}
+
+/// Layer `i`'s outline polygons in its scene (hitTestAtTime's region, renderSelection's path)
+/// and its location dot; None for layers that draw nothing.
+fn selection_shape(holder: &Scene, i: usize, assets: &Assets, at: At) -> Option<(Vec<Vec<[f32; 2]>>, [f32; 2])> {
+    let e = &holder.elements[i];
+    if matches!(e.kind, ElementKind::Audio | ElementKind::NullObject | ElementKind::Camera(_)) {
+        return None;
+    }
+    let env = Env::for_element(e, at.ms, at.root_fphs);
+    let mut st = ElState { tv: e.transform.at(&env), fill: e.fill_color.at(&env), disabled: HashMap::new(), text: content(e) };
+    if has_scripts(e, assets) {
+        let prev = e.transform.at(&Env { time: env.previous_time, ..env });
+        let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
+        assets.run_scripts(holder, e, Group::All, &clock, &prev, [0.0; 2], &mut st, &mut |_| {});
+    }
+    let own = st.tv;
+    let tv = parented(holder, e, own, assets, at, &mut Vec::new(), &mut |_| {}).unwrap_or(own);
+    let m = tv.matrix();
+    let outlines: Vec<Outline> = match &e.kind {
+        ElementKind::Shape { live: Some(id), properties, .. } => assets.live_outline(id, properties, &env).into_iter().collect(),
+        ElementKind::Shape { path, .. } => shapes::path_outline(path, &env),
+        _ => match prepare(holder, i, assets, at, false, &mut Vec::new()) {
+            Ok(Some(layer)) => {
+                let b = layer.bounds;
+                vec![polyline(vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], true)]
+            }
+            _ => Vec::new(),
+        },
+    };
+    let polys = outlines.iter().map(|o| flatten(&transformed(o, &m))).collect();
+    Some((polys, [tv.location[0] + tv.pivot[0], tv.location[1] + tv.pivot[1]]))
 }
 
 /// `o` as a closed polygon (Android's Region closes open paths), each curve cut in 16 lines.
