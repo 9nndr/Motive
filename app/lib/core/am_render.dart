@@ -179,6 +179,11 @@ final _exportProgress = _lib
       Pointer<Utf8> Function(Pointer<Void>),
       Pointer<Utf8> Function(Pointer<Void>)
     >('am_viewer_export_progress');
+final _exportFrame = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Uint8>, Size),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Uint8>, int)
+    >('am_viewer_export_frame');
 final _exportEstimate = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>, Uint32),
@@ -796,6 +801,26 @@ class Viewer {
   (int, int) get exportProgress {
     final j = _take(_exportProgress(Pointer.fromAddress(_address)));
     return (j['done'] as int, j['total'] as int);
+  }
+
+  /// The running export's last frame, at most 256 px on its longer side (straight RGBA, so
+  /// premultiplied too: it is opaque); null before the first.
+  Frame? get exportFrame {
+    const len = 256 * 256 * 4;
+    final buf = malloc<Uint8>(len);
+    try {
+      final j = _take(_exportFrame(Pointer.fromAddress(_address), buf, len));
+      final (w, h) = (j['width'] as int, j['height'] as int);
+      if (w == 0 || h == 0) return null;
+      return Frame(
+        Uint8List.fromList(buf.asTypedList(w * h * 4)),
+        w,
+        h,
+        const [],
+      );
+    } finally {
+      malloc.free(buf);
+    }
   }
 
   void cancelExport() => _exportCancel(Pointer.fromAddress(_address));

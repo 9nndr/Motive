@@ -302,10 +302,15 @@ class AmExportProgress extends StatelessWidget {
     super.key,
     required this.frame,
     required this.progress,
+    required this.left,
     required this.onCancel,
   });
 
-  final ui.Image? frame;
+  /// AM's time left under the bar's right end; empty until the first estimate.
+  final ValueListenable<String> left;
+
+  /// The frame the export last wrote (the playhead's before the first).
+  final ValueListenable<ui.Image?> frame;
 
   /// Frames written and frames in all.
   final ValueListenable<(int, int)> progress;
@@ -320,21 +325,25 @@ class AmExportProgress extends StatelessWidget {
         child: Column(
           children: [
             const Spacer(flex: 3),
-            if (frame != null)
-              Container(
-                constraints: const BoxConstraints(
-                  maxWidth: 220,
-                  maxHeight: 166,
-                ),
-                decoration: BoxDecoration(
-                  border: Border.all(color: AmColors.s9, width: 4),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Opacity(
-                  opacity: 0.4,
-                  child: RawImage(image: frame, fit: BoxFit.contain),
-                ),
-              ),
+            ValueListenableBuilder<ui.Image?>(
+              valueListenable: frame,
+              builder: (_, image, _) => image == null
+                  ? const SizedBox.shrink()
+                  : Container(
+                      constraints: const BoxConstraints(
+                        maxWidth: 220,
+                        maxHeight: 166,
+                      ),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: AmColors.s9, width: 4),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Opacity(
+                        opacity: 0.4,
+                        child: RawImage(image: image, fit: BoxFit.contain),
+                      ),
+                    ),
+            ),
             const SizedBox(height: 30),
             const Text(
               'Exporting Video',
@@ -360,12 +369,27 @@ class AmExportProgress extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 5),
-                      Text(
-                        '${(f * 100).floor()}%',
-                        style: const TextStyle(
-                          fontSize: 13,
-                          color: AmColors.w1,
-                        ),
+                      Row(
+                        children: [
+                          Text(
+                            '${(f * 100).round()}%',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: AmColors.w1,
+                            ),
+                          ),
+                          const Spacer(),
+                          ValueListenableBuilder<String>(
+                            valueListenable: left,
+                            builder: (_, text, _) => Text(
+                              text,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                color: AmColors.w1,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -403,4 +427,30 @@ class AmExportProgress extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// AM's export time left (SkI.Db\$nfj, re/notes/export-progress-spec.md 2): measured over
+/// windows of more than 5 s, and shown only when within 40 s of the window before.
+class AmTimeLeft {
+  AmTimeLeft(this._lastMs);
+
+  int _lastMs, _lastDone = 0, _prev = 0;
+
+  /// The text for [done] of [total] at [nowMs], or null to keep the shown one.
+  String? update(int done, int total, int nowMs) {
+    final elapsed = nowMs - _lastMs;
+    if (elapsed <= 5000 || done >= total || done <= _lastDone) return null;
+    final remain = (total - done) * elapsed ~/ (done - _lastDone);
+    final show = (remain - _prev).abs() < 40000;
+    _prev = remain;
+    _lastDone = done;
+    _lastMs = nowMs;
+    if (!show) return null;
+    final m = remain ~/ 60000;
+    return m < 1
+        ? '<1 minute left'
+        : m == 1
+        ? '1 minute left'
+        : '$m minutes left';
+  }
 }

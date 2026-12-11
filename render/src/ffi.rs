@@ -612,6 +612,32 @@ pub unsafe extern "C" fn am_viewer_export_progress(viewer: *mut Viewer) -> *mut 
     to_c(json!({ "ok": true, "done": p.done.load(Relaxed), "total": p.total.load(Relaxed) }))
 }
 
+/// The running export's last frame, small (`export::PREVIEW_MAX` on its longer side), into `rgba`
+/// (straight RGBA, `len` >= PREVIEW_MAX² × 4 bytes): `{"ok": true, "width", "height"}`, both 0
+/// before the first frame.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `rgba` is null or has `len` writable
+/// bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_export_frame(viewer: *mut Viewer, rgba: *mut u8, len: usize) -> *mut c_char {
+    if viewer.is_null() || rgba.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let p = &unsafe { &*viewer }.2;
+    let frame = p.frame.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = match frame.as_ref() {
+        Some(f) if f.rgba.len() <= len => {
+            // SAFETY: `rgba` has `len` writable bytes, and the frame fits.
+            unsafe { std::ptr::copy_nonoverlapping(f.rgba.as_ptr(), rgba, f.rgba.len()) };
+            (f.width, f.height)
+        }
+        _ => (0, 0),
+    };
+    to_c(json!({ "ok": true, "width": w, "height": h }))
+}
+
 /// Stops the running export, which then fails with "cancelled".
 ///
 /// # Safety

@@ -42,6 +42,43 @@ pub struct Progress {
     pub done: AtomicU32,
     pub total: AtomicU32,
     pub cancel: AtomicBool,
+    /// The last frame written, small (see [`preview`]), refreshed every [`PREVIEW_EVERY`].
+    pub frame: std::sync::Mutex<Option<Preview>>,
+}
+
+/// A straight RGBA picture, `width` x `height`.
+pub struct Preview {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// The longer side of [`Progress::frame`].
+pub const PREVIEW_MAX: u32 = 256;
+const PREVIEW_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// A BT.709 limited-range YUV 4:2:0 frame (the export's, see [`yuv420`]) shrunk by sampling to
+/// at most [`PREVIEW_MAX`] on its longer side, as straight RGBA.
+pub fn preview(yuv: &[u8], w: u32, h: u32, interleaved: bool) -> Preview {
+    let step = w.max(h).div_ceil(PREVIEW_MAX).max(1);
+    let (pw, ph) = (w / step, h / step);
+    let (w, h, cw) = (w as usize, h as usize, w.div_ceil(2) as usize);
+    let chroma = &yuv[w * h..];
+    let plane = cw * h.div_ceil(2);
+    let mut rgba = Vec::with_capacity((pw * ph * 4) as usize);
+    for py in 0..ph as usize {
+        for px in 0..pw as usize {
+            let (x, y) = (px * step as usize, py * step as usize);
+            let c = (y / 2) * cw + x / 2;
+            let (u, v) = if interleaved { (chroma[2 * c], chroma[2 * c + 1]) } else { (chroma[c], chroma[plane + c]) };
+            let l = (yuv[y * w + x] as f32 - 16.0) * 255.0 / 219.0;
+            let (cb, cr) = ((u as f32 - 128.0) * 255.0 / 224.0, (v as f32 - 128.0) * 255.0 / 224.0);
+            let px = [l + 1.5748 * cr, l - 0.1873 * cb - 0.4681 * cr, l + 1.8556 * cb];
+            rgba.extend(px.map(|c| c.round().clamp(0.0, 255.0) as u8));
+            rgba.push(255);
+        }
+    }
+    Preview { width: pw, height: ph, rgba }
 }
 
 pub struct Settings {
@@ -108,6 +145,8 @@ pub fn export(renderer: &Renderer, scene: &Scene, assets: &Assets, files: &HashM
     let frames = frame_number(total_ms, fphs).max(1) as i64;
     progress.total.store(frames as u32, Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
+    *progress.frame.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let mut shown: Option<std::time::Instant> = None;
     let mixer = Mixer::new(scene, |u| files.get(u).cloned());
     let mut enc = platform::Encoder::new(path, &settings)?;
     let interleaved = enc.interleaved();
@@ -139,6 +178,10 @@ pub fn export(renderer: &Renderer, scene: &Scene, assets: &Assets, files: &HashM
                 next = Some(begin(i + 1)?);
             }
             let yuv = renderer.read_yuv(pending.take().ok_or("no frame")?)?;
+            if shown.is_none_or(|t| t.elapsed() >= PREVIEW_EVERY) {
+                shown = Some(std::time::Instant::now());
+                *progress.frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(preview(&yuv, width, height, interleaved));
+            }
             pending = next.take();
             // The sound up to this frame's end, so the file interleaves the two.
             let until = frame_time_ms(i + 1, fphs) * RATE as i64 / 1000;
@@ -204,6 +247,23 @@ pub fn yuv420(rgba: &[u8], w: usize, h: usize, interleaved: bool, out: &mut Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_turn_the_yuv_back_into_rgb() {
+        // One colour fills each frame, so 4:2:0 loses nothing and the colour comes back.
+        for c in [[255u8, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255], [30, 140, 200]] {
+            let rgba: Vec<u8> = (0..600 * 300).flat_map(|_| [c[0], c[1], c[2], 255]).collect();
+            for interleaved in [true, false] {
+                let mut yuv = Vec::new();
+                yuv420(&rgba, 600, 300, interleaved, &mut yuv);
+                let p = preview(&yuv, 600, 300, interleaved);
+                assert_eq!((p.width, p.height), (200, 100));
+                let last = &p.rgba[p.rgba.len() - 4..];
+                assert!(last[..3].iter().zip(c).all(|(a, b)| a.abs_diff(b) <= 2), "{c:?} {last:?}");
+                assert_eq!(last[3], 255);
+            }
+        }
+    }
 
     #[test]
     fn yuv_is_bt709_limited_range() {

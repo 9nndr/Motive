@@ -2779,13 +2779,51 @@ class _EditorPageState extends State<EditorPage>
   String get _baseName =>
       widget.name.replaceAll(RegExp(r'\.xml$', caseSensitive: false), '');
 
-  /// The frame at the playhead, at the scene's size, into Pictures/Motive.
-  /// A fresh file in cache/export, which the share sheet may lend out, named after the project.
-  Future<File> _exportFile(String ext) async {
-    final dir = Directory('${(await getTemporaryDirectory()).path}/export');
+  /// A fresh folder `cache/export/<name>` holding [ext] files, which the share sheet may lend
+  /// out.
+  Future<Directory> _exportDir(String name) async {
+    final dir = Directory(
+      '${(await getTemporaryDirectory()).path}/export/$name',
+    );
     if (dir.existsSync()) await dir.delete(recursive: true);
     await dir.create(recursive: true);
-    return File('${dir.path}/${_baseName.replaceAll('/', '_')}.$ext');
+    return dir;
+  }
+
+  /// A fresh file named after the project, for the frame export.
+  Future<File> _exportFile(String ext) async => File(
+    '${(await _exportDir('frame')).path}/${_baseName.replaceAll('/', '_')}.$ext',
+  );
+
+  /// AM's re-export cache (SkI.Db, re/notes/export-progress-spec.md 1): a video export is kept
+  /// in `cache/export/video-<name>` with `meta`, the project XML and size it came from; the
+  /// same again reopens it without rendering. Folders unused for 6 days go.
+  // shortcut: AM keeps a folder 5 days plus one per share (up to 14) and drops it once the
+  // project is deleted; this keeps each for 6 days after its last use.
+  Future<File?> _cachedVideo(String key) async {
+    final root = Directory('${(await getTemporaryDirectory()).path}/export');
+    final now = DateTime.now();
+    if (root.existsSync()) {
+      for (final e in root.listSync()) {
+        final meta = File('${e.path}/meta');
+        final used = meta.existsSync() ? meta.lastModifiedSync() : null;
+        if (e is File ||
+            (e.path.contains('/video-') &&
+                (used == null || now.difference(used).inDays >= 6))) {
+          e.deleteSync(recursive: true);
+        }
+      }
+    }
+    final name = _baseName.replaceAll('/', '_');
+    final meta = File('${root.path}/video-$name/meta');
+    final file = File('${root.path}/video-$name/$name.mp4');
+    if (!meta.existsSync() ||
+        !file.existsSync() ||
+        await meta.readAsString() != key) {
+      return null;
+    }
+    meta.setLastModifiedSync(now);
+    return file;
   }
 
   /// AM's preview of the exported file; it reaches the gallery only through Save.
@@ -2812,7 +2850,8 @@ class _EditorPageState extends State<EditorPage>
         ),
       ),
     );
-    if (file.existsSync()) file.deleteSync();
+    // A video stays for the re-export cache (_cachedVideo).
+    if (!video && file.existsSync()) file.deleteSync();
   }
 
   /// The frame at the playhead, at the scene's size, as PNG.
@@ -2835,9 +2874,16 @@ class _EditorPageState extends State<EditorPage>
   Future<void> _exportVideo(int short) async {
     if (_playing) _stopPlay();
     final viewer = _viewer!;
-    final file = await _exportFile('mp4');
+    final key = '$short\n${await _call((v) => v.save())}';
+    final cached = await _cachedVideo(key);
+    if (!mounted) return;
+    if (cached != null) return _showResult(cached, video: true);
+    final name = _baseName.replaceAll('/', '_');
+    final file = File('${(await _exportDir('video-$name')).path}/$name.mp4');
     if (!mounted) return;
     final progress = ValueNotifier<(int, int)>((0, 0));
+    final left = ValueNotifier('');
+    final timeLeft = AmTimeLeft(DateTime.now().millisecondsSinceEpoch);
     // The texture cannot go in the dialog: render the playhead's frame once for it.
     ui.Image? still;
     if (_image == null) {
@@ -2847,8 +2893,28 @@ class _EditorPageState extends State<EditorPage>
       } catch (_) {}
       if (!mounted) return;
     }
+    // The cover follows the export: the frame it last wrote, each tick.
+    final cover = ValueNotifier<ui.Image?>(_image ?? still);
+    var decoding = false, coverGone = false;
     final timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       progress.value = viewer.exportProgress;
+      final (done, total) = progress.value;
+      final text = timeLeft.update(
+        done,
+        total,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+      if (text != null) left.value = text;
+      final f = decoding ? null : viewer.exportFrame;
+      if (f == null) return;
+      decoding = true;
+      f.toImage().then((img) {
+        decoding = false;
+        if (coverGone) return img.dispose();
+        final old = cover.value;
+        cover.value = img;
+        if (old != null && old != _image) old.dispose();
+      }, onError: (Object _) => decoding = false);
     });
     var dialogOpen = true;
     showDialog<void>(
@@ -2859,15 +2925,20 @@ class _EditorPageState extends State<EditorPage>
       builder: (_) => PopScope(
         canPop: false,
         child: AmExportProgress(
-          frame: _image ?? still,
+          frame: cover,
+          left: left,
           progress: progress,
           onCancel: viewer.cancelExport,
         ),
       ),
     ).whenComplete(() {
       dialogOpen = false;
-      // Only once the dialog, which shows it, is gone.
-      still?.dispose();
+      // Only once the dialog, which shows them, is gone.
+      coverGone = true;
+      final last = cover.value;
+      // The playhead's still is the first cover; each new one disposed the one before.
+      if (last != null && last != _image) last.dispose();
+      cover.dispose();
     });
     String? failure;
     try {
@@ -2881,11 +2952,14 @@ class _EditorPageState extends State<EditorPage>
     }
     if (dialogOpen && mounted) Navigator.of(context).pop();
     progress.dispose();
+    left.dispose();
     if (failure != null || !mounted) {
       if (file.existsSync()) file.deleteSync();
       if (failure != null) _message(failure);
       return;
     }
+    // Written only once the file is whole, so a cancelled export is never reused.
+    await File('${file.parent.path}/meta').writeAsString(key);
     await _showResult(file, video: true);
   }
 
