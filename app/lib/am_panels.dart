@@ -428,10 +428,14 @@ class AmSettingBar extends StatelessWidget {
     required this.title,
     required this.onBack,
     this.titleScaler = TextScaler.noScaling,
+    this.actions = const [],
   });
 
   final String title;
   final VoidCallback onBack;
+
+  /// Buttons after the title, as fragment_liveshape_actionbar's.
+  final List<Widget> actions;
 
   /// The system text scale: AM sizes this title in sp (actionBarTextSize), unlike the rest.
   final TextScaler titleScaler;
@@ -457,6 +461,7 @@ class AmSettingBar extends StatelessWidget {
             style: const TextStyle(fontSize: 14, color: AmColors.w1),
           ),
         ),
+        ...actions,
       ],
     ),
   );

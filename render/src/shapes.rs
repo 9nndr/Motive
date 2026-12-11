@@ -3,7 +3,7 @@
 
 use am_core::Document;
 use am_core::model::eval::Env;
-use am_core::model::{Contour, PropValue, Property, Vec2};
+use am_core::model::{Contour, ElementKind, Keyable, PropValue, Property, Scene, Vec2};
 use rquickjs::{CatchResultExt, Context, Function, Object, Runtime, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -128,6 +128,32 @@ impl Assets {
         ids.into_iter()
             .map(|id| Ok((id.to_owned(), self.live_outline(&format!("com.alightcreative.shapes.{id}"), &[], &env)?)))
             .collect()
+    }
+
+    /// Gives every live shape in `scene` (groups included) the parameters it lacks, at their
+    /// definition default, as AM does when it reads a shape (`ShapeElementTypeImpl` unserialize)
+    /// or adds one. Shapes of an unknown id are left alone.
+    pub fn fill_live_params(&self, scene: &mut Scene) {
+        for e in &mut scene.elements {
+            match &mut e.kind {
+                ElementKind::Shape { live: Some(id), properties, .. } => {
+                    let Some(def) = self.shapes.get(id.as_str()) else { continue };
+                    for (name, default) in &def.params {
+                        if properties.iter().any(|p| &p.name == name) {
+                            continue;
+                        }
+                        let value = match default {
+                            Param::Num(n) => PropValue::Float(Keyable::constant(*n as f32)),
+                            Param::Bool(b) => PropValue::Bool(*b),
+                            Param::Vec2(v) => PropValue::Vec2(Keyable::constant(*v)),
+                        };
+                        properties.push(Property { name: name.clone(), value });
+                    }
+                }
+                ElementKind::Nested { scene, .. } => self.fill_live_params(scene),
+                _ => {}
+            }
+        }
     }
 
     pub fn has_shape(&self, id: &str) -> bool {

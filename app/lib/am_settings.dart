@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'am_ui.dart';
@@ -30,9 +32,13 @@ class AmValueSpinner extends StatefulWidget {
     this.tickSpacing = 5.5,
     this.inset = 8,
     this.snapped = false,
+    this.bright = const {},
   });
 
   final int value;
+
+  /// brightMarks: values drawn like the zero line, as a param's ticks are.
+  final Set<int> bright;
 
   /// tickSpacing in dp, truncated to whole pixels, and paddingTop/Bottom: where the ticks end.
   final double tickSpacing, inset;
@@ -151,6 +157,7 @@ class _AmValueSpinnerState extends State<AmValueSpinner>
           max: widget.max,
           needle: widget.needle,
           zeroLine: widget.zeroLine,
+          bright: widget.bright,
           inset: widget.inset,
           snapped: widget.snapped,
           px: 1 / dpr,
@@ -168,6 +175,7 @@ class _SpinnerPainter extends CustomPainter {
     required this.max,
     required this.needle,
     required this.zeroLine,
+    required this.bright,
     required this.inset,
     required this.snapped,
     required this.px,
@@ -179,6 +187,7 @@ class _SpinnerPainter extends CustomPainter {
   final int? min, max;
   final Color needle;
   final bool zeroLine, snapped;
+  final Set<int> bright;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -197,7 +206,7 @@ class _SpinnerPainter extends CustomPainter {
       if ((min != null && k < min!) || (max != null && k > max!)) continue;
       final x = center + k * spacing - scroll;
       final a = (1 - (x - half).abs() / half).clamp(0.0, 1.0);
-      if (zeroLine && k == 0) {
+      if ((zeroLine && k == 0) || bright.contains(k)) {
         p
           ..color = AmColors.w1.withValues(alpha: (a + 1) / 2)
           ..strokeWidth = _whole(1.5);
@@ -229,7 +238,8 @@ class _SpinnerPainter extends CustomPainter {
       old.needle != needle ||
       old.min != min ||
       old.max != max ||
-      old.zeroLine != zeroLine;
+      old.zeroLine != zeroLine ||
+      !setEquals(old.bright, bright);
 }
 
 /// The value box beside a spinner: 45 dp tall on round_rect4dp_bl1_20 (#33000000), the text at
@@ -377,7 +387,9 @@ class AmSettingLabel extends StatelessWidget {
       child: Container(
         width: 75,
         height: height,
-        margin: const EdgeInsets.all(3),
+        // layout_margin only offsets the label's own constraints: the view after it starts
+        // at the label's edge, so the end margin takes no room.
+        margin: const EdgeInsets.fromLTRB(3, 3, 0, 3),
         padding: const EdgeInsets.all(3),
         decoration: BoxDecoration(
           color: selected ? AmColors.a11 : normal,
@@ -472,3 +484,146 @@ class AmSelector extends StatelessWidget {
     ),
   );
 }
+
+/// AlightSlider in alightSliderNormal (effect_setting_slider): an 18 dp W1 thumb on a 2.5 dp P3
+/// track, Y1 from [origin] to the value, 1 dp P3 tick marks above and below. Values are in the
+/// caller's units; a drag starts past half the touch slop, with no tap-to-jump.
+class AmSlider extends StatefulWidget {
+  const AmSlider({
+    super.key,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.step,
+    required this.onChanged,
+    this.origin = 0,
+    this.ticks = const [],
+    this.onStart,
+    this.onEnd,
+  });
+
+  final double value, min, max, step, origin;
+  final List<double> ticks;
+  final ValueChanged<double> onChanged;
+  final VoidCallback? onStart, onEnd;
+
+  @override
+  State<AmSlider> createState() => _AmSliderState();
+}
+
+class _AmSliderState extends State<AmSlider> {
+  static const _thumb = 18.0;
+  double? _start;
+  bool _dragging = false;
+
+  /// AS.k2h with no snap values: the value under x, floored to the step, clamped.
+  double _at(double x, double w) {
+    final b = widget;
+    final v = (b.min + (x - _thumb / 2) * (b.max - b.min) / (w - _thumb))
+        .clamp(b.min, b.max);
+    return (b.min + ((v - b.min) / b.step).floor() * b.step).clamp(b.min, b.max);
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, c) => Listener(
+      onPointerDown: (e) {
+        _start = e.localPosition.dx;
+        _dragging = false;
+      },
+      onPointerMove: (e) {
+        if (_start == null) return;
+        if (!_dragging) {
+          if ((e.localPosition.dx - _start!).abs() <= kTouchSlop / 2) return;
+          _dragging = true;
+          widget.onStart?.call();
+        }
+        widget.onChanged(_at(e.localPosition.dx, c.maxWidth));
+      },
+      onPointerUp: (_) => _stop(),
+      onPointerCancel: (_) => _stop(),
+      child: CustomPaint(
+        size: Size(c.maxWidth, c.maxHeight),
+        painter: _SliderPainter(widget),
+      ),
+    ),
+  );
+
+  void _stop() {
+    _start = null;
+    if (_dragging) widget.onEnd?.call();
+    _dragging = false;
+  }
+}
+
+class _SliderPainter extends CustomPainter {
+  _SliderPainter(this.s);
+  final AmSlider s;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const thumb = _AmSliderState._thumb;
+    final w = size.width, h = size.height;
+    double x(double v) =>
+        thumb / 2 + (v - s.min) * (w - thumb) / math.max(1e-9, s.max - s.min);
+    final p = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..color = amP3
+      ..strokeWidth = 1;
+    for (final t in s.ticks) {
+      canvas.drawLine(Offset(x(t), h / 8), Offset(x(t), h / 4), p);
+      canvas.drawLine(Offset(x(t), h * 3 / 4), Offset(x(t), h * 7 / 8), p);
+    }
+    p.strokeWidth = 2.5;
+    canvas.drawLine(Offset(thumb / 2, h / 2), Offset(w - thumb / 2, h / 2), p);
+    p.color = AmColors.y1;
+    // AS.omz raises a value below min to min.
+    canvas.drawLine(Offset(x(math.max(s.origin, s.min)), h / 2), Offset(x(s.value), h / 2), p);
+    canvas.drawCircle(
+      Offset(x(s.value), h / 2),
+      thumb / 2,
+      Paint()..color = AmColors.w1,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SliderPainter old) =>
+      old.s.value != s.value ||
+      old.s.min != s.min ||
+      old.s.max != s.max ||
+      old.s.origin != s.origin ||
+      !listEquals(old.s.ticks, s.ticks);
+}
+
+/// swm.BTh for FLOAT and ANGLE values: the decimals follow [step]; an angle ends in º and, past
+/// ±360, shows only what is left after whole turns (the turns are in [amTurnsText]).
+String amParamText(double v, double step, {bool angle = false}) {
+  final d = step < 9e-5
+      ? 5
+      : step < 9e-4
+      ? 4
+      : step < 0.009
+      ? 3
+      : step < 0.09
+      ? 2
+      : step < 0.9
+      ? 1
+      : 0;
+  final m = !angle
+      ? v
+      : v > 360
+      ? v % 360
+      : v < -360
+      ? -((-v) % 360)
+      : v;
+  final t = d == 0 ? '${m.round()}' : m.toStringAsFixed(d);
+  return angle ? '$tº' : t;
+}
+
+/// propertyValueAux beside an angle: `N× + ` past 360, `-N×` past -360, else none.
+String? amTurnsText(double v) => v > 360
+    ? '${(v / 360).floor()}× + '
+    : v < -360
+    ? '-${(-v / 360).floor()}×'
+    : null;

@@ -119,8 +119,8 @@ class AmPalette extends ChangeNotifier {
 }
 
 /// A boolean AM preference, kept as a file holding `1` or `0`.
-class _Pref {
-  _Pref(this.name, this.value) {
+class AmPref {
+  AmPref(this.name, this.value) {
     ready = _file()
         .then((f) async {
           if (f.existsSync()) value = await f.readAsString() == '1';
@@ -143,8 +143,8 @@ class _Pref {
   }
 }
 
-final _expandAlpha = _Pref('mini_color_picker_expand_alpha', true);
-final _wheelTab = _Pref('color_tab_wheel', true);
+final _expandAlpha = AmPref('mini_color_picker_expand_alpha', true);
+final _wheelTab = AmPref('color_tab_wheel', true);
 
 /// AM's transparent_pattern: 5 dp white and darker_gray squares.
 class _Checker extends CustomPainter {

@@ -499,16 +499,13 @@ void main() {
     await tapFirstBar(t);
     await settle(t, () => shows('Edit Shape'));
     await t.tap(find.text('Edit Shape'));
-    // Opening gives the shape AM's default size, as AM does when it reads one.
-    await settle(t, () => kept.isNotEmpty);
-    expect(
-      kept.last,
-      contains('name="size" type="vec2" value="100.000000,100.000000"'),
-    );
-    await settle(t, () => tip('Edit effect param size X'));
-    await t.tap(find.byTooltip('Edit effect param size X'));
+    // Opening edits nothing: the shape got AM's default size when it was read.
+    await settle(t, () => find.text('100').evaluate().length == 2);
+    expect(kept, isEmpty);
+    // The X box comes first and is lit, so one tap asks for its number.
+    await t.tap(find.text('100').first);
     await answer(t, '150');
-    await settle(t, () => kept.length == 2);
+    await settle(t, () => kept.isNotEmpty);
     expect(kept.last, contains('value="150.000000,100.000000"'));
 
     await t.pumpWidget(const SizedBox());

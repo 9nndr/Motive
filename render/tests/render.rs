@@ -1089,3 +1089,30 @@ fn thumbnail_frames_the_layer_alone() {
     assert_eq!(f.pixel(5, 64)[3], 0, "the 80% scale leaves a transparent margin");
     assert!(Renderer::new().unwrap().thumbnail(&scene, &assets, &[9], 256).is_err());
 }
+
+#[test]
+fn live_shapes_get_missing_parameters_at_their_defaults() {
+    use am_core::model::{ElementKind, PropValue};
+    let Some(assets) = assets() else { return };
+    let src = br##"<scene width="200" height="100" fps="30">
+      <shape id="1" startTime="0" endTime="1000" s=".roundrect">
+        <property name="size" type="vec2" value="20.0,30.0" />
+      </shape>
+      <embedScene id="2" startTime="0" endTime="1000"><scene width="200" height="100">
+        <shape id="3" startTime="0" endTime="1000" s=".arc" />
+      </scene></embedScene>
+    </scene>"##;
+    let (mut scene, _) = read_project(&Document::parse(src).unwrap()).unwrap();
+    assets.fill_live_params(&mut scene);
+    let props = |k: &ElementKind| match k {
+        ElementKind::Shape { properties, .. } => properties.clone(),
+        _ => panic!(),
+    };
+    let rr = props(&scene.elements[0].kind);
+    let names: Vec<&str> = rr.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["size", "cornerRadius"]);
+    assert!(matches!(&rr[0].value, PropValue::Vec2(k) if k.keyframes[0].value == [20.0, 30.0]));
+    assert!(matches!(&rr[1].value, PropValue::Float(k) if k.keyframes[0].value == 25.0));
+    let ElementKind::Nested { scene: inner, .. } = &scene.elements[1].kind else { panic!() };
+    assert!(props(&inner.elements[0].kind).iter().any(|p| p.name == "closed" && p.value == PropValue::Bool(false)));
+}

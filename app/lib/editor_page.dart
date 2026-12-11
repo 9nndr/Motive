@@ -84,6 +84,10 @@ String? _clip;
 /// Values copied with a tool's More menu, by prop.
 Map<String, List<double>>? _copiedValues;
 
+/// AM's liveShapeLockAspect and liveShapeSizeFromCenter, both on by default.
+final _lockAspect = AmPref('live_shape_lock_aspect', true);
+final _sizeFromCenter = AmPref('live_shape_size_from_center', true);
+
 const _toolTitles = {
   AmTool.moveTransform: 'Move & Transform',
   AmTool.colorFill: 'Color & Fill',
@@ -159,7 +163,8 @@ class _EditorPageState extends State<EditorPage>
   bool? _endPicker;
   bool _endOpen = false, _endShown = false;
   double? _endSize;
-  bool? _posAxis;
+  /// The lit box of each point row, by prop; absent until one is tapped.
+  final Map<String, bool> _posAxis = {};
 
   /// The effect opened in the Effects panel, or null for the list.
   int? _effect;
@@ -1145,12 +1150,11 @@ class _EditorPageState extends State<EditorPage>
     final borders = (l.edges['borders'] as List?)?.length ?? 0;
     final fx = _effect;
     return switch (tab.tooltip) {
+      // swm.getKeyableSettings: only the selected row's param.
       'Edit Shape' => [
-        for (final p in _shapeParams(l))
-          if (p['kind'] != 'int' &&
-              p['kind'] != 'bool' &&
-              l.props.containsKey('shape.${p['id']}'))
-            'shape.${p['id']}',
+        if (_shapeRows(l) case final rows when rows.isNotEmpty)
+          if (l.props.containsKey('shape.${_edgeKey(rows)}'))
+            'shape.${_edgeKey(rows)}',
       ],
       'Effects' when fx == null || fx >= l.effects.length => const [],
       // Selectors and switches take no keyframes.
@@ -1616,9 +1620,10 @@ class _EditorPageState extends State<EditorPage>
         onParent: (id) =>
             _edit({'op': 'set_parent', 'path': l.path, 'parent': id}),
       ),
-      (_, final t?) => AmSettingBar(
+      (final l?, final t?) => AmSettingBar(
         title: _toolTitles[t]!,
         titleScaler: _titleScaler,
+        actions: t == AmTool.editShape ? _shapeBarButtons(l) : const [],
         onBack: () => setState(() {
           _tool = null;
           _endPicker = null;
@@ -1718,6 +1723,8 @@ class _EditorPageState extends State<EditorPage>
                         _effect = null;
                         _zGroup = false;
                         _pivotTab = false;
+                        // A panel opens with no row picked (paramName null).
+                        _edgeParam = null;
                       });
                       if (t == AmTool.effects || t == AmTool.editShape) {
                         _openParams(selected, t);
@@ -2862,9 +2869,9 @@ class _EditorPageState extends State<EditorPage>
   }
 
   /// The row whose value the keyframe and graph buttons take (AM's paramName): the one last
-  /// tapped, or the first keyable one, Color.
+  /// tapped, or the first keyable one ([rows] is in list order).
   String _edgeKey(Set<String> rows) =>
-      rows.contains(_edgeParam) ? _edgeParam! : 'color';
+      rows.contains(_edgeParam) ? _edgeParam! : rows.first;
 
   void _selectEdgeRow(String name) => setState(() => _edgeParam = name);
 
@@ -3340,6 +3347,12 @@ class _EditorPageState extends State<EditorPage>
     required double max,
     required String Function(double) text,
     Color label = amS10,
+    double min = 0,
+    Set<int> bright = const {},
+    Color needle = AmColors.y1,
+    String? aux,
+    double? keypadScale,
+    bool snapped = false,
   }) {
     final v = _value(l, prop).firstOrNull ?? 0;
     return SizedBox(
@@ -3364,11 +3377,14 @@ class _EditorPageState extends State<EditorPage>
                   ),
                   child: AmValueSpinner(
                     value: (v / step).round(),
-                    min: 0,
+                    min: (min / step).round(),
                     max: (max / step).round(),
+                    bright: bright,
+                    needle: needle,
+                    snapped: snapped,
                     onStart: () => _selectEdgeRow(name),
                     onChanged: (i) => setState(
-                      () => _drag = (prop, [(i * step).clamp(0, max)]),
+                      () => _drag = (prop, [(i * step).clamp(min, max)]),
                     ),
                     onEnd: () => _dragEnd(l),
                   ),
@@ -3384,12 +3400,39 @@ class _EditorPageState extends State<EditorPage>
               text: text(v),
               onTap: () async {
                 _selectEdgeRow(name);
-                final scale = step < 1 ? 100.0 : 1.0;
-                final x = await _askIn(caption, v * scale, 0, max * scale);
+                final scale = keypadScale ?? (step < 1 ? 100.0 : 1.0);
+                final x = await _askIn(
+                  caption,
+                  v * scale,
+                  min * scale,
+                  max * scale,
+                );
                 if (x != null) _setValue(l, prop, [x / scale]);
               },
             ),
           ),
+          // propertyValueAux: packed between the box's top and the value, S1, 8 to 10 dp.
+          if (aux != null)
+            PositionedDirectional(
+              end: 0,
+              top: 6,
+              width: 55,
+              height: 13,
+              child: IgnorePointer(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: Text(
+                      aux,
+                      maxLines: 1,
+                      style: const TextStyle(fontSize: 10, color: AmColors.s1),
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -3397,10 +3440,19 @@ class _EditorPageState extends State<EditorPage>
 
   /// effect_setting_pos: the spinner edits the X or Y box that is lit; tapping a lit box asks
   /// for its number.
-  Widget _posRow(Layer l, String prop, Set<String> rows) {
+  Widget _posRow(
+    Layer l,
+    String prop,
+    Set<String> rows, {
+    String name = 'offset',
+    String caption = 'Position',
+    Color label = amS10,
+    double min = -9999,
+    double max = 9999,
+  }) {
     final o = _value(l, prop);
     if (o.length < 2) return const SizedBox.shrink();
-    final y = _posAxis == true;
+    final y = _posAxis[prop] == true;
     final i = y ? 1 : 0;
     Widget axis(bool isY) {
       final lit = y == isY;
@@ -3408,13 +3460,13 @@ class _EditorPageState extends State<EditorPage>
         child: Semantics(
           button: true,
           selected: lit,
-          label: 'Position ${isY ? 'Y' : 'X'}',
+          label: '$caption ${isY ? 'Y' : 'X'}',
           child: GestureDetector(
             onTap: () async {
-              if (!lit) return setState(() => _posAxis = isY);
-              _selectEdgeRow('offset');
+              if (!lit) return setState(() => _posAxis[prop] = isY);
+              _selectEdgeRow(name);
               final n = isY ? 1 : 0;
-              final x = await _askIn(isY ? 'Y' : 'X', o[n], -9999, 9999);
+              final x = await _askIn(isY ? 'Y' : 'X', o[n], min, max);
               if (x != null) _setValue(l, prop, [...o]..[n] = x);
             },
             child: Container(
@@ -3447,10 +3499,11 @@ class _EditorPageState extends State<EditorPage>
       child: Row(
         children: [
           AmSettingLabel(
-            text: 'Position',
-            selected: _edgeKey(rows) == 'offset',
+            text: caption,
+            normal: label,
+            selected: _edgeKey(rows) == name,
             keyed: l.props[prop]?.keyed ?? false,
-            onTap: () => _selectEdgeRow('offset'),
+            onTap: () => _selectEdgeRow(name),
           ),
           Expanded(
             child: Stack(
@@ -3460,12 +3513,12 @@ class _EditorPageState extends State<EditorPage>
                     value: o[i].round(),
                     zeroLine: true,
                     // pointSpinner's needle is C1 until a box is tapped, then Y1 for X, white for Y.
-                    needle: switch (_posAxis) {
+                    needle: switch (_posAxis[prop]) {
                       null => amC1,
                       false => AmColors.y1,
                       true => AmColors.w1,
                     },
-                    onStart: () => _selectEdgeRow('offset'),
+                    onStart: () => _selectEdgeRow(name),
                     onChanged: (n) => setState(
                       () => _drag = (prop, [...o]..[i] = n.toDouble()),
                     ),
@@ -3516,6 +3569,8 @@ class _EditorPageState extends State<EditorPage>
               step: 1,
               max: 300,
               text: (v) => '${v.round()}',
+              // Measured on AM: the shadow spinners show their needle snapped.
+              snapped: true,
             ),
             _spinnerRow(
               l,
@@ -3525,6 +3580,7 @@ class _EditorPageState extends State<EditorPage>
               rows: _shadowRows,
               step: 0.01,
               max: 1,
+              snapped: true,
               text: (v) => '${(v * 100).round()}%',
             ),
             _posRow(l, 'shadow.offset', _shadowRows),
@@ -3798,8 +3854,8 @@ class _EditorPageState extends State<EditorPage>
 
   // ---- Effects (fragment_effects.xml) ----
 
-  /// Reads the catalog once, then gives an opened live shape the parameters it lacks, as AM
-  /// does when it reads one.
+  /// Reads the catalog and Edit Shape's preferences once. Live shapes already hold every
+  /// parameter: the renderer fills them in on load and add, as AM does.
   Future<void> _openParams(Layer l, AmTool tool) async {
     if (_fx == null) {
       try {
@@ -3815,49 +3871,256 @@ class _EditorPageState extends State<EditorPage>
       }
     }
     if (tool != AmTool.editShape) return;
-    final missing = [
-      for (final p in _shapeParams(l))
-        if ((p['kind'] as String).isNotEmpty &&
-            !l.props.containsKey('shape.${p['id']}'))
-          _param(p, (p['default'] as List).cast<num>()),
-    ];
-    if (missing.isNotEmpty) {
-      _edit({'op': 'set_shape', 'path': l.path, 'params': missing});
-    }
+    await Future.wait([_lockAspect.ready, _sizeFromCenter.ready]);
+    if (mounted) setState(() {});
   }
 
   List<Map<String, dynamic>> _shapeParams(Layer l) =>
       ((_shapeDefs?[l.shape]?['params'] as List?) ?? const [])
           .cast<Map<String, dynamic>>();
 
+  /// The ids of [l]'s keyable rows (point, spinner, slider), top to bottom.
+  Set<String> _shapeRows(Layer l) => {
+    for (final p in _shapeParams(l))
+      if (const {'point', 'spinner', 'slider'}.contains(p['tag']))
+        p['id'] as String,
+  };
+
+  /// fragment_live_shape: one row per parameter of the shape (swm.Db), on A9.
   Widget _shapeTab(Layer l) {
     if (_shapeDefs == null) {
-      return const Center(child: CircularProgressIndicator());
+      return const ColoredBox(
+        color: AmColors.a9,
+        child: Center(child: CircularProgressIndicator()),
+      );
     }
-    final params = _shapeParams(l);
-    return _edgeList([
-      if (params.isEmpty)
-        const Padding(
-          padding: EdgeInsets.all(12),
+    // AM fails on a shape id it does not know; this says so instead.
+    if (!_shapeDefs!.containsKey(l.shape)) {
+      return ColoredBox(
+        color: AmColors.a9,
+        child: Center(
           child: Text(
-            'This shape has no settings',
-            style: TextStyle(color: AmColors.s1),
+            'Unknown shape ${l.shape}',
+            style: const TextStyle(color: AmColors.s1),
           ),
         ),
-      for (final p in params)
-        ?_paramRow(
+      );
+    }
+    final rows = _shapeRows(l);
+    return ColoredBox(
+      color: AmColors.a9,
+      child: ListView(
+        padding: EdgeInsets.zero,
+        children: [
+          for (final p in _shapeParams(l)) ?_shapeRow(l, p, rows),
+        ],
+      ),
+    );
+  }
+
+  /// effect_setting_spinner, _slider, _pos or _switch for one shape parameter.
+  Widget? _shapeRow(Layer l, Map<String, dynamic> p, Set<String> rows) {
+    final id = p['id'] as String, label = p['label'] as String;
+    final prop = 'shape.$id';
+    final a = (p['attrs'] as Map).cast<String, String>();
+    double attr(String k, double d) => double.tryParse(a[k] ?? '') ?? d;
+    if (!l.props.containsKey(prop)) return null;
+    switch (p['tag']) {
+      case 'spinner':
+        final step = attr('step', 1);
+        final ticks = (a['ticks'] ?? '').split(',').map(double.tryParse);
+        final angle = a['type'] == 'angle';
+        final v = _value(l, prop).firstOrNull ?? 0;
+        return _spinnerRow(
           l,
-          'shape.',
-          p,
-          (v) => _edit({
-            'op': 'set_shape',
-            'path': l.path,
-            'params': [
-              _param(p, [v]),
-            ],
-          }),
+          name: id,
+          caption: label,
+          prop: prop,
+          rows: rows,
+          step: step,
+          min: attr('min', 0),
+          max: attr('max', 1),
+          label: _p11a30,
+          needle: amC1,
+          bright: {
+            for (final t in ticks)
+              if (t != null) (t / step).round(),
+          },
+          aux: angle ? amTurnsText(v) : null,
+          keypadScale: 1,
+          text: (v) => amParamText(v, step, angle: angle),
+        );
+      case 'point':
+        final lo = (a['min'] ?? '').split(',').map(double.tryParse).firstOrNull;
+        final hi = (a['max'] ?? '').split(',').map(double.tryParse).firstOrNull;
+        return _posRow(
+          l,
+          prop,
+          rows,
+          name: id,
+          caption: label,
+          label: _p11a30,
+          min: lo ?? -9999,
+          max: hi ?? 9999,
+        );
+      case 'slider':
+        return _shapeSlider(l, p, rows);
+      case 'switch':
+        final on = (_value(l, prop).firstOrNull ?? 0) != 0;
+        // effect_setting_switch: a plain update, no batch, never the selected row.
+        return SizedBox(
+          height: 38,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    label,
+                    style: const TextStyle(fontSize: 14, color: AmColors.w1),
+                  ),
+                ),
+                // shortcut: AM's row uses the framework Switch under Theme.AppCompat.Light,
+                // not resolved yet; this is the app's AmSwitch.
+                AmSwitch(
+                  value: on,
+                  label: label,
+                  onChanged: (v) => _edit({
+                    'op': 'set_shape',
+                    'path': l.path,
+                    'params': [
+                      _param(p, [v ? 1 : 0]),
+                    ],
+                  }),
+                ),
+              ],
+            ),
+          ),
+        );
+    }
+    return null;
+  }
+
+  /// effect_setting_slider: label, AlightSlider (values x1000 in AM), and the value box.
+  Widget _shapeSlider(Layer l, Map<String, dynamic> p, Set<String> rows) {
+    final id = p['id'] as String, label = p['label'] as String;
+    final prop = 'shape.$id';
+    final a = (p['attrs'] as Map).cast<String, String>();
+    final integer = a['type'] == 'integer';
+    double attr(String k, double d) => double.tryParse(a[k] ?? '') ?? d;
+    final min = attr('min', 0), max = attr('max', integer ? 10 : 1);
+    final step = attr('step', integer ? 1 : (max - min) / 100);
+    final v = _value(l, prop).firstOrNull ?? 0;
+    final text = integer ? '${v.round()}' : amParamText(v, step);
+    return SizedBox(
+      height: 51,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AmSettingLabel(
+            text: label,
+            normal: _p11a30,
+            height: double.infinity,
+            selected: _edgeKey(rows) == id,
+            keyed: l.props[prop]?.keyed ?? false,
+            onTap: () => _selectEdgeRow(id),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: AmSlider(
+                value: v.clamp(min, max),
+                min: min,
+                max: max,
+                step: step,
+                origin: attr('origin', 0),
+                ticks: [
+                  for (final t in (a['ticks'] ?? '').split(','))
+                    ?double.tryParse(t),
+                ],
+                onStart: () => _selectEdgeRow(id),
+                onChanged: (x) => _dragTo(l, prop, [x]),
+                onEnd: () => _dragEnd(l),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+            child: AmValueBox(
+              label: label,
+              text: text,
+              onTap: () async {
+                _selectEdgeRow(id);
+                final x = await _askIn(label, v, min, max);
+                if (x != null) _setValue(l, prop, [x]);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// fragment_liveshape_actionbar's two toggles: global preferences, live only when the shape
+  /// has a lock-ratio handle (Ag0.nUi).
+  List<Widget> _shapeBarButtons(Layer l) {
+    final live = _shapeDefs?[l.shape]?['lock_ratio'] == true;
+    Widget toggle({
+      required String icon,
+      required String tooltip,
+      required AmPref pref,
+      required String on,
+      required String off,
+      required double end,
+    }) => Padding(
+      padding: EdgeInsets.only(right: end),
+      child: Semantics(
+        button: true,
+        toggled: pref.value,
+        enabled: live,
+        label: tooltip,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: live
+              ? () {
+                  setState(() => pref.set(!pref.value));
+                  // shortcut: AM shows these in its previewToast over the preview, whose look
+                  // was not read; this is the app's snack bar.
+                  _message(pref.value ? on : off);
+                }
+              : null,
+          // centerInside: shrunk to fit, never grown.
+          child: SizedBox(
+            width: 40,
+            height: 42,
+            child: FittedBox(fit: BoxFit.scaleDown, child: AmIcon(icon)),
+          ),
         ),
-    ]);
+      ),
+    );
+    final lock = _lockAspect.value, center = _sizeFromCenter.value;
+    return [
+      toggle(
+        icon: live
+            ? (lock ? 'ic_screen_lock' : 'ic_screen_unlock')
+            : (lock ? 'ic_screen_lock_disable' : 'ic_screen_unlock_disable'),
+        tooltip: 'Lock aspect ratio',
+        pref: _lockAspect,
+        on: 'Aspect Ratio Locked',
+        off: 'Resize Freely',
+        end: 7,
+      ),
+      toggle(
+        icon: live
+            ? (center ? 'ic_shape_twoway' : 'ic_shape_oneway')
+            : (center ? 'ic_shape_twoway_disable' : 'ic_shape_oneway_disable'),
+        tooltip: 'Size from center',
+        pref: _sizeFromCenter,
+        on: 'Size from center',
+        off: 'Size from edge',
+        end: 2,
+      ),
+    ];
   }
 
   /// The parameters the effect at [i] has by its definition; none if it is unknown.

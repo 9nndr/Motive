@@ -114,8 +114,9 @@ unsafe fn lock<'a>(viewer: *mut Viewer) -> MutexGuard<'a, Inner> {
 
 fn open(bytes: &[u8], assets: PathBuf, media: Option<PathBuf>) -> Result<(Viewer, Value), String> {
     let doc = Document::parse(bytes).map_err(|e| e.to_string())?;
-    let (scene, unread) = read_project(&doc).map_err(|e| e.to_string())?;
+    let (mut scene, unread) = read_project(&doc).map_err(|e| e.to_string())?;
     let assets = Assets::load(&assets)?;
+    assets.fill_live_params(&mut scene);
     let mut renderer = Renderer::new()?;
     renderer.media_dir = media;
     renderer.premultiplied = true;
@@ -321,6 +322,9 @@ pub unsafe extern "C" fn am_viewer_apply(viewer: *mut Viewer, op: *const c_char)
     let value = catch_unwind(AssertUnwindSafe(|| {
         let op: Op = serde_json::from_str(&op).map_err(|e| e.to_string())?;
         v.project.apply(&op)?;
+        // A shape just added gets its parameters, as AM gives a new shape every default.
+        let v = &mut *v;
+        v.assets.fill_live_params(&mut v.project.scene);
         // A sound just added is decoded now; ones already decoded cost nothing.
         crate::audio::warm(sound_files(&v).into_values().collect());
         Ok::<_, String>(state(&v.project))

@@ -172,6 +172,8 @@ pub fn catalog(dir: &Path, strings: &Path) -> Result<serde_json::Value, String> 
         out.push(json!({
             "id": id, "name": text(root.attr("name")), "category": root.attr("category"),
             "browse": !flagged, "params": params,
+            // Edit Shape's lock and center buttons work only with such a handle (Ag0.nUi).
+            "lock_ratio": root.elements().any(|c| c.name() == "handle" && c.attr("lock-ratio").as_deref() == Some("true")),
         }));
     }
     out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
