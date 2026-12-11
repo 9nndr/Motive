@@ -1,9 +1,12 @@
 // AM's timeline: TimelineLayoutManager, TimelineBackgroundView and KeyframeView of AM 5.0.273,
 // drawn in Flutter. The playhead stays in the middle and the tracks scroll under it.
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import 'am_ui.dart';
 import 'core/am_render.dart';
@@ -61,6 +64,30 @@ final Path _diamond = () {
 }();
 
 /// The timeline. [layers] are shown top layer first; with [selected] set only that layer is
+/// What a timeline drag changes.
+enum TimelineEdit { trimStart, trimEnd, move }
+
+enum _Mode { trimStart, trimEnd, move, reorder }
+
+/// One touch on a bar, a grip or a row, from the press until the finger lifts.
+class _Drag {
+  _Drag(this.layer, this.row, this.mode, this.down)
+    : start = layer.startMs,
+      end = layer.endMs;
+
+  final Layer layer;
+  final int row;
+  final _Mode mode;
+  final Offset down;
+  int start, end;
+
+  /// The other picked layers a multi-select move carries.
+  List<Layer> others = const [];
+  bool active = false;
+  double scrolled = 0; // px the timeline auto-scrolled under the finger
+  double dy = 0; // reorder offset
+}
+
 /// shown, as AM does while a layer is being edited.
 class AmTimeline extends StatefulWidget {
   const AmTimeline({
@@ -76,6 +103,11 @@ class AmTimeline extends StatefulWidget {
     required this.selected,
     required this.onSeek,
     required this.onSelect,
+    this.onRetime,
+    this.onReorder,
+    this.multi = const {},
+    this.onMulti,
+    this.onMoveMany,
     required this.onToggleHidden,
   });
 
@@ -95,6 +127,21 @@ class AmTimeline extends StatefulWidget {
   final Layer? selected;
   final ValueChanged<int> onSeek;
   final ValueChanged<Layer> onSelect;
+
+  /// A finished trim or move (re/notes/timeline-edit-spec.md 1-2): the layer's new span.
+  final void Function(Layer layer, TimelineEdit edit, int startMs, int endMs)?
+  onRetime;
+
+  /// A finished vertical drag (spec 3): [layer] goes to row [row], counted from the top.
+  final void Function(Layer layer, int row)? onReorder;
+
+  /// Multi-select (re/notes/multiselect-spec.md 1.1): the ids picked, and the new set after a
+  /// header long press, a drag over headers or a header tap while it is on.
+  final Set<int> multi;
+  final ValueChanged<Set<int>>? onMulti;
+
+  /// A finished hold-drag of a picked bar: every picked layer's new span.
+  final void Function(List<(Layer, int, int)> spans)? onMoveMany;
   final ValueChanged<Layer> onToggleHidden;
 
   @override
@@ -112,6 +159,247 @@ class _AmTimelineState extends State<AmTimeline> {
   double _scrubMs = 0;
 
   double get _pps => _basePps * _zoom;
+
+  _Drag? _drag;
+  Timer? _hold, _autoScroll;
+  DateTime _dragEnded = DateTime(0);
+
+  // ViewConfiguration.getLongPressTimeout on Android 12+; AM waits a share of it (spec 1).
+  static const _lpt = 400;
+
+  @override
+  void dispose() {
+    _hold?.cancel();
+    _autoScroll?.cancel();
+    super.dispose();
+  }
+
+  /// AM's touch zones: on the selected bar the 30 dp gutters trim and the body moves; on any
+  /// other bar (gutters included) a hold moves it; elsewhere in a row a long press reorders.
+  void _onDown(PointerDownEvent e, double width) {
+    _cancelDrag();
+    if (widget.onRetime == null) return;
+    final p = e.localPosition;
+    if (p.dy < _rulerHeight) return;
+    final row = ((p.dy + _scrollY - _rulerHeight) / _rowHeight).floor();
+    if (row < 0 || row >= _rows.length) return;
+    final l = _rows[row];
+    if (p.dx < _headerWidth - 8) {
+      if (widget.selected == null && widget.onMulti != null) _headerDown(l, p);
+      return;
+    }
+    final x0 = _x(l.startMs, width), x1 = _x(l.endMs, width);
+    final selected = widget.selected != null;
+    final (mode, share) = switch (p.dx) {
+      final x when selected && x >= x0 - 30 && x < x0 => (_Mode.trimStart, 25),
+      final x when selected && x > x1 && x <= x1 + 30 => (_Mode.trimEnd, 25),
+      final x when selected && x >= x0 && x <= x1 => (_Mode.move, 90),
+      // The grip column (timeline_grip, 35 dp) reorders even where a bar runs under it.
+      final x when !selected && widget.onReorder != null && x >= width - 35 => (
+        _Mode.reorder,
+        100,
+      ),
+      final x when !selected && x >= x0 - 30 && x <= x1 + 30 => (
+        _Mode.move,
+        95,
+      ),
+      _ when !selected && widget.onReorder != null => (_Mode.reorder, 100),
+      _ => (null, 0),
+    };
+    if (mode == null) return;
+    final d = _Drag(l, row, mode, p);
+    if (mode == _Mode.move && widget.multi.contains(l.id)) {
+      d.others = [
+        for (final o in _rows)
+          if (o.id != l.id && widget.multi.contains(o.id)) o,
+      ];
+    }
+    setState(() => _drag = d);
+    _hold = Timer(Duration(milliseconds: _lpt * share ~/ 100), () {
+      if (!mounted || _drag != d) return;
+      setState(() => d.active = true);
+    });
+  }
+
+  void _onMove(PointerMoveEvent e, double width) {
+    if (_header case final h?) return _headerMove(h, e.localPosition);
+    final d = _drag;
+    if (d == null) return;
+    final moved = e.localPosition - d.down;
+    if (!d.active) {
+      // Moving before the hold fires is a scroll, as when AM's RecyclerView intercepts.
+      if (moved.distance > kTouchSlop) _cancelDrag();
+      return;
+    }
+    if (d.mode == _Mode.reorder) {
+      setState(() => d.dy = moved.dy);
+      return;
+    }
+    _retime(d, moved.dx + d.scrolled);
+    // ewm.nfj: an unselected bar dragged within 38 dp of an edge scrolls the timeline.
+    final x = e.localPosition.dx;
+    final over = x > width - 38 ? x - (width - 38) : (x < 38 ? x - 38 : 0.0);
+    _autoScroll?.cancel();
+    if (widget.selected == null && d.mode == _Mode.move && over != 0) {
+      _autoScroll = Timer.periodic(const Duration(milliseconds: 16), (_) {
+        final k = math.max(1, over.abs() / (38 / 5)).clamp(1, 5);
+        final step = 120 * k / 60 * over.sign;
+        d.scrolled += step;
+        widget.onSeek(
+          _roundToFrame(widget.ms + step * 1000 / _pps).clamp(0, 1 << 30),
+        );
+        _retime(d, moved.dx + d.scrolled);
+      });
+    }
+  }
+
+  /// The span under the finger, cut to frame starts as roundToFrameStartTime does.
+  void _retime(_Drag d, double dx) {
+    final f = math.max(1, widget.fphs);
+    final frame = 100000 ~/ f;
+    int cut(int ms) => (ms * f ~/ 100000) * 100000 ~/ f;
+    final delta = (dx * 1000 / _pps).truncate();
+    final l = d.layer;
+    // shortcut: AM sets no floor at 0 (open question 1 in the spec); Motive keeps layers at
+    // 0 or later until AM is checked on the phone.
+    setState(() {
+      switch (d.mode) {
+        case _Mode.trimStart:
+          d.start = math.max(
+            0,
+            math.min(cut(l.startMs + delta), l.endMs - frame + 1),
+          );
+        case _Mode.trimEnd:
+          d.end = math.max(cut(l.endMs + delta), l.startMs + frame - 1);
+        case _Mode.move:
+          d.start = math.max(0, cut(l.startMs + delta));
+          d.end = d.start + l.endMs - l.startMs;
+        case _Mode.reorder:
+      }
+    });
+  }
+
+  void _onUp(PointerUpEvent e) {
+    if (_header case final h?) return _headerUp(h, e.localPosition);
+    final d = _drag;
+    _cancelDrag();
+    if (d == null || !d.active) return;
+    _dragEnded = DateTime.now();
+    final l = d.layer;
+    if (d.mode == _Mode.reorder) {
+      final to = (d.row + (d.dy / _rowHeight).round()).clamp(
+        0,
+        _rows.length - 1,
+      );
+      if (to != d.row) widget.onReorder?.call(l, to);
+      return;
+    }
+    if (d.start == l.startMs && d.end == l.endMs) return;
+    if (d.others.isNotEmpty) {
+      final shift = d.start - l.startMs;
+      widget.onMoveMany?.call([
+        for (final o in [l, ...d.others])
+          (o, o.startMs + shift, o.endMs + shift),
+      ]);
+      return;
+    }
+    widget.onRetime?.call(
+      l,
+      switch (d.mode) {
+        _Mode.trimStart => TimelineEdit.trimStart,
+        _Mode.trimEnd => TimelineEdit.trimEnd,
+        _ => TimelineEdit.move,
+      },
+      d.start,
+      d.end,
+    );
+  }
+
+  // ---- Track headers in multi-select (ewm.h) ----
+
+  ({Layer layer, Offset down, bool fired, bool adding})? _header;
+
+  void _headerDown(Layer l, Offset p) {
+    final h = (layer: l, down: p, fired: false, adding: false);
+    _header = h;
+    // 95% of the long-press timeout.
+    _hold = Timer(const Duration(milliseconds: _lpt * 95 ~/ 100), () {
+      if (_header != h) return;
+      final set = {...widget.multi};
+      final adding = set.add(l.id);
+      if (!adding) set.remove(l.id);
+      if (adding) HapticFeedback.heavyImpact();
+      _header = (layer: l, down: p, fired: true, adding: adding);
+      widget.onMulti!(set);
+    });
+  }
+
+  void _headerMove(
+    ({Layer layer, Offset down, bool fired, bool adding}) h,
+    Offset p,
+  ) {
+    if (!h.fired) {
+      if ((p - h.down).distance > kTouchSlop) _cancelDrag();
+      return;
+    }
+    if (!h.adding) return;
+    // Dragging on after a long-press add picks up every header passed (never drops one).
+    final row = ((p.dy + _scrollY - _rulerHeight) / _rowHeight).floor();
+    if (row < 0 || row >= _rows.length) return;
+    final l = _rows[row];
+    if (l.id == h.layer.id || widget.multi.contains(l.id)) return;
+    HapticFeedback.selectionClick();
+    widget.onMulti!({...widget.multi, l.id});
+  }
+
+  void _headerUp(
+    ({Layer layer, Offset down, bool fired, bool adding}) h,
+    Offset p,
+  ) {
+    _cancelDrag();
+    if (h.fired) return;
+    // A tap: with multi-select on it toggles the layer; otherwise the eye toggles hidden (its
+    // own button) and the rest of the header opens the layer.
+    final set = {...widget.multi};
+    if (set.isNotEmpty) {
+      if (!set.remove(h.layer.id)) set.add(h.layer.id);
+      widget.onMulti!(set);
+    } else if (p.dx >= 36) {
+      widget.onSelect(h.layer);
+    }
+  }
+
+  void _cancelDrag() {
+    _header = null;
+    _hold?.cancel();
+    _autoScroll?.cancel();
+    if (_drag != null && mounted) setState(() => _drag = null);
+  }
+
+  /// The row [i] is drawn at while a reorder drags row `from` by `dy` (B9.sP): the dragged
+  /// row follows the finger, the rows it passes shift by one.
+  double _rowShift(int i) {
+    final d = _drag;
+    if (d == null || !d.active || d.mode != _Mode.reorder) return 0;
+    if (i == d.row) return d.dy;
+    final to = (d.row + (d.dy / _rowHeight).round()).clamp(0, _rows.length - 1);
+    if (to < d.row && i >= to && i < d.row) return _rowHeight;
+    if (to > d.row && i > d.row && i <= to) return -_rowHeight;
+    return 0;
+  }
+
+  /// The span a drag in progress shows for its layer, and how far the keyframes move with
+  /// it: a move carries them, a trim leaves them at their timeline place (Vb setTimeOffset).
+  Map<int, (int, int, int)> get _spans {
+    final d = _drag;
+    if (d == null || !d.active || d.mode == _Mode.reorder) return const {};
+    final shift = d.mode == _Mode.move ? d.start - d.layer.startMs : 0;
+    return {
+      d.layer.id: (d.start, d.end, shift),
+      for (final o in d.others)
+        o.id: (o.startMs + shift, o.endMs + shift, shift),
+    };
+  }
 
   List<Layer> get _rows =>
       widget.selected != null ? [widget.selected!] : widget.layers;
@@ -136,6 +424,8 @@ class _AmTimelineState extends State<AmTimeline> {
   }
 
   void _onScaleUpdate(ScaleUpdateDetails d, double height) {
+    // A trim, move or reorder owns this touch.
+    if (_drag?.active ?? false) return;
     final delta = d.localFocalPoint - _lastFocal;
     _lastFocal = d.localFocalPoint;
     if (d.pointerCount > 1) {
@@ -164,6 +454,8 @@ class _AmTimelineState extends State<AmTimeline> {
   }
 
   void _onTapUp(TapUpDetails d, double width) {
+    // The lift that ends a drag is not a tap.
+    if (DateTime.now().difference(_dragEnded).inMilliseconds < 100) return;
     final p = d.localPosition;
     if (p.dy < _rulerHeight) return _onRulerTap(p.dx, width);
     final row = ((p.dy + _scrollY - _rulerHeight) / _rowHeight).floor();
@@ -211,121 +503,137 @@ class _AmTimelineState extends State<AmTimeline> {
       final here = _frameMid(widget.ms);
       final onMark = widget.bookmarks.any((m) => _frameMid(m) == here);
       return ClipRect(
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onScaleStart: _onScaleStart,
-          onScaleUpdate: (d) => _onScaleUpdate(d, h),
-          onTapUp: (d) => _onTapUp(d, w),
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: CustomPaint(
-                  painter: _BarsPainter(
-                    rows: rows,
-                    ms: widget.ms,
-                    fphs: widget.fphs,
-                    pps: _pps,
-                    scrollY: _scrollY,
-                    selected: selected,
-                    devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
-                  ),
-                ),
-              ),
-              for (var i = 0; i < rows.length; i++)
-                if (_rowTop(i) > _rulerHeight - _rowHeight &&
-                    _rowTop(i) < h) ...[
-                  Positioned(
-                    left: -8,
-                    top: _rowTop(i),
-                    width: _headerWidth,
-                    height: _rowHeight,
-                    child: _Header(
-                      layer: rows[i],
-                      picture: widget.thumbs[rows[i].path.join('/')],
-                      onToggleHidden: () => widget.onToggleHidden(rows[i]),
-                    ),
-                  ),
-                  if (!selected)
-                    Positioned(
-                      right: 5,
-                      top: _rowTop(i),
-                      height: _rowHeight,
-                      child: const ExcludeSemantics(
-                        child: Center(child: AmIcon('ac_trackgrip')),
-                      ),
-                    ),
-                  if (selected) ..._trimGrips(rows[i], w, _rowTop(i)),
-                ],
-              Positioned.fill(
-                child: IgnorePointer(
+        child: Listener(
+          onPointerDown: (e) => _onDown(e, w),
+          onPointerMove: (e) => _onMove(e, w),
+          onPointerUp: _onUp,
+          onPointerCancel: (_) => _cancelDrag(),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onScaleStart: _onScaleStart,
+            onScaleUpdate: (d) => _onScaleUpdate(d, h),
+            onTapUp: (d) => _onTapUp(d, w),
+            child: Stack(
+              children: [
+                Positioned.fill(
                   child: CustomPaint(
-                    painter: _RulerPainter(
+                    painter: _BarsPainter(
+                      rows: rows,
+                      spans: _spans,
+                      shifts: [
+                        for (var i = 0; i < rows.length; i++) _rowShift(i),
+                      ],
+                      band:
+                          _drag?.active == true && _drag!.mode == _Mode.reorder
+                          ? _rowTop(_drag!.row) + _drag!.dy
+                          : null,
                       ms: widget.ms,
-                      durationMs: widget.durationMs,
                       fphs: widget.fphs,
                       pps: _pps,
-                      bookmarks: widget.bookmarks,
+                      scrollY: _scrollY,
+                      selected: selected,
+                      devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
                     ),
                   ),
                 ),
-              ),
-              Positioned(
-                // ctsBgWidth 70; from ctsTextTopMargin - 1 to the digits' bottom + 5.
-                left: w / 2 - 35,
-                top: 18,
-                width: 70,
-                height: 16,
-                child: IgnorePointer(
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      // Stretched to the bounds AM gives it; flutter_svg ignores BoxFit.fill.
-                      SizedBox.expand(
-                        child: FittedBox(
-                          fit: BoxFit.fill,
-                          child: AmIcon(
-                            onMark
-                                ? 'ic_current_time_bg_select'
-                                : 'ic_current_time_bg',
-                            width: 69,
-                            height: 18,
+                for (var i = 0; i < rows.length; i++)
+                  if (_rowTop(i) + _rowShift(i) > _rulerHeight - _rowHeight &&
+                      _rowTop(i) + _rowShift(i) < h) ...[
+                    Positioned(
+                      left: -8,
+                      top: _rowTop(i) + _rowShift(i),
+                      width: _headerWidth,
+                      height: _rowHeight,
+                      child: _Header(
+                        multi: widget.multi.isNotEmpty,
+                        picked: widget.multi.contains(rows[i].id),
+                        layer: rows[i],
+                        picture: widget.thumbs[rows[i].path.join('/')],
+                        onToggleHidden: () => widget.onToggleHidden(rows[i]),
+                      ),
+                    ),
+                    if (!selected)
+                      Positioned(
+                        right: 5,
+                        top: _rowTop(i) + _rowShift(i),
+                        height: _rowHeight,
+                        child: const ExcludeSemantics(
+                          child: Center(child: AmIcon('ac_trackgrip')),
+                        ),
+                      ),
+                    if (selected) ..._trimGrips(rows[i], w, _rowTop(i)),
+                  ],
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: _RulerPainter(
+                        ms: widget.ms,
+                        durationMs: widget.durationMs,
+                        fphs: widget.fphs,
+                        pps: _pps,
+                        bookmarks: widget.bookmarks,
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  // ctsBgWidth 70; from ctsTextTopMargin - 1 to the digits' bottom + 5.
+                  left: w / 2 - 35,
+                  top: 18,
+                  width: 70,
+                  height: 16,
+                  child: IgnorePointer(
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        // Stretched to the bounds AM gives it; flutter_svg ignores BoxFit.fill.
+                        SizedBox.expand(
+                          child: FittedBox(
+                            fit: BoxFit.fill,
+                            child: AmIcon(
+                              onMark
+                                  ? 'ic_current_time_bg_select'
+                                  : 'ic_current_time_bg',
+                              width: 69,
+                              height: 18,
+                            ),
                           ),
                         ),
-                      ),
-                      Text(
-                        formatTime(widget.ms, widget.fphs),
-                        // AM's currentTimePaint sets no typeface: the system default.
-                        style: const TextStyle(
-                          fontFamily: 'Roboto',
-                          fontSize: 14,
-                          height: 1,
-                          color: AmColors.w1,
+                        Text(
+                          formatTime(widget.ms, widget.fphs),
+                          // AM's currentTimePaint sets no typeface: the system default.
+                          style: const TextStyle(
+                            fontFamily: 'Roboto',
+                            fontSize: 14,
+                            height: 1,
+                            color: AmColors.w1,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              // playheadTouchZone: 100 x 38 dp, 5 dp from the top.
-              if (widget.onToggleBookmark != null)
-                Positioned(
-                  left: w / 2 - 50,
-                  top: 5,
-                  width: 100,
-                  height: 38,
-                  child: Semantics(
-                    button: true,
-                    label: onMark ? 'Remove bookmark' : 'Add bookmark',
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: widget.onToggleBookmark,
-                      onLongPressStart: widget.onBookmarkMenu == null
-                          ? null
-                          : (d) => widget.onBookmarkMenu!(d.globalPosition),
+                      ],
                     ),
                   ),
                 ),
-            ],
+                // playheadTouchZone: 100 x 38 dp, 5 dp from the top.
+                if (widget.onToggleBookmark != null)
+                  Positioned(
+                    left: w / 2 - 50,
+                    top: 5,
+                    width: 100,
+                    height: 38,
+                    child: Semantics(
+                      button: true,
+                      label: onMark ? 'Remove bookmark' : 'Add bookmark',
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.onToggleBookmark,
+                        onLongPressStart: widget.onBookmarkMenu == null
+                            ? null
+                            : (d) => widget.onBookmarkMenu!(d.globalPosition),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       );
@@ -335,32 +643,37 @@ class _AmTimelineState extends State<AmTimeline> {
   double _rowTop(int row) => row * _rowHeight - _scrollY + _rulerHeight;
 
   // The trim grips AM shows at the ends of the edited layer's bar, at alpha 0.2.
-  List<Widget> _trimGrips(Layer l, double w, double top) => [
-    Positioned(
-      left: _x(l.startMs, w) - 30,
+  /// The grips on the selected bar (Vb.xO): alpha 0.2, 0.3 while pressed, 0.5 while trimming,
+  /// hidden while the bar moves.
+  List<Widget> _trimGrips(Layer l, double w, double top) {
+    final d = _drag;
+    final (s, e, _) = _spans[l.id] ?? (l.startMs, l.endMs, 0);
+    double alpha(_Mode grip) => d == null
+        ? 0.2
+        : d.mode == _Mode.move
+        ? (d.active ? 0 : 0.15)
+        : d.mode != grip
+        ? 0.2
+        : d.active
+        ? 0.5
+        : 0.3;
+    Widget grip(String icon, double left, _Mode mode) => Positioned(
+      left: left,
       top: top + 2.5,
       width: 30,
       height: 23,
-      child: const IgnorePointer(
+      child: IgnorePointer(
         child: Opacity(
-          opacity: 0.2,
-          child: AmIcon('ac_trimgrip_left', width: 30, height: 23),
+          opacity: alpha(mode),
+          child: AmIcon(icon, width: 30, height: 23),
         ),
       ),
-    ),
-    Positioned(
-      left: _x(l.endMs, w),
-      top: top + 2.5,
-      width: 30,
-      height: 23,
-      child: const IgnorePointer(
-        child: Opacity(
-          opacity: 0.2,
-          child: AmIcon('ac_trimgrip_right', width: 30, height: 23),
-        ),
-      ),
-    ),
-  ];
+    );
+    return [
+      grip('ac_trimgrip_left', _x(s, w) - 30, _Mode.trimStart),
+      grip('ac_trimgrip_right', _x(e, w), _Mode.trimEnd),
+    ];
+  }
 }
 
 /// The track header: a pill with the visibility eye and the layer's picture, or an icon for
@@ -370,11 +683,16 @@ class _Header extends StatelessWidget {
     required this.layer,
     required this.picture,
     required this.onToggleHidden,
+    this.multi = false,
+    this.picked = false,
   });
 
   final Layer layer;
   final ui.Image? picture;
   final VoidCallback onToggleHidden;
+
+  /// Multi-select is on: the eye hides (ewm.h); [picked] headers turn Y1 with the checkmark.
+  final bool multi, picked;
 
   @override
   Widget build(BuildContext context) {
@@ -391,7 +709,7 @@ class _Header extends StatelessWidget {
           bottom: 1,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: const Color(0xff2c313f),
+              color: picked ? AmColors.y1 : const Color(0xff2c313f),
               border: Border.all(color: const Color(0x1affffff), width: 0.5),
               borderRadius: const BorderRadius.horizontal(
                 right: Radius.circular(13),
@@ -413,28 +731,41 @@ class _Header extends StatelessWidget {
                   : RawImage(image: picture, fit: BoxFit.contain),
             ),
           ),
-        Positioned(
-          left: 0,
-          top: 0,
-          bottom: 0,
-          width: 44,
-          child: Tooltip(
-            message: layer.hidden ? 'Show' : 'Hide',
-            child: InkResponse(
-              onTap: onToggleHidden,
-              radius: 18,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(15, 5, 9, 5),
-                child: Opacity(
-                  opacity: layer.hidden ? 0.5 : 0.9,
-                  child: AmIcon(
-                    layer.hidden ? 'ic_visibility_off' : 'ic_visibility',
+        // layerSelectionCheckmark: 30 dp wide, 10 dp in, 6 dp padding.
+        if (picked)
+          const Positioned(
+            left: 10,
+            top: 0,
+            bottom: 0,
+            width: 30,
+            child: Padding(
+              padding: EdgeInsets.all(6),
+              child: AmIcon('ic_selected_layer_checkmark'),
+            ),
+          ),
+        if (!multi)
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: 44,
+            child: Tooltip(
+              message: layer.hidden ? 'Show' : 'Hide',
+              child: InkResponse(
+                onTap: onToggleHidden,
+                radius: 18,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(15, 5, 9, 5),
+                  child: Opacity(
+                    opacity: layer.hidden ? 0.5 : 0.9,
+                    child: AmIcon(
+                      layer.hidden ? 'ic_visibility_off' : 'ic_visibility',
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
       ],
     );
   }
@@ -443,6 +774,9 @@ class _Header extends StatelessWidget {
 class _BarsPainter extends CustomPainter {
   _BarsPainter({
     required this.rows,
+    this.spans = const {},
+    this.shifts = const [],
+    this.band,
     required this.ms,
     required this.fphs,
     required this.pps,
@@ -452,22 +786,40 @@ class _BarsPainter extends CustomPainter {
   });
 
   final List<Layer> rows;
+
+  /// Drag previews: layer id to (start, end, keyframe shift); row offsets while reordering;
+  /// the top of the dragged row's band (#484B5B, amDragLayerBg).
+  final Map<int, (int, int, int)> spans;
+  final List<double> shifts;
+  final double? band;
   final int ms, fphs;
   final double pps, scrollY, devicePixelRatio;
   final bool selected;
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (band case final y?) {
+      canvas.drawRect(
+        Rect.fromLTWH(0, y, size.width, _rowHeight),
+        Paint()..color = const Color(0xff484b5b),
+      );
+    }
     for (var i = 0; i < rows.length; i++) {
-      final top = i * _rowHeight - scrollY + _rulerHeight;
+      final top =
+          i * _rowHeight -
+          scrollY +
+          _rulerHeight +
+          (i < shifts.length ? shifts[i] : 0);
       if (top + _rowHeight < _rulerHeight || top > size.height) continue;
       final l = rows[i];
       double x(int t) => (t - ms) * pps / 1000 + size.width / 2;
-      final card = Rect.fromLTRB(
-        x(l.startMs),
-        top + 2.5,
-        x(l.endMs),
-        top + _rowHeight - 2.5,
+      final (s, e, shift) = spans[l.id] ?? (l.startMs, l.endMs, 0);
+      final card = Rect.fromLTRB(x(s), top + 2.5, x(e), top + _rowHeight - 2.5);
+      final keyCard = Rect.fromLTRB(
+        x(l.startMs + shift),
+        card.top,
+        x(l.endMs + shift),
+        card.bottom,
       );
       if (card.right < 0 || card.left > size.width || card.width <= 0) {
         continue;
@@ -483,7 +835,7 @@ class _BarsPainter extends CustomPainter {
       );
       _stripes(canvas, l, card);
       _label(canvas, l, card);
-      _keyframes(canvas, l, card);
+      _keyframes(canvas, l, keyCard);
       canvas.restore();
     }
   }
@@ -574,7 +926,11 @@ class _BarsPainter extends CustomPainter {
       old.ms != ms ||
       old.pps != pps ||
       old.scrollY != scrollY ||
-      old.selected != selected;
+      old.selected != selected ||
+      // Drags build new maps and lists each frame they change.
+      old.spans.toString() != spans.toString() ||
+      old.shifts.toString() != shifts.toString() ||
+      old.band != band;
 }
 
 /// The 42 dp ruler band over the tracks, its frame ticks, and the playhead line.

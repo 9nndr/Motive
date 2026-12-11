@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'am_add_popup.dart';
 import 'am_blending.dart';
 import 'am_color_picker.dart';
+import 'am_multiselect.dart';
 import 'am_effect_browser.dart';
 import 'am_editor_bars.dart';
 import 'am_effects.dart';
@@ -157,6 +158,11 @@ class _EditorPageState extends State<EditorPage>
   Map<String, ui.Image> _thumbs = const {};
   int _thumbRound = 0;
   List<int>? _selected;
+
+  /// Multi-select (re/notes/multiselect-spec.md): ids picked in the scene being edited. Never
+  /// at the same time as [_selected].
+  Set<int> _multi = {};
+  bool _alignPage = false;
   AmTool? _tool;
   int _tab = 0;
 
@@ -276,6 +282,8 @@ class _EditorPageState extends State<EditorPage>
   void initState() {
     super.initState();
     _lifecycle;
+    defaultLayerDuration.ready
+        .ignore(); // Read before the first layer is added.
     _ticker = createTicker(_tick);
     if (_direct) {
       // The app came back from the background with a new surface.
@@ -804,6 +812,239 @@ class _EditorPageState extends State<EditorPage>
     }();
   }
 
+  /// Opens tool [t] of the selected layer [selected], as its panel button does.
+  void _openTool(Layer selected, AmTool t) {
+    if (t == AmTool.editText) {
+      _editText(selected);
+      return;
+    }
+    if (t == AmTool.editGroup) {
+      setState(() {
+        _scope = selected.path;
+        _selected = null;
+      });
+      return;
+    }
+    setState(() {
+      _tool = t;
+      _tab = 0;
+      _border = null;
+      _effect = null;
+      _zGroup = false;
+      _pivotTab = false;
+      // A panel opens with no row picked (paramName null).
+      _edgeParam = null;
+      _hSel = null;
+    });
+    if (t == AmTool.effects || t == AmTool.editShape) {
+      _openParams(selected, t);
+    }
+  }
+
+  // ---- Touches on the preview (EditActivity.HX with nothing selected, Zu with a layer) ----
+
+  Offset? _touchDown, _touchLast;
+  int _touchDownAt = 0, _lastTapAt = 0, _touchPointers = 0;
+  bool _touchDragged = false, _touchScaled = false;
+
+  /// The preview's own touches when no tool overlay owns them: a tap selects the top layer
+  /// under it (hitTestAtTime) or clears; with a layer selected a drag past the touch slop
+  /// moves it (translatedBy, one undo step), a double tap opens its edit tool, and a short tap
+  /// off it, or while a tool panel is open, goes back one step (TW).
+  // shortcut: only at the main scene; inside a group the touch would need the group's
+  // transform. Moves ignore a parent's rotation and scale (EditActivity.we divides by them).
+  Widget _touchLayer(Widget frame, Viewer v) {
+    if (_scope.isNotEmpty) return frame;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_disposed) _refreshMultiBoxes();
+    });
+    return LayoutBuilder(
+      builder: (context, box) {
+        final k = box.maxWidth / v.width;
+        Offset scene(Offset p) => p / k;
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) {
+            // A press on a shape handle is the handle's (the handle layer sits inside this one).
+            if (e.pointer == _hPointer) {
+              _touchHandle.add(e.pointer);
+              return;
+            }
+            _touchPointers++;
+            if (_touchPointers > 1) {
+              _touchScaled = true; // pinch: AM's scale gesture, not built yet
+              return;
+            }
+            _touchDown = _touchLast = e.localPosition;
+            _touchDownAt = e.timeStamp.inMilliseconds;
+            _touchDragged = _touchScaled = false;
+          },
+          onPointerMove: (e) {
+            if (_touchHandle.contains(e.pointer)) return;
+            final sel = _selected == null ? null : _find(_selected!);
+            // Multi-select drags move every picked layer (multiselect-spec 3.2).
+            final paths = sel != null
+                ? [sel.path]
+                : [for (final o in _picked()) o.path];
+            final down = _touchDown;
+            if (paths.isEmpty || down == null || _touchScaled) return;
+            final d = e.localPosition - down;
+            // ViewConfiguration's touch slop, 8 dp, on the screen (the preview may be zoomed).
+            if (!_touchDragged &&
+                math.max(d.dx.abs(), d.dy.abs()) * _zoom < 8 &&
+                e.timeStamp.inMilliseconds - _touchDownAt < 400) {
+              return;
+            }
+            _touchDragged = true;
+            final by = scene(e.localPosition - _touchLast!);
+            _touchLast = e.localPosition;
+            if (_playing) _stopPlay();
+            _touchMoved += by;
+            _live(() {
+              final step = _touchMoved;
+              _touchMoved = Offset.zero;
+              return step == Offset.zero
+                  ? null
+                  : {
+                      'op': 'batch',
+                      'ops': [
+                        for (final path in paths)
+                          {
+                            'op': 'translate',
+                            'path': path,
+                            'by': [step.dx, step.dy, 0],
+                          },
+                      ],
+                    };
+            });
+          },
+          onPointerUp: (e) {
+            if (!_touchHandle.remove(e.pointer)) _touchUp(e, scene, v);
+          },
+          onPointerCancel: (e) {
+            if (_touchHandle.remove(e.pointer)) return;
+            _touchPointers = math.max(0, _touchPointers - 1);
+            _endTouchDrag();
+          },
+          child: _multi.isEmpty
+              ? frame
+              : CustomPaint(
+                  foregroundPainter: _MultiOutlines(
+                    [for (final o in _picked()) ?_multiBoxes[o.path.last]],
+                    k,
+                    _zoom,
+                  ),
+                  child: frame,
+                ),
+        );
+      },
+    );
+  }
+
+  /// Picked layers' bounds at the playhead, for their outlines; fetched after each change.
+  Map<int, List<double>> _multiBoxes = {};
+  String _multiBoxesKey = '';
+
+  void _refreshMultiBoxes() {
+    final key = '${_multi.toList()..sort()} $_ms ${identityHashCode(_layers)}';
+    if (key == _multiBoxesKey) return;
+    _multiBoxesKey = key;
+    if (_multi.isEmpty) {
+      _multiBoxes = {};
+      return;
+    }
+    final local = _ms - _base(_scope);
+    () async {
+      final got = await _pickedBounds(_picked(), local);
+      if (!mounted || key != _multiBoxesKey) return;
+      setState(
+        () => _multiBoxes = {for (final p in got) p.layer.path.last: ?p.bounds},
+      );
+    }();
+  }
+
+  Offset _touchMoved = Offset.zero;
+  final _touchHandle = <int>{};
+
+  Future<void> _touchUp(
+    PointerUpEvent e,
+    Offset Function(Offset) scene,
+    Viewer v,
+  ) async {
+    _touchPointers = math.max(0, _touchPointers - 1);
+    final down = _touchDown;
+    if (_touchPointers > 0 || down == null) return;
+    _touchDown = null;
+    final now = e.timeStamp.inMilliseconds;
+    final lastTap = _lastTapAt;
+    _lastTapAt = now;
+    if (_touchDragged || _touchScaled) {
+      _endTouchDrag();
+      return;
+    }
+    final p = scene(e.localPosition);
+    final List<int> hits;
+    try {
+      hits = await _call((v) => v.hits(const [], p.dx, p.dy, _ms));
+    } on RenderFailure {
+      return;
+    }
+    if (!mounted) return;
+    final sel = _selected == null ? null : _find(_selected!);
+    if (sel == null) {
+      final top = hits.isEmpty ? null : hits.last;
+      final held = now - _touchDownAt >= 400;
+      setState(() {
+        if (_multi.isNotEmpty || (held && top != null)) {
+          // Multi-select: a tap or long press toggles the layer, a tap on nothing ends it.
+          if (top == null) {
+            _multi = {};
+          } else {
+            final set = {..._multi};
+            if (!set.remove(top)) set.add(top);
+            _multi = set;
+          }
+          return;
+        }
+        _selected = top == null ? null : [top];
+        _tool = null;
+        _addOpen = false;
+      });
+      return;
+    }
+    final onIt = hits.contains(sel.path.last);
+    final mainPanel = _tool == null;
+    // ViewConfiguration.getDoubleTapTimeout: 300 ms from the last lift to this press.
+    if (onIt && mainPanel && _touchDownAt - lastTap < 300) {
+      final tool = switch (sel.kind) {
+        'text' => AmTool.editText,
+        'group' => AmTool.editGroup,
+        'shape' when sel.live => AmTool.editShape,
+        _ => null, // Edit Points and Edit Drawing are not built yet.
+      };
+      if (tool != null) _openTool(sel, tool);
+      return;
+    }
+    if (now - _touchDownAt < 400 && (!onIt || !mainPanel)) {
+      setState(() => _tool == null ? _selected = null : _tool = null);
+    }
+  }
+
+  /// UP after a drag: its moves become one undo step, then the project is kept.
+  void _endTouchDrag() {
+    if (!_touchDragged) return;
+    _touchDragged = false;
+    final sel = _selected == null ? null : _find(_selected!);
+    () async {
+      await _liveRun;
+      if (sel != null) await _edit({'op': 'batch', 'ops': []});
+      if (_batchOpen && !_disposed) {
+        _batchOpen = false;
+        await _call((v) => v.batch(false));
+      }
+    }();
+  }
+
   /// The live shape's outline and handles over the frame, and their drags.
   Widget _handleLayer(Widget frame, Layer l, Viewer v) {
     final h = _handlesOf(l);
@@ -884,6 +1125,21 @@ class _EditorPageState extends State<EditorPage>
   int _frameMid(int ms) => ((ms * _fphs ~/ 100000) * 100000 + 50000) ~/ _fphs;
   int _frameStart(int ms) => (ms * _fphs ~/ 100000) * 100000 ~/ _fphs;
   int _frameEnd(int ms) => ((ms * _fphs ~/ 100000) + 1) * 100000 ~/ _fphs - 1;
+
+  /// Where AM puts a new layer (Nj.V4u.omz and dO): from the start of the playhead's frame
+  /// to the end of that frame plus the default layer duration. With the playhead on the
+  /// scene's last half frame, one frame later.
+  Map<String, int> _newSpan() {
+    final now = _ms - _base(_scope);
+    final group = _scope.isEmpty ? null : _find(_scope);
+    final dur = group == null ? _endMs : group.endMs - group.startMs;
+    final half = 50000 ~/ _fphs;
+    final t = dur > half && now >= dur - half ? now + 100000 ~/ _fphs : now;
+    return {
+      'start_ms': _frameStart(t),
+      'end_ms': _frameEnd(t) + defaultLayerDuration.value,
+    };
+  }
 
   /// EditActivity.hbA: a bookmark at the playhead's frame, or none there.
   void _toggleBookmark() => _edit({
@@ -1437,10 +1693,106 @@ class _EditorPageState extends State<EditorPage>
         ),
         if (l != null) ('Paste Style…', () => _pasteStyle(l, clip)),
       ],
-      // shortcut: AM's Select All Layers and Save Preset need multi-select and presets.
-      if (l == null && clip == null) ('Select a layer to copy it', null),
+      // EA.qCI: the first item picks every layer, or clears a full pick.
+      if (l == null)
+        _multi.isNotEmpty && _multi.length >= _scopeLayers.length
+            ? ('Clear Selection', () => setState(() => _multi = {}))
+            : (
+                'Select All Layers',
+                _scopeLayers.isEmpty
+                    ? null
+                    : () => setState(() {
+                        _multi = {for (final o in _scopeLayers) o.path.last};
+                        _selected = null;
+                      }),
+              ),
+      // shortcut: AM's Save Preset needs presets.
     ];
   }
+
+  List<Layer> get _scopeLayers =>
+      _scope.isEmpty ? _layers : _find(_scope)?.children ?? const [];
+
+  /// The multi-selected layers, bottom first as the scene lists them.
+  List<Layer> _picked() => [
+    for (final o in _scopeLayers.reversed)
+      if (_multi.contains(o.path.last)) o,
+  ];
+
+  /// A green bar button (multiselect-spec 2.1-2.2): one undo step each.
+  Future<void> _multiAction(String a) async {
+    final sel = _picked();
+    if (sel.isEmpty) return;
+    final local = _ms - _base(_scope);
+    switch (a) {
+      case 'delete':
+        await _edit({
+          'op': 'batch',
+          'ops': [
+            for (final o in _scopeLayers)
+              if (o.parent != null &&
+                  _multi.contains(o.parent) &&
+                  !_multi.contains(o.path.last))
+                {'op': 'set_parent', 'path': o.path, 'parent': null},
+            for (final o in sel) {'op': 'remove', 'path': o.path},
+          ],
+        });
+        setState(() => _multi = {});
+      case 'group' || 'mask' || 'exclude':
+        if (a != 'group' && sel.length < 2) {
+          _message('Select at least two layers');
+          return;
+        }
+        // actualBoundsFor, and the frame: that union with the scene (UNION_ELEMENTS_SCENE).
+        final boxes = [
+          for (final p in await _pickedBounds(sel, local)) ?p.bounds,
+        ];
+        final w =
+            (_scope.isEmpty ? _viewer!.width : _find(_scope)!.sceneSize[0])
+                .toDouble();
+        final h =
+            (_scope.isEmpty ? _viewer!.height : _find(_scope)!.sceneSize[1])
+                .toDouble();
+        final actual = boxes.isEmpty
+            ? [0.0, 0.0, w, h]
+            : [
+                boxes.map((b) => b[0]).reduce(math.min),
+                boxes.map((b) => b[1]).reduce(math.min),
+                boxes.map((b) => b[2]).reduce(math.max),
+                boxes.map((b) => b[3]).reduce(math.max),
+              ];
+        await _edit({
+          'op': 'group',
+          'parent': _scope,
+          'ids': [for (final o in sel) o.path.last],
+          'label': a == 'group' ? 'Group' : 'Group and Mask',
+          if (a != 'group') 'blending': a,
+          'frame': [
+            math.min(actual[0], 0),
+            math.min(actual[1], 0),
+            math.max(actual[2], w),
+            math.max(actual[3], h),
+          ],
+          'actual': actual,
+        });
+        setState(() => _multi = {});
+      default:
+        final ops = alignOps(a, await _pickedBounds(sel, local));
+        if (ops.isNotEmpty) await _edit({'op': 'batch', 'ops': ops});
+    }
+  }
+
+  /// [sel] with each layer's bounds and location at [local] ms (boundsAtTime).
+  Future<List<Picked>> _pickedBounds(List<Layer> sel, int local) async => [
+    for (final o in sel)
+      (
+        layer: o,
+        bounds: const {'audio', 'null', 'camera'}.contains(o.kind)
+            ? null
+            : await _call((v) => v.bounds(o.path, local)),
+        location: o.props['location']?.value ?? const [0.0, 0.0],
+      ),
+  ];
 
   Future<void> _pasteStyle(Layer l, String clip) async {
     const parts = {
@@ -1587,7 +1939,12 @@ class _EditorPageState extends State<EditorPage>
   Future<void> _addMedia({required bool sound}) async {
     final media = await _importMedia(sound: sound);
     if (media != null) {
-      await _edit({'op': 'add_media', 'parent': _scope, ...media});
+      await _edit({
+        'op': 'add_media',
+        'parent': _scope,
+        ...media,
+        ..._newSpan(),
+      });
     }
   }
 
@@ -1669,6 +2026,7 @@ class _EditorPageState extends State<EditorPage>
       _edit({
         'op': 'add_text',
         'parent': _scope,
+        ..._newSpan(),
         'content': picked.content,
         'size': picked.size,
         'align': picked.align,
@@ -1726,9 +2084,14 @@ class _EditorPageState extends State<EditorPage>
     // Back steps out as AM's does: the tool, the layer, the add menu, then the editor.
     return PopScope(
       canPop:
-          _selected == null && !_addOpen && _scope.isEmpty && _keeping == null,
+          _selected == null &&
+          _multi.isEmpty &&
+          !_addOpen &&
+          _scope.isEmpty &&
+          _keeping == null,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
+        if (_multi.isNotEmpty) return setState(() => _multi = {});
         if (_tool != null) return setState(() => _tool = null);
         if (_selected != null) return setState(_deselect);
         if (_addOpen) return setState(() => _addOpen = false);
@@ -1838,33 +2201,44 @@ class _EditorPageState extends State<EditorPage>
     final selected = _selected == null ? null : _find(_selected!);
     final base = _base(_scope);
     final tool = selected == null ? null : _tool;
-    final Widget topBar = switch ((selected, tool)) {
-      (null, _) => _navBar(),
-      (final l?, null) => AmElementBar(
-        layer: l,
-        onBack: () => setState(_deselect),
-        onRename: () => _rename(l),
-        onDelete: () => _edit({'op': 'remove', 'path': l.path}),
-        onDuplicate: () => _edit({'op': 'duplicate', 'path': l.path}),
-        onToggleHidden: () =>
-            _edit({'op': 'set_hidden', 'path': l.path, 'hidden': !l.hidden}),
-        parents: [
-          for (final o in _siblings(l.path))
-            if (o.id != l.id) (o.id, o.label),
-        ],
-        onParent: (id) =>
-            _edit({'op': 'set_parent', 'path': l.path, 'parent': id}),
-      ),
-      (final l?, final t?) => AmSettingBar(
-        title: _toolTitles[t]!,
-        titleScaler: _titleScaler,
-        actions: t == AmTool.editShape ? _shapeBarButtons(l) : const [],
-        onBack: () => setState(() {
-          _tool = null;
-          _endPicker = null;
-        }),
-      ),
-    };
+    final Widget topBar = _multi.isNotEmpty
+        ? AmSelectBar(
+            count: _multi.length,
+            alignPage: _alignPage,
+            onPage: (p) => setState(() => _alignPage = p),
+            onCancel: () => setState(() => _multi = {}),
+            onAction: _multiAction,
+          )
+        : switch ((selected, tool)) {
+            (null, _) => _navBar(),
+            (final l?, null) => AmElementBar(
+              layer: l,
+              onBack: () => setState(_deselect),
+              onRename: () => _rename(l),
+              onDelete: () => _edit({'op': 'remove', 'path': l.path}),
+              onDuplicate: () => _edit({'op': 'duplicate', 'path': l.path}),
+              onToggleHidden: () => _edit({
+                'op': 'set_hidden',
+                'path': l.path,
+                'hidden': !l.hidden,
+              }),
+              parents: [
+                for (final o in _siblings(l.path))
+                  if (o.id != l.id) (o.id, o.label),
+              ],
+              onParent: (id) =>
+                  _edit({'op': 'set_parent', 'path': l.path, 'parent': id}),
+            ),
+            (final l?, final t?) => AmSettingBar(
+              title: _toolTitles[t]!,
+              titleScaler: _titleScaler,
+              actions: t == AmTool.editShape ? _shapeBarButtons(l) : const [],
+              onBack: () => setState(() {
+                _tool = null;
+                _endPicker = null;
+              }),
+            ),
+          };
     return Stack(
       children: [
         Column(
@@ -1900,7 +2274,26 @@ class _EditorPageState extends State<EditorPage>
                 onBookmarkMenu: _bookmarkMenu,
                 selected: selected,
                 onSeek: (ms) => _seek(ms + base),
+                multi: _multi,
+                onMulti: (set) => setState(() {
+                  _multi = set;
+                  _selected = null;
+                  _tool = null;
+                }),
+                onMoveMany: (spans) => _edit({
+                  'op': 'batch',
+                  'ops': [
+                    for (final (l, s, e) in spans)
+                      {
+                        'op': 'set_timing',
+                        'path': l.path,
+                        'start_ms': s,
+                        'end_ms': e,
+                      },
+                  ],
+                }),
                 onSelect: (l) => setState(() {
+                  _multi = {};
                   _selected = l.path;
                   _tool = null;
                   _addOpen = false;
@@ -1910,11 +2303,67 @@ class _EditorPageState extends State<EditorPage>
                   'path': l.path,
                   'hidden': !l.hidden,
                 }),
+                // One drag is one edit, so one undo step (spec 5).
+                onRetime: (l, edit, start, end) => _edit(switch (edit) {
+                  TimelineEdit.move => {
+                    'op': 'set_timing',
+                    'path': l.path,
+                    'start_ms': start,
+                    'end_ms': end,
+                  },
+                  TimelineEdit.trimStart => {
+                    'op': 'drag_trim',
+                    'path': l.path,
+                    'end': false,
+                    'ms': start,
+                  },
+                  TimelineEdit.trimEnd => {
+                    'op': 'drag_trim',
+                    'path': l.path,
+                    'end': true,
+                    'ms': end,
+                  },
+                }),
+                // Rows are drawn top layer first; the move op counts from the bottom.
+                onReorder: (l, row) {
+                  final n =
+                      (_scope.isEmpty
+                              ? _layers
+                              : _find(_scope)?.children ?? const <Layer>[])
+                          .length;
+                  _edit({'op': 'move', 'path': l.path, 'index': n - 1 - row});
+                },
               ),
             ),
           ],
         ),
-        if (selected == null) ...[
+        if (_multi.isNotEmpty)
+          Positioned(
+            left: 6,
+            right: 6,
+            bottom: 6,
+            child: AmSelectBottomBar(
+              mode: timeBarMode(
+                _picked(),
+                _frameStart(_ms - base),
+                _frameEnd(_ms - base),
+              ),
+              onAction: (a) {
+                final local = _ms - base;
+                final ops = timeOps(
+                  a,
+                  _picked(),
+                  local,
+                  _frameStart(local),
+                  _frameEnd(local),
+                );
+                if (ops.isNotEmpty) _edit({'op': 'batch', 'ops': ops});
+                // A split leaves multi-select, as AM's does.
+                if (a == 'split') setState(() => _multi = {});
+              },
+            ),
+          ),
+        if (selected == null && _multi.isEmpty) ...[
           Positioned(
             right: 6,
             bottom: 6,
@@ -1939,33 +2388,7 @@ class _EditorPageState extends State<EditorPage>
                     inRange:
                         _msIn(selected) > selected.startMs &&
                         _msIn(selected) < selected.endMs,
-                    onTool: (t) {
-                      if (t == AmTool.editText) {
-                        _editText(selected);
-                        return;
-                      }
-                      if (t == AmTool.editGroup) {
-                        setState(() {
-                          _scope = selected.path;
-                          _selected = null;
-                        });
-                        return;
-                      }
-                      setState(() {
-                        _tool = t;
-                        _tab = 0;
-                        _border = null;
-                        _effect = null;
-                        _zGroup = false;
-                        _pivotTab = false;
-                        // A panel opens with no row picked (paramName null).
-                        _edgeParam = null;
-                        _hSel = null;
-                      });
-                      if (t == AmTool.effects || t == AmTool.editShape) {
-                        _openParams(selected, t);
-                      }
-                    },
+                    onTool: (t) => _openTool(selected, t),
                     onTrimStart: () => _edit({
                       'op': 'trim_start',
                       'path': selected.path,
@@ -2012,6 +2435,7 @@ class _EditorPageState extends State<EditorPage>
                   'parent': _scope,
                   'shape': s.id,
                   'label': '',
+                  ..._newSpan(),
                 });
               },
             ),
@@ -2224,8 +2648,11 @@ class _EditorPageState extends State<EditorPage>
                               : _shadowDragged != null
                               ? _shadowDragLayer(_frameView(), _shadowDragged!)
                               : _handlesShown != null
-                              ? _handleLayer(_frameView(), _handlesShown!, v)
-                              : _frameView(),
+                              ? _touchLayer(
+                                  _handleLayer(_frameView(), _handlesShown!, v),
+                                  v,
+                                )
+                              : _touchLayer(_frameView(), v),
                         ),
                       ),
               ),
@@ -5218,4 +5645,40 @@ class _PickDialogState extends State<_PickDialog> {
       ),
     ],
   );
+}
+
+/// multiselect-spec 3.1: each picked layer outlined three times (shade 3 dp, Y1 2.5 dp and
+/// 1.5 dp), the same width on screen at any zoom.
+// shortcut: boxes are axis-aligned bounds; AM strokes each layer's own outline.
+class _MultiOutlines extends CustomPainter {
+  _MultiOutlines(this.boxes, this.k, this.zoom);
+
+  final List<List<double>> boxes;
+  final double k, zoom;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final b in boxes) {
+      final r = Rect.fromLTRB(b[0] * k, b[1] * k, b[2] * k, b[3] * k);
+      for (final (w, c) in [
+        (3.0, const Color(0x2c1a1b1b)),
+        (2.5, AmColors.y1),
+        (1.5, AmColors.y1),
+      ]) {
+        canvas.drawRect(
+          r,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = w / zoom
+            ..color = c,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_MultiOutlines old) =>
+      old.boxes.toString() != boxes.toString() ||
+      old.k != k ||
+      old.zoom != zoom;
 }

@@ -81,6 +81,11 @@ final _bounds = _lib
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Int64),
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int)
     >('am_viewer_bounds');
+final _hits = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Float, Float, Int64),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, double, double, int)
+    >('am_viewer_hits');
 final _handles = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Int64),
@@ -307,13 +312,17 @@ class Layer {
       ],
       bookmarks = List<int>.from(j['bookmarks'] as List? ?? const []),
       thumbnailMs = j['thumbnail_ms'] as int? ?? -1,
-      retime = List<int>.from(j['retime'] as List? ?? const [0, 0]);
+      retime = List<int>.from(j['retime'] as List? ?? const [0, 0]),
+      sceneSize = List<int>.from(j['scene_size'] as List? ?? const [0, 0]);
   final List<int> path;
 
   /// A group scene's bookmark times (ascending), thumbnail frame (-1 when unset) and retiming
   /// in and out marks, on the group's own clock.
   final List<int> bookmarks, retime;
   final int thumbnailMs;
+
+  /// A group scene's width and height.
+  final List<int> sceneSize;
   final String label, kind, blending;
   final bool hidden;
 
@@ -486,6 +495,23 @@ class Viewer {
                   as List)
             (n as num).toDouble(),
         ];
+      } finally {
+        malloc.free(p);
+      }
+    });
+  }
+
+  /// AM's `hitTestAtTime` at point ([x], [y]) of the scene at [parent] (group ids; empty for
+  /// the root) at [ms]: ids of the layers there, bottom first.
+  Future<List<int>> hits(List<int> parent, double x, double y, int ms) {
+    final address = _address, text = jsonEncode(parent);
+    return Isolate.run(() {
+      final p = text.toNativeUtf8();
+      try {
+        return List<int>.from(
+          _take(_hits(Pointer.fromAddress(address), p, x, y, ms))['hits']
+              as List,
+        );
       } finally {
         malloc.free(p);
       }

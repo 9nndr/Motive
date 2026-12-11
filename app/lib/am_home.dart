@@ -7,7 +7,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'am_color_picker.dart' show AmPref;
+import 'am_color_picker.dart' show AmPref, defaultLayerDuration;
 import 'am_ui.dart';
 import 'core/am_core.dart';
 import 'core/project_source.dart';
@@ -1798,10 +1798,126 @@ class _BodyText extends StatelessWidget {
 
 // ---- Drawer and About (3.2, 3.3)
 
-/// AM's drawer. Low Quality Preview, Demo Mode, Default Layer Duration and Audio Resampling
-/// are left out until Motive has what they switch; the rest of AM's rows need its servers.
-class _SettingsDrawer extends StatelessWidget {
+/// AM's drawer. Low Quality Preview, Demo Mode and Audio Resampling are left out until
+/// Motive has what they switch; the rest of AM's rows need its servers.
+class _SettingsDrawer extends StatefulWidget {
   const _SettingsDrawer();
+
+  @override
+  State<_SettingsDrawer> createState() => _SettingsDrawerState();
+}
+
+class _SettingsDrawerState extends State<_SettingsDrawer> {
+  // MainActivity:175, the choices of the Default Layer Duration popup, in seconds.
+  static const _durations = [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    15,
+    20,
+    25,
+    30,
+    45,
+    60,
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    defaultLayerDuration.ready.then((_) => mounted ? setState(() {}) : null);
+  }
+
+  /// AM's settings group (round_rect6dp_nor_g1) with the Default Layer Duration row.
+  Widget _durationRow() {
+    final secs = defaultLayerDuration.value ~/ 1000;
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 15),
+      decoration: BoxDecoration(
+        color: const Color(0xffeaeaec),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        children: [
+          const Expanded(
+            child: Text(
+              'Default Layer Duration',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: Colors.black,
+              ),
+            ),
+          ),
+          Builder(
+            builder: (box) => Material(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(6),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () async {
+                  final r = box.findRenderObject()! as RenderBox;
+                  final at = r.localToGlobal(Offset.zero);
+                  final picked = await showMenu<int>(
+                    context: context,
+                    color: Colors.white,
+                    position: RelativeRect.fromLTRB(
+                      at.dx,
+                      at.dy + r.size.height,
+                      at.dx + r.size.width,
+                      0,
+                    ),
+                    items: [
+                      for (final s in _durations)
+                        CheckedPopupMenuItem(
+                          value: s,
+                          checked: s == secs,
+                          child: Text('${s}s'),
+                        ),
+                    ],
+                  );
+                  if (picked != null) {
+                    setState(() => defaultLayerDuration.set(picked * 1000));
+                  }
+                },
+                child: SizedBox(
+                  width: 90,
+                  height: 37,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${secs}s',
+                            style: const TextStyle(
+                              fontSize: 15,
+                              color: Color(0xff1e2239),
+                            ),
+                          ),
+                        ),
+                        const AmIcon(
+                          'ac_dropdown_indicator',
+                          color: Color(0xff1e2239),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _row(BuildContext context, String label, VoidCallback onTap) =>
       Padding(
@@ -1868,6 +1984,7 @@ class _SettingsDrawer extends StatelessWidget {
                   ),
                 ),
               ),
+              _durationRow(),
               _row(
                 context,
                 'About',

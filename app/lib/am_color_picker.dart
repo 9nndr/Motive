@@ -118,6 +118,35 @@ class AmPalette extends ChangeNotifier {
   void move(int from, int to) => _change((l) => l.insert(to, l.removeAt(from)));
 }
 
+/// An integer AM preference, kept as a file holding the number.
+class AmIntPref {
+  AmIntPref(this.name, this.value) {
+    ready = _file()
+        .then((f) async {
+          if (f.existsSync()) {
+            value = int.tryParse(await f.readAsString()) ?? value;
+          }
+        })
+        .catchError((Object _) {});
+  }
+
+  final String name;
+  int value;
+  late final Future<void> ready;
+
+  Future<File> _file() async =>
+      File('${(await getApplicationSupportDirectory()).path}/$name');
+
+  void set(int v) {
+    value = v;
+    _file().then((f) => f.writeAsString('$v')).ignore();
+  }
+}
+
+/// AM's Default Layer Duration (persist defaultLayerDuration, 2000 ms unless changed in the
+/// drawer): how long a newly added layer lasts.
+final defaultLayerDuration = AmIntPref('default_layer_duration', 2000);
+
 /// A boolean AM preference, kept as a file holding `1` or `0`.
 class AmPref {
   AmPref(this.name, this.value) {

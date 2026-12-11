@@ -1156,3 +1156,29 @@ fn live_shape_handles_come_from_the_script() {
     assert!(dot.abs() < 1e-3, "{p} {a}");
     assert!(r.handles(&scene, &assets, &[3], 0).unwrap().is_null());
 }
+
+#[test]
+fn hits_follow_the_transformed_outline_and_the_time() {
+    let Some(assets) = assets() else { return };
+    // A 80 x 60 rounded rect turned 90 degrees covers x 70..130 and y 10..90; a text layer on top.
+    let src = br##"<scene width="200" height="100" fps="30">
+      <shape id="1" startTime="0" endTime="1000" s=".roundrect">
+        <transform><location value="100.0,50.0,0.0" /><rotation value="90.0" /></transform>
+        <property name="size" type="vec2" value="40.0,30.0" />
+      </shape>
+      <audio id="2" startTime="0" endTime="1000" src="x" />
+      <shape id="3" startTime="500" endTime="1000" s=".roundrect">
+        <transform><location value="20.0,20.0,0.0" /></transform>
+        <property name="size" type="vec2" value="10.0,10.0" />
+      </shape>
+    </scene>"##;
+    let (mut scene, _) = read_project(&Document::parse(src).unwrap()).unwrap();
+    assets.fill_live_params(&mut scene);
+    let r = Renderer::new().unwrap();
+    let hit = |x: f32, y: f32, t: i64| r.hits(&scene, &assets, &[], x, y, t).unwrap();
+    assert_eq!(hit(100.0, 85.0, 0), [1], "inside along the turned long side");
+    assert!(hit(135.0, 50.0, 0).is_empty(), "outside the turned short side");
+    assert!(hit(100.0, 50.0, 1000).is_empty(), "after the end");
+    assert!(hit(20.0, 20.0, 0).is_empty(), "before the start");
+    assert_eq!(hit(20.0, 20.0, 600), [3]);
+}

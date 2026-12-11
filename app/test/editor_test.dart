@@ -529,6 +529,80 @@ void main() {
     );
   }, skip: skip != false);
 
+  testWidgets('selects, moves and opens a layer from the preview', (t) async {
+    final kept = <String>[];
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect">'
+        '<transform><location value="20.0,10.0,0.0" /></transform>'
+        '<property name="size" type="vec2" value="5.0,5.0" /></shape>',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    await settle(t, () => tip('Hide'));
+    final view = t.getRect(find.byType(AspectRatio).first);
+    // The 40 x 20 scene fills the preview's width; the box covers its middle quarter.
+    final corner = view.topLeft + Offset(view.width / 20, view.height / 10);
+    await t.tapAt(corner);
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+    await t.pump();
+    expect(shows('Edit Shape'), isFalse, reason: 'nothing under the tap');
+    await t.tapAt(view.center);
+    await settle(t, () => shows('Edit Shape'));
+
+    // A drag past the touch slop moves it, as one kept edit.
+    final g = await t.startGesture(view.center);
+    await g.moveBy(Offset(view.width / 4, 0));
+    await t.pump();
+    await g.moveBy(Offset(view.width / 4, 0));
+    await g.up();
+    await settle(t, () => kept.isNotEmpty);
+    expect(
+      kept.last,
+      contains('<location value="40.000000,10.000000,0.000000"'),
+    );
+
+    // A tap off the layer clears the selection.
+    await t.tapAt(corner);
+    await settle(t, () => !shows('Edit Shape'));
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
+
+  testWidgets('selects all layers and groups them', (t) async {
+    final kept = <String>[];
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="a" startTime="0" endTime="1000" s=".rect" />'
+        '<shape id="2" label="b" startTime="500" endTime="2000" s=".rect" />',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    await settle(t, () => tip('Hide'));
+    await t.tap(find.byTooltip('Copy and paste'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Select All Layers'));
+    await t.pumpAndSettle();
+    await settle(t, () => shows('2 layers selected'));
+    expect(tip('Add layer'), isFalse, reason: 'the add button hides');
+    await t.tap(find.byTooltip('Group'));
+    await settle(t, () => kept.isNotEmpty);
+    expect(kept.last, contains('label="Group 1"'));
+    expect(shows('2 layers selected'), isFalse, reason: 'grouping ends it');
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
+
   testWidgets('adds text from the add menu and edits it', (t) async {
     final kept = <String>[];
     await open(

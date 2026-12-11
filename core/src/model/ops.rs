@@ -138,11 +138,22 @@ impl TryFrom<String> for Prop {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     /// A live shape such as `rect` or `ellipse`, on top of the layers in `parent` (group ids;
-    /// empty for the main scene). It is centered and lasts as long as the longest layer there.
-    AddShape { parent: Vec<i64>, shape: String, label: String },
+    /// empty for the main scene). It is centered and runs from `start_ms` to `end_ms` (AM adds
+    /// a layer at the playhead for the default layer duration); without them it lasts as long
+    /// as the longest layer there.
+    AddShape {
+        parent: Vec<i64>,
+        shape: String,
+        label: String,
+        #[serde(default)]
+        start_ms: Option<i32>,
+        #[serde(default)]
+        end_ms: Option<i32>,
+    },
     /// An image, video or sound (by the `mime` type) from `uri`, listed in the project's media.
     /// Images and videos are rects that fill with the media, as large as fits the scene, as in
-    /// AM's 02-image fixture; video and sound last `duration_ms`.
+    /// AM's 02-image fixture; video and sound last `duration_ms` from `start_ms`, and an
+    /// image ends at `end_ms` (both timed as [`Op::AddShape`] when absent).
     AddMedia {
         parent: Vec<i64>,
         uri: String,
@@ -152,13 +163,45 @@ pub enum Op {
         height: i32,
         duration_ms: Option<i32>,
         size: i64,
+        #[serde(default)]
+        start_ms: Option<i32>,
+        #[serde(default)]
+        end_ms: Option<i32>,
     },
     /// A text layer as AM adds one: 18 pt Roboto, left aligned, wrapping at 512, white and
     /// centered, timed as [`Op::AddShape`] times a shape; `size`, `align` and `color`
     /// (`[r, g, b, a]`) change those.
-    AddText { parent: Vec<i64>, content: String, size: Option<f32>, align: Option<String>, color: Option<Vec<f32>> },
+    AddText {
+        parent: Vec<i64>,
+        content: String,
+        size: Option<f32>,
+        align: Option<String>,
+        color: Option<Vec<f32>>,
+        #[serde(default)]
+        start_ms: Option<i32>,
+        #[serde(default)]
+        end_ms: Option<i32>,
+    },
     /// A text layer's content, size (AM points) and alignment (`left`, `center`, `right`).
     SetText { path: Vec<i64>, content: Option<String>, size: Option<f32>, align: Option<String> },
+    /// AM's Group, Group & Mask and Group & Exclude (ElementGroupingKt.groupElements): the
+    /// layers `ids` of the scene at `parent` move into a new group named "`label` N" at the
+    /// bottom-most one's place. `frame` is the group's scene in the parent (`[left, top, right,
+    /// bottom]`, the union of the layers' bounds and the parent scene) and `actual` the layers'
+    /// own union; `blending` (`mask`, `exclude`) goes to the topmost grouped layer.
+    Group {
+        parent: Vec<i64>,
+        ids: Vec<i64>,
+        label: String,
+        #[serde(default)]
+        blending: Option<String>,
+        frame: [f32; 4],
+        actual: [f32; 4],
+    },
+    /// A trim grip on AM's timeline (gLa/Vb): the layer's start (or, with `end`, its end) moves
+    /// to `ms`, shorter or longer, at least 1 ms long. Keyframes and media keep their timeline
+    /// place, as with the trim tools.
+    DragTrim { path: Vec<i64>, end: bool, ms: i32 },
     Remove { path: Vec<i64> },
     /// Moves a layer to `index` among its siblings; 0 is the bottom.
     Move { path: Vec<i64>, index: usize },
@@ -383,6 +426,11 @@ fn element<'a>(scene: &'a mut Scene, path: &[i64]) -> R<&'a mut SceneElement> {
 }
 
 /// Largest id anywhere in the project, so a new id is unique at every level.
+/// `SceneKt.makeNumberedLabel`: "`base` N" with the first N from 1 no layer uses yet.
+fn numbered(elements: &[SceneElement], base: &str) -> String {
+    (1..).map(|n| format!("{base} {n}")).find(|l| !elements.iter().any(|e| &e.label == l)).unwrap()
+}
+
 fn max_id(scene: &Scene) -> i64 {
     scene
         .elements
@@ -585,7 +633,7 @@ fn set_easing<T>(k: &mut Keyable<T>, index: usize, easing: &str) -> R<()> {
 /// Applies `op` to `scene`. On error `scene` may be partly changed; [`Project::apply`] works on a copy.
 pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
     match op {
-        Op::AddShape { parent, shape, label } => {
+        Op::AddShape { parent, shape, label, start_ms, end_ms } => {
             // Dots only between parts, as in `callout.roundrect`.
             let part = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
             if !shape.split('.').all(part) {
@@ -595,6 +643,7 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             let target = layers(scene, parent)?;
             let end_time = target.elements.iter().map(|e| e.end_time).max().filter(|t| *t > 0).unwrap_or(5000);
             let mut e = new_layer(id, label, end_time);
+            timed(&mut e, *start_ms, *end_ms)?;
             e.transform.location = Keyable::constant([target.width as f32 / 2.0, target.height as f32 / 2.0, 0.0]);
             e.kind = ElementKind::Shape {
                 live: Some(format!("com.alightcreative.shapes.{shape}")),
@@ -603,7 +652,7 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             };
             target.elements.push(e);
         }
-        Op::AddMedia { parent, uri, filename, mime, width, height, duration_ms, size } => {
+        Op::AddMedia { parent, uri, filename, mime, width, height, duration_ms, size, start_ms, end_ms } => {
             let kind = mime.split('/').next().unwrap_or("");
             if !matches!(kind, "image" | "video" | "audio") {
                 return Err(format!("unknown media type `{mime}`"));
@@ -623,6 +672,8 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
                 .or(target.elements.iter().map(|e| e.end_time).max().filter(|t| *t > 0))
                 .unwrap_or(5000);
             let mut e = new_layer(id, filename, end_time);
+            let start = start_ms.unwrap_or(0);
+            timed(&mut e, *start_ms, duration.map(|d| start + d).or(*end_ms))?;
             if kind == "audio" {
                 e.kind = ElementKind::Audio;
                 e.src = Some(uri.clone());
@@ -648,11 +699,12 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             }
             target.elements.push(e);
         }
-        Op::AddText { parent, content, size, align, color } => {
+        Op::AddText { parent, content, size, align, color, start_ms, end_ms } => {
             let id = max_id(scene) + 1;
             let target = layers(scene, parent)?;
             let end_time = target.elements.iter().map(|e| e.end_time).max().filter(|t| *t > 0).unwrap_or(5000);
             let mut e = new_layer(id, "", end_time);
+            timed(&mut e, *start_ms, *end_ms)?;
             e.transform.location = Keyable::constant([target.width as f32 / 2.0, target.height as f32 / 2.0, 0.0]);
             e.fill_color = Keyable::constant(Color::WHITE);
             e.kind = ElementKind::Text(Text {
@@ -724,6 +776,77 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
         }
         Op::TrimStart { path, ms } => trim_start(element(scene, path)?, *ms)?,
         Op::TrimEnd { path, ms } => trim_end(element(scene, path)?, *ms)?,
+        Op::Group { parent, ids, label, blending, frame, actual } => {
+            let id = max_id(scene) + 1;
+            let target = layers(scene, parent)?;
+            let at = target.elements.iter().position(|e| ids.contains(&e.id)).ok_or("none of those layers is here")?;
+            let name = numbered(&target.elements, label);
+            let (fw, fh) = (frame[2] - frame[0], frame[3] - frame[1]);
+            if !(fw >= 1.0 && fh >= 1.0) {
+                return Err("the group needs a size".into());
+            }
+            let (inside, outside): (Vec<SceneElement>, Vec<SceneElement>) =
+                std::mem::take(&mut target.elements).into_iter().partition(|e| ids.contains(&e.id));
+            let mut inside = inside;
+            if let (Some(b), Some(top)) = (blending, inside.last_mut()) {
+                top.blending = b.clone();
+            }
+            // Parent links across the group's edge are cut; those inside it stay.
+            // shortcut: AM's updateParent(null) also bakes the old parent's transform in.
+            let mut outside = outside;
+            for e in &mut outside {
+                if e.parent.is_some_and(|p| ids.contains(&p)) {
+                    e.parent = None;
+                }
+            }
+            let kept: Vec<i64> = inside.iter().map(|e| e.id).collect();
+            for e in &mut inside {
+                if e.parent.is_some_and(|p| !kept.contains(&p)) {
+                    e.parent = None;
+                }
+            }
+            let start = inside.iter().map(|e| e.start_time).min().unwrap_or(0);
+            let end = inside.iter().map(|e| e.end_time).max().unwrap_or(1);
+            for e in &mut inside {
+                e.start_time -= start;
+                e.end_time -= start;
+                if e.parent.is_none() {
+                    for k in &mut e.transform.location.keyframes {
+                        k.value[0] -= frame[0];
+                        k.value[1] -= frame[1];
+                    }
+                }
+            }
+            let (w, h) = (fw as i32, fh as i32);
+            let nested = Scene {
+                width: w,
+                height: h,
+                export_width: w,
+                export_height: h,
+                fphs: target.fphs,
+                background: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+                retime: Retime::Off,
+                elements: inside,
+                ..Scene::default()
+            };
+            let mut g = new_layer(id, &name, end);
+            g.start_time = start;
+            let (cx, cy) = ((frame[0] + frame[2]) / 2.0, (frame[1] + frame[3]) / 2.0);
+            g.transform.location = Keyable::constant([cx, cy, 0.0]);
+            g.transform.pivot = Keyable::constant([(actual[0] + actual[2]) / 2.0 - cx, (actual[1] + actual[3]) / 2.0 - cy]);
+            g.fill_type = FillType::Intrinsic;
+            g.kind = ElementKind::Nested { link: None, properties: Vec::new(), scene: Box::new(nested) };
+            let mut list = outside;
+            list.insert(at.min(list.len()), g);
+            target.elements = list;
+        }
+        Op::DragTrim { path, end, ms } => {
+            let e = element(scene, path)?;
+            match end {
+                false => drag_start(e, *ms)?,
+                true => drag_end(e, *ms)?,
+            }
+        }
         Op::Split { path, ms } => {
             let id = max_id(scene) + 1;
             let (list, i) = find(scene, path)?;
@@ -1124,31 +1247,61 @@ fn reid(list: &mut [SceneElement], next: &mut i64) {
 /// `TrimmingKt.trimStart`: keyframe times are fractions of the layer's span, so they are
 /// rescaled to stay where they were on the timeline.
 fn trim_start(e: &mut SceneElement, ms: i32) -> R<()> {
-    let (span, rest) = ((e.end_time - e.start_time) as f32, (e.end_time - ms) as f32);
-    if ms <= e.start_time || rest < 1.0 {
+    if ms <= e.start_time || ((e.end_time - ms) as f32) < 1.0 {
         return Err(format!("{ms} ms is not inside the layer"));
     }
+    retrim_start(e, ms);
+    Ok(())
+}
+
+fn retrim_start(e: &mut SceneElement, ms: i32) {
+    let (span, rest) = ((e.end_time - e.start_time) as f32, (e.end_time - ms) as f32);
     let shift = (e.start_time - ms) as f32 / rest;
     retime(e, &|t| t * span / rest + shift);
     if has_media(e) {
         e.in_time = media_ms(e, ms);
     }
     e.start_time = ms;
+}
+
+/// The start grip: [`trim_start`]'s math, which AM's timeline also applies to a longer layer.
+fn drag_start(e: &mut SceneElement, ms: i32) -> R<()> {
+    if ms >= e.end_time {
+        return Err("the layer must stay at least 1 ms long".into());
+    }
+    if ms != e.start_time {
+        retrim_start(e, ms);
+    }
+    Ok(())
+}
+
+/// The end grip: [`trim_end`]'s math, for a shorter or longer layer.
+fn drag_end(e: &mut SceneElement, ms: i32) -> R<()> {
+    if ms <= e.start_time {
+        return Err("the layer must stay at least 1 ms long".into());
+    }
+    if ms != e.end_time {
+        retrim_end(e, ms);
+    }
     Ok(())
 }
 
 /// `TrimmingKt.trimEnd`.
 fn trim_end(e: &mut SceneElement, ms: i32) -> R<()> {
-    let (span, kept) = ((e.end_time - e.start_time) as f32, (ms - e.start_time) as f32);
-    if ms >= e.end_time || kept < 1.0 {
+    if ms >= e.end_time || ((ms - e.start_time) as f32) < 1.0 {
         return Err(format!("{ms} ms is not inside the layer"));
     }
+    retrim_end(e, ms);
+    Ok(())
+}
+
+fn retrim_end(e: &mut SceneElement, ms: i32) {
+    let (span, kept) = ((e.end_time - e.start_time) as f32, (ms - e.start_time) as f32);
     retime(e, &|t| t * span / kept);
     if has_media(e) {
         e.out_time = media_ms(e, ms);
     }
     e.end_time = ms;
-    Ok(())
 }
 
 /// `recomputeInTime` and `recomputeOutTime`: the media time at timeline time `ms`. AM integrates
@@ -1419,6 +1572,7 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     v["bookmarks"] = bookmarks(scene).into();
                     v["thumbnail_ms"] = scene.thumbnail_time.into();
                     v["retime"] = json!([scene.retime_in, scene.retime_out]);
+                    v["scene_size"] = json!([scene.width, scene.height]);
                 }
                 v
             })
@@ -1428,6 +1582,16 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
 }
 
 /// A layer with AM's defaults for every common part.
+/// A new layer's span when the caller gives one; the end must come after the start.
+fn timed(e: &mut SceneElement, start: Option<i32>, end: Option<i32>) -> R<()> {
+    let (s, t) = (start.unwrap_or(e.start_time), end.unwrap_or(e.end_time));
+    if s < 0 || t <= s {
+        return Err(format!("bad span {s}..{t}"));
+    }
+    (e.start_time, e.end_time) = (s, t);
+    Ok(())
+}
+
 fn new_layer(id: i64, label: &str, end_time: i32) -> SceneElement {
     SceneElement {
         id,
@@ -1747,6 +1911,71 @@ mod tests {
         assert!(p.apply(&op(r#"{"op":"remove_effect","path":[8],"index":1}"#)).is_err());
         assert!(serde_json::from_str::<Op>(r#"{"op":"add_effect","path":[8],"id":"x","params":[{"name":"a","kind":"int","value":[1,2]}]}"#)
             .map_or(true, |o| p.apply(&o).is_err()));
+    }
+
+    #[test]
+    fn trim_grips_shorten_and_lengthen_keeping_keyframes_in_place() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"a","start_ms":1000,"end_ms":3000}"#)).unwrap();
+        let id = p.scene.elements.last().unwrap().id;
+        // A keyframe at 2000 ms on the timeline: halfway through the layer.
+        p.apply(&op(&format!(r#"{{"op":"set_keyed","path":[{id}],"prop":"opacity","keyed":true,"at":0.5}}"#))).unwrap();
+        let key = |p: &Project| {
+            let e = p.scene.elements.last().unwrap();
+            let t = e.transform.opacity.keyframes[0].t;
+            (e.start_time, e.end_time, (e.start_time as f32 + t * (e.end_time - e.start_time) as f32).round())
+        };
+        assert_eq!(key(&p), (1000, 3000, 2000.0));
+        p.apply(&op(&format!(r#"{{"op":"drag_trim","path":[{id}],"end":false,"ms":0}}"#))).unwrap();
+        assert_eq!(key(&p), (0, 3000, 2000.0), "a longer start keeps the keyframe at 2000 ms");
+        p.apply(&op(&format!(r#"{{"op":"drag_trim","path":[{id}],"end":true,"ms":6000}}"#))).unwrap();
+        assert_eq!(key(&p), (0, 6000, 2000.0));
+        p.apply(&op(&format!(r#"{{"op":"drag_trim","path":[{id}],"end":true,"ms":2500}}"#))).unwrap();
+        assert_eq!(key(&p), (0, 2500, 2000.0));
+        assert!(p.apply(&op(&format!(r#"{{"op":"drag_trim","path":[{id}],"end":false,"ms":2500}}"#))).is_err());
+    }
+
+    #[test]
+    fn groups_like_am() {
+        let mut p = project();
+        let add = |p: &mut Project, l: &str, s: i32, e: i32| {
+            p.apply(&op(&format!(r#"{{"op":"add_shape","parent":[],"shape":"rect","label":"{l}","start_ms":{s},"end_ms":{e}}}"#))).unwrap();
+            p.scene.elements.last().unwrap().id
+        };
+        let (a, b, c) = (add(&mut p, "a", 1000, 3000), add(&mut p, "b", 2000, 5000), add(&mut p, "c", 0, 100));
+        let before = p.scene.elements.len();
+        let loc = p.scene.elements.iter().find(|e| e.id == a).unwrap().transform.location.keyframes[0].value;
+        p.apply(&op(&format!(
+            r#"{{"op":"group","parent":[],"ids":[{b},{a}],"label":"Group and Mask","blending":"mask","frame":[-10,0,500,250],"actual":[0,0,100,50]}}"#
+        )))
+        .unwrap();
+        assert_eq!(p.scene.elements.len(), before - 1);
+        let gi = p.scene.elements.iter().position(|e| e.label == "Group and Mask 1").unwrap();
+        // At the bottom-most grouped layer's place, under c.
+        assert!(gi < p.scene.elements.iter().position(|e| e.id == c).unwrap());
+        let g = &p.scene.elements[gi];
+        assert_eq!((g.start_time, g.end_time), (1000, 5000));
+        assert_eq!(g.transform.location.keyframes[0].value, [245.0, 125.0, 0.0]);
+        assert_eq!(g.transform.pivot.keyframes[0].value, [-195.0, -100.0]);
+        let ElementKind::Nested { scene, .. } = &g.kind else { panic!("not a group") };
+        assert_eq!((scene.width, scene.height, scene.retime), (510, 250, Retime::Off));
+        let inner: Vec<_> = scene.elements.iter().map(|e| (e.label.as_str(), e.start_time, e.end_time, e.blending.as_str())).collect();
+        assert_eq!(inner, [("a", 0, 2000, "normal"), ("b", 1000, 4000, "mask")]);
+        assert_eq!(scene.elements[0].transform.location.keyframes[0].value, [loc[0] + 10.0, loc[1], loc[2]]);
+        p.undo();
+        assert_eq!(p.scene.elements.len(), before, "one undo step");
+    }
+
+    #[test]
+    fn new_layers_take_the_span_they_are_given() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"a","start_ms":8000,"end_ms":10033}"#)).unwrap();
+        p.apply(&op(r#"{"op":"add_text","parent":[],"content":"t","start_ms":100,"end_ms":2133}"#)).unwrap();
+        p.apply(&op(r#"{"op":"add_media","parent":[],"uri":"amproj:v","filename":"v","mime":"video/mp4","width":2,"height":2,"duration_ms":900,"size":1,"start_ms":500}"#)).unwrap();
+        p.apply(&op(r#"{"op":"add_media","parent":[],"uri":"amproj:i","filename":"i","mime":"image/png","width":2,"height":2,"size":1,"start_ms":40,"end_ms":2073}"#)).unwrap();
+        let spans: Vec<_> = p.scene.elements.iter().rev().take(4).map(|e| (e.start_time, e.end_time)).collect();
+        assert_eq!(spans, [(40, 2073), (500, 1400), (100, 2133), (8000, 10033)]);
+        assert!(p.apply(&op(r#"{"op":"add_shape","parent":[],"shape":"rect","label":"b","start_ms":5,"end_ms":5}"#)).is_err());
     }
 
     #[test]

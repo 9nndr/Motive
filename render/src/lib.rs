@@ -682,6 +682,55 @@ impl Renderer {
         Err("empty path".into())
     }
 
+    /// `SceneElementKt.hitTestAtTime` over the layers of the scene at `parent` (group ids from the
+    /// root; empty for the root): the ids, bottom first, of those running at `time_ms` whose
+    /// shape outline (shapes) or bounds (other drawn layers) holds the point (`x`, `y`) of that
+    /// scene. Audio, null and camera layers are never hit.
+    // shortcut: the camera is left out, as in `handles`; add it with a camera hit fixture.
+    pub fn hits(&self, scene: &Scene, assets: &Assets, parent: &[i64], x: f32, y: f32, time_ms: i64) -> Result<Vec<i64>, String> {
+        let mut holder = scene;
+        for id in parent {
+            let e = holder.elements.iter().find(|e| e.id == *id).ok_or(format!("no layer {id}"))?;
+            let ElementKind::Nested { scene: inner, .. } = &e.kind else { return Err(format!("layer {id} is not a group")) };
+            holder = inner;
+        }
+        let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: !parent.is_empty() };
+        let mut out = Vec::new();
+        for (i, e) in holder.elements.iter().enumerate() {
+            if time_ms < e.start_time as i64 || time_ms >= e.end_time as i64 {
+                continue;
+            }
+            if matches!(e.kind, ElementKind::Audio | ElementKind::NullObject | ElementKind::Camera(_)) {
+                continue;
+            }
+            let env = Env::for_element(e, at.ms, at.root_fphs);
+            let mut st = ElState { tv: e.transform.at(&env), fill: e.fill_color.at(&env), disabled: HashMap::new(), text: content(e) };
+            if has_scripts(e, assets) {
+                let prev = e.transform.at(&Env { time: env.previous_time, ..env });
+                let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
+                assets.run_scripts(holder, e, Group::All, &clock, &prev, [0.0; 2], &mut st, &mut |_| {});
+            }
+            let own = st.tv;
+            let m = parented(holder, e, own, assets, at, &mut Vec::new(), &mut |_| {}).unwrap_or(own).matrix();
+            let outlines: Vec<Outline> = match &e.kind {
+                ElementKind::Shape { live: Some(id), properties, .. } => assets.live_outline(id, properties, &env).into_iter().collect(),
+                ElementKind::Shape { path, .. } => shapes::path_outline(path, &env),
+                _ => match prepare(holder, i, assets, at, false, &mut Vec::new()) {
+                    Ok(Some(layer)) => {
+                        let b = layer.bounds;
+                        vec![polyline(vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], true)]
+                    }
+                    _ => Vec::new(),
+                },
+            };
+            let polys: Vec<Vec<[f32; 2]>> = outlines.iter().map(|o| flatten(&transformed(o, &m))).collect();
+            if winding(&polys, [x, y]) != 0 {
+                out.push(e.id);
+            }
+        }
+        Ok(out)
+    }
+
     /// What AM's live shape edit mode needs of the live shape at `path` at `time_ms`: its
     /// transform with parenting (camera left out), its outline in the scene and its handles in
     /// layer coordinates (`LiveShapeScriptKt.getShapeHandles`). Null for any other layer.
@@ -2448,6 +2497,48 @@ fn bounds_at(scene: &Scene, i: usize, assets: &Assets, at: At) -> [f32; 4] {
             _ => corners([0.0; 4]),
         },
     }
+}
+
+/// `o` as a closed polygon (Android's Region closes open paths), each curve cut in 16 lines.
+fn flatten(o: &Outline) -> Vec<[f32; 2]> {
+    let n = o.knots.len();
+    let mut pts = Vec::new();
+    for i in 0..n {
+        let (a, b) = (&o.knots[i], &o.knots[(i + 1) % n]);
+        pts.push(a.p);
+        if i + 1 == n && !o.closed {
+            break;
+        }
+        let (c1, c2) = (a.handle_out.unwrap_or(a.p), b.handle_in.unwrap_or(b.p));
+        if c1 == a.p && c2 == b.p {
+            continue;
+        }
+        for s in 1..16 {
+            let t = s as f32 / 16.0;
+            let u = 1.0 - t;
+            let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+            pts.push([0, 1].map(|k| w[0] * a.p[k] + w[1] * c1[k] + w[2] * c2[k] + w[3] * b.p[k]));
+        }
+    }
+    pts
+}
+
+/// The nonzero winding number of `p` over `polys` (Path's default fill type).
+fn winding(polys: &[Vec<[f32; 2]>], p: [f32; 2]) -> i32 {
+    let mut w = 0;
+    for poly in polys {
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            if a[1] <= p[1] {
+                if b[1] > p[1] && (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]) > 0.0 {
+                    w += 1;
+                }
+            } else if b[1] <= p[1] && (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]) < 0.0 {
+                w -= 1;
+            }
+        }
+    }
+    w
 }
 
 /// Every point of `o` through `m`.

@@ -307,6 +307,29 @@ pub unsafe extern "C" fn am_viewer_bounds(viewer: *mut Viewer, path: *const c_ch
     })
 }
 
+/// The layers hit at point (`x`, `y`) of the scene at `parent` (a JSON array of group ids) at
+/// `t_ms`, as `Renderer::hits` gives them: `hits` holds their ids, bottom first.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `parent` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_hits(viewer: *mut Viewer, parent: *const c_char, x: f32, y: f32, t_ms: i64) -> *mut c_char {
+    if viewer.is_null() || parent.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let (v, parent) = (unsafe { lock(viewer) }, unsafe { CStr::from_ptr(parent) }.to_string_lossy());
+    let value = catch_unwind(AssertUnwindSafe(|| {
+        let parent: Vec<i64> = serde_json::from_str(&parent).map_err(|e| e.to_string())?;
+        v.renderer.hits(&v.project.scene, &v.assets, &parent, x, y, t_ms)
+    }));
+    to_c(match value {
+        Ok(Ok(h)) => json!({ "ok": true, "hits": h }),
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    })
+}
+
 /// The live shape edit mode data of the layer at `path` (a JSON array of ids) at `t_ms`, as
 /// `Renderer::handles` gives it, under `handles`.
 ///
