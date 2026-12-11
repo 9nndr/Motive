@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'am_add_popup.dart';
+import 'am_blending.dart';
 import 'am_color_picker.dart';
 import 'am_effect_browser.dart';
 import 'am_editor_bars.dart';
@@ -52,14 +53,6 @@ Future<Viewer> openEditor(Uint8List bytes, String? mediaDir) async {
 typedef ProjectSaver = Future<bool> Function(String name, Uint8List bytes);
 
 /// AM blend mode ids, as AM writes them.
-const _blendModes = [
-  'normal', 'multiply', 'screen', 'mask', 'clipping-mask', 'exclude', 'diff', //
-  'exclusion', 'lighten', 'darken', 'lighter-color', 'darker-color', //
-  'color-burn', 'linear-burn', 'color-dodge', 'linear-dodge', 'overlay', //
-  'soft-light', 'hard-light', 'soft-overlay', 'vivid-light', 'linear-light', //
-  'pin-light', 'hue', 'saturation', 'color', 'luminance', 'subtract', 'divide',
-];
-
 /// The tabs of each tool, after AM's settings fragments.
 const _toolTabs = {
   AmTool.moveTransform: [
@@ -75,9 +68,9 @@ const _toolTabs = {
     AmSettingTab('ac_ic_border_outline', 'Borders', ''),
     AmSettingTab('ac_ic_shadow', 'Shadow', ''),
   ],
+  // dp3: no tabs; the keyframe and easing buttons always take transform.opacity.
   AmTool.blendingOpacity: [
-    AmSettingTab('ac_ic_opacity', 'Opacity', 'opacity'),
-    AmSettingTab('ac_ic_blendop', 'Blending', 'opacity'),
+    AmSettingTab('ac_ic_blendop', 'Blending & Opacity', 'opacity'),
   ],
   AmTool.speed: [AmSettingTab('ac_ic_speed', 'Speed', 'speed')],
   AmTool.volume: [AmSettingTab('ac_ic_audio', 'Volume', 'gain')],
@@ -2193,8 +2186,7 @@ class _EditorPageState extends State<EditorPage>
             _ => _shadowTab(l),
           },
         ),
-        (AmTool.blendingOpacity, 'opacity') when tab == 0 => _opacityTab(l),
-        (AmTool.blendingOpacity, _) => _blendTab(l),
+        (AmTool.blendingOpacity, _) => _blendingPanel(l),
         (AmTool.speed, _) => _scalarTab(
           l,
           'speed',
@@ -2744,16 +2736,6 @@ class _EditorPageState extends State<EditorPage>
     );
   }
 
-  Widget _opacityTab(Layer l) => _scalarTab(
-    l,
-    'opacity',
-    'OPACITY',
-    scale: 100,
-    unit: '%',
-    min: 0,
-    max: 1,
-  );
-
   /// One number: swiping sideways changes it by [perDp] per dp, tapping asks for it. It is
   /// shown times [scale] with [unit], and kept between [min] and [max].
   Widget _scalarTab(
@@ -2793,25 +2775,81 @@ class _EditorPageState extends State<EditorPage>
     );
   }
 
-  Widget _blendTab(Layer l) => ListView(
-    padding: const EdgeInsets.symmetric(vertical: 4),
-    children: [
-      for (final m in _blendModes)
-        InkWell(
-          onTap: () => _edit({'op': 'set_blending', 'path': l.path, 'mode': m}),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Text(
-              m,
-              style: TextStyle(
-                fontSize: 13,
-                color: m == l.blending ? AmColors.y1 : AmColors.w1,
+  // ---- Blending & Opacity (fragment_blending_opacity.xml; re/notes/blending-opacity-spec.md) ----
+
+  /// The opacity row (ac_ic_opacity, the SeekBar, the value box) over the mode list.
+  Widget _blendingPanel(Layer l) {
+    final v = _value(l, 'opacity');
+    final opacity = v.isEmpty ? 1.0 : v[0];
+    return ColoredBox(
+      color: AmColors.a9,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 5, left: 8, right: 7),
+            child: SizedBox(
+              height: 40,
+              child: Row(
+                children: [
+                  // amSliderIconTint; the vector's own fillAlpha makes it 50%.
+                  const AmIcon(
+                    'ac_ic_opacity',
+                    color: Color(0xffebf6ff),
+                    width: 17,
+                    height: 17,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: AmSeekBar(
+                      progress: (opacity * 512).round(),
+                      onChanged: (p) => _dragTo(l, 'opacity', [p / 512]),
+                      onEnd: () => _dragEnd(l),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Semantics(
+                    button: true,
+                    label: 'Opacity',
+                    child: GestureDetector(
+                      onTap: () async {
+                        final n = await _askIn('', opacity * 100, 0, 100);
+                        if (n != null) _setValue(l, 'opacity', [n / 100]);
+                      },
+                      child: Container(
+                        width: 56,
+                        height: 40,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: const Color(0x33000000),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          amOpacityText(opacity),
+                          style: TextStyle(
+                            color: AmColors.w1,
+                            fontSize: _titleScaler.scale(14),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-        ),
-    ],
-  );
+          Expanded(
+            child: AmBlendModeList(
+              mode: l.blending,
+              textScaler: _titleScaler,
+              // dp3.QB: one update per pick, not keyable.
+              onPick: (m) =>
+                  _edit({'op': 'set_blending', 'path': l.path, 'mode': m}),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   // ---- Border & Shadow (fragment_border_and_shadow.xml; re/notes/border-shadow-spec.md) ----
 

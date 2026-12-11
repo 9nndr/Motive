@@ -119,9 +119,15 @@ void main() {
     expect(find.text('box'), findsOneWidget);
     await t.tap(find.byTooltip('Blending & Opacity'));
     await t.pump();
-    await t.tap(find.byTooltip('Edit OPACITY'));
+    // The value box opens the keypad; the text is padded with figure spaces as in AM.
+    await t.tap(find.text('100%'));
     await answer(t, '25');
-    await settle(t, () => shows('25%'));
+    await settle(t, () => shows('\u200725%'));
+    // Opening Darken shows its thumbnails; a pick writes the mode and labels the card.
+    await t.tap(find.text('Darken'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Multiply'));
+    await settle(t, () => find.text('Multiply').evaluate().length == 2);
 
     // Animate rotation: a keyframe at 0, then 90° one frame later with an easing.
     await t.tap(find.byTooltip('Back').first);
@@ -168,6 +174,7 @@ void main() {
     await t.tap(find.text('Export'));
     await settle(t, () => saved != null);
     expect(saved, contains('<opacity value="0.250000" />'));
+    expect(saved, contains('blending="multiply"'));
     expect(saved, contains('e="cubicBezier 0.0 0.0 0.58 1.0"'));
     expect(saved, contains('-90'));
     expect(saved, isNot(contains('.circle')));
