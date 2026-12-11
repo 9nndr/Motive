@@ -2029,6 +2029,31 @@ class _EditorPageState extends State<EditorPage>
     }
   }
 
+  /// The trim row's halves with the playhead off the layer (Df.YB, Df.MZX): Move puts the
+  /// layer's start (playhead before it) or end (after it) at the playhead; Expand stretches
+  /// that edge there, as the trim buttons would.
+  void _toPlayhead(Layer l, {required bool move}) {
+    final now = _msIn(l);
+    final before = now < l.startMs;
+    final span = l.endMs - l.startMs;
+    if (move) {
+      final start = before ? _frameStart(now) : _frameEnd(now) - span;
+      _edit({
+        'op': 'set_timing',
+        'path': l.path,
+        'start_ms': start,
+        'end_ms': start + span,
+      });
+    } else {
+      _edit({
+        'op': 'drag_trim',
+        'path': l.path,
+        'end': !before,
+        'ms': before ? _frameStart(now) : _frameEnd(now),
+      });
+    }
+  }
+
   /// AM's layer menu (uKQ.ySH, preview-layermenu-spec B.2), text rows over the tag row.
   // shortcut: Save to My Elements, the camera's Fit to Composition Area, Convert to Outline and
   // Media Info are not built; Extract Audio shows for any video fill (AM also checks it has a
@@ -2956,6 +2981,14 @@ class _EditorPageState extends State<EditorPage>
                     inRange:
                         _msIn(selected) > selected.startMs &&
                         _msIn(selected) < selected.endMs,
+                    place: _msIn(selected) < selected.startMs
+                        ? -1
+                        : _msIn(selected) > selected.endMs
+                        ? 1
+                        : 0,
+                    onMoveToPlayhead: () => _toPlayhead(selected, move: true),
+                    onExpandToPlayhead: () =>
+                        _toPlayhead(selected, move: false),
                     onTool: (t) => _openTool(selected, t),
                     onTrimStart: () => _edit({
                       'op': 'trim_start',

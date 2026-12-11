@@ -213,7 +213,16 @@ class AmElementPanel extends StatelessWidget {
     required this.onTrimEnd,
     required this.onSplit,
     required this.onNoAudio,
+    this.place = 0,
+    this.onMoveToPlayhead,
+    this.onExpandToPlayhead,
   });
+
+  /// Where the playhead is: -1 before the layer, 0 on it, 1 after it. Off the layer AM swaps
+  /// the three trim buttons for two halves (wGw/Df:1444-1470): before it Move then Expand,
+  /// after it Expand then Move.
+  final int place;
+  final VoidCallback? onMoveToPlayhead, onExpandToPlayhead;
 
   final Layer layer;
 
@@ -259,41 +268,96 @@ class AmElementPanel extends StatelessWidget {
                   ),
                 ),
                 gap,
-                Expanded(
-                  child: _PanelButton(
-                    icon: 'ac_ic_trimleft',
-                    label: null,
-                    tooltip: 'Trim Start',
-                    iconSize: 23,
-                    onPressed: inRange ? onTrimStart : null,
-                    radius: const BorderRadius.horizontal(
-                      left: Radius.circular(4),
+                if (place == 0) ...[
+                  Expanded(
+                    child: _PanelButton(
+                      icon: 'ac_ic_trimleft',
+                      label: null,
+                      tooltip: 'Trim Start',
+                      iconSize: 23,
+                      onPressed: inRange ? onTrimStart : null,
+                      radius: const BorderRadius.horizontal(
+                        left: Radius.circular(4),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 1),
-                Expanded(
-                  child: _PanelButton(
-                    icon: 'ac_ic_split',
-                    label: null,
-                    tooltip: 'Split',
-                    onPressed: inRange ? onSplit : null,
-                    radius: BorderRadius.zero,
-                  ),
-                ),
-                const SizedBox(width: 1),
-                Expanded(
-                  child: _PanelButton(
-                    icon: 'ac_ic_trimright',
-                    label: null,
-                    tooltip: 'Trim End',
-                    iconSize: 23,
-                    onPressed: inRange ? onTrimEnd : null,
-                    radius: const BorderRadius.horizontal(
-                      right: Radius.circular(4),
+                  const SizedBox(width: 1),
+                  Expanded(
+                    child: _PanelButton(
+                      icon: 'ac_ic_split',
+                      label: null,
+                      tooltip: 'Split',
+                      onPressed: inRange ? onSplit : null,
+                      radius: BorderRadius.zero,
                     ),
                   ),
-                ),
+                  const SizedBox(width: 1),
+                  Expanded(
+                    child: _PanelButton(
+                      icon: 'ac_ic_trimright',
+                      label: null,
+                      tooltip: 'Trim End',
+                      iconSize: 23,
+                      onPressed: inRange ? onTrimEnd : null,
+                      radius: const BorderRadius.horizontal(
+                        right: Radius.circular(4),
+                      ),
+                    ),
+                  ),
+                ] else
+                  Expanded(
+                    flex: 3,
+                    child: Row(
+                      children: [
+                        for (final (i, (icon, tip, act))
+                            in (place < 0
+                                    ? [
+                                        (
+                                          'ic_left_move',
+                                          'Move to playhead',
+                                          onMoveToPlayhead,
+                                        ),
+                                        (
+                                          'ic_left_expand',
+                                          'Extend to playhead',
+                                          onExpandToPlayhead,
+                                        ),
+                                      ]
+                                    : [
+                                        (
+                                          'ic_right_expand',
+                                          'Extend to playhead',
+                                          onExpandToPlayhead,
+                                        ),
+                                        (
+                                          'ic_right_move',
+                                          'Move to playhead',
+                                          onMoveToPlayhead,
+                                        ),
+                                      ])
+                                .indexed) ...[
+                          if (i == 1) const SizedBox(width: 1),
+                          Expanded(
+                            child: _PanelButton(
+                              icon: icon,
+                              label: null,
+                              tooltip: tip,
+                              iconSize: 23,
+                              onPressed: act,
+                              radius: BorderRadius.horizontal(
+                                left: i == 0
+                                    ? const Radius.circular(4)
+                                    : Radius.zero,
+                                right: i == 1
+                                    ? const Radius.circular(4)
+                                    : Radius.zero,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
                 gap,
                 Expanded(
                   child: layer.props.containsKey('gain')
