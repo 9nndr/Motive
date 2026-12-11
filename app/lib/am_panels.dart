@@ -24,6 +24,7 @@ enum AmTool {
   effects,
   editShape,
   editPoints,
+  editDrawing,
   editText,
   editGroup,
 }
@@ -450,6 +451,7 @@ class AmElementPanel extends StatelessWidget {
                           'shape' => () => onTool(AmTool.editPoints),
                           'text' => () => onTool(AmTool.editText),
                           'group' => () => onTool(AmTool.editGroup),
+                          'drawing' => () => onTool(AmTool.editDrawing),
                           _ => null,
                         },
                       ),

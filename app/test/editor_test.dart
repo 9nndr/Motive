@@ -593,6 +593,43 @@ void main() {
     );
   }, skip: skip != false);
 
+  testWidgets('draws a freehand stroke with Edit Drawing', (t) async {
+    final kept = <String>[];
+    await open(
+      t,
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect" />',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    await settle(t, () => tip('Add layer'));
+    await t.tap(find.byTooltip('Add layer'));
+    await settle(t, () => shows('Freehand Drawing'));
+    await t.tap(find.text('Freehand Drawing'));
+    await settle(t, () => tip('Brush') && kept.isNotEmpty);
+    expect(kept.last, contains('label="Drawing 1"'));
+    await t.tap(find.byTooltip('Brush'));
+    await t.pump();
+    // One drag on the preview is one stroke with every sample.
+    final view = t.getRect(find.byType(AspectRatio).first);
+    final n = kept.length;
+    final g = await t.startGesture(view.center);
+    for (var i = 0; i < 3; i++) {
+      await g.moveBy(const Offset(10, 5));
+      await t.pump();
+    }
+    await g.up();
+    await settle(t, () => kept.length > n);
+    final stroke = RegExp(r'<stroke [^>]*>').firstMatch(kept.last)![0]!;
+    expect(stroke, contains('type="brush"'));
+    expect(';'.allMatches(stroke).length, 3);
+
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }, skip: skip != false);
+
   testWidgets('selects, moves and opens a layer from the preview', (t) async {
     final kept = <String>[];
     await open(

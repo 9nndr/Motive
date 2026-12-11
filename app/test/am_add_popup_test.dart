@@ -35,6 +35,7 @@ void main() {
               onNull: () {},
               onEmptyGroup: () {},
               onVector: () {},
+              onFreehand: () {},
               listMedia: list,
               onDeviceMedia: (m, audio) => added.add('${m.name} $audio'),
             ),

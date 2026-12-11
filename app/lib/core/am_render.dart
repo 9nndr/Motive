@@ -342,10 +342,14 @@ class Layer {
           Layer(c as Map<String, dynamic>),
       ],
       bookmarks = List<int>.from(j['bookmarks'] as List? ?? const []),
+      strokes = j['strokes'] as int? ?? 0,
       thumbnailMs = j['thumbnail_ms'] as int? ?? -1,
       retime = List<int>.from(j['retime'] as List? ?? const [0, 0]),
       sceneSize = List<int>.from(j['scene_size'] as List? ?? const [0, 0]);
   final List<int> path;
+
+  /// A drawing's stroke count (0 for other layers).
+  final int strokes;
 
   /// A drawn path's contours (empty for other layers); the knots' values are in [props].
   final List<({bool closed, bool exclude, int knots})> outline;

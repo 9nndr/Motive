@@ -277,6 +277,20 @@ pub enum Op {
     },
     /// A drawn path's contours, as Edit Points changes them; see [`PathKnot`].
     SetPath { path: Vec<i64>, contours: Vec<PathContour> },
+    /// AM's Freehand Drawing (pT.sP): "`label` N" with no strokes, centered, timed as
+    /// [`Op::AddShape`].
+    AddDrawing {
+        parent: Vec<i64>,
+        label: String,
+        #[serde(default)]
+        start_ms: Option<i32>,
+        #[serde(default)]
+        end_ms: Option<i32>,
+    },
+    /// Edit Drawing: sets stroke `index` of a drawing, or adds it when `index` is the stroke
+    /// count, so a stroke can grow while the finger moves. `tool` is pen, brush, fill or eraser;
+    /// `points` are `[x, y, pressure]` in layer units.
+    DrawStroke { path: Vec<i64>, index: usize, color: Vec<f32>, width: f32, tool: String, points: Vec<[f32; 3]> },
     /// AM's Object tab Null (pT.bd): "Null N" at the scene's middle, from `start_ms` to `end_ms`.
     AddNull { parent: Vec<i64>, start_ms: i32, end_ms: i32 },
     /// AM's Object tab Camera (pT.NLH): "Camera N" looking at the scene from the distance where
@@ -780,6 +794,34 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             e.fill_color = Keyable::constant(fill);
             e.kind = ElementKind::Shape { live: None, properties: Vec::new(), path: vec![Contour::default()] };
             target.elements.push(e);
+        }
+        Op::AddDrawing { parent, label, start_ms, end_ms } => {
+            let id = max_id(scene) + 1;
+            let target = layers(scene, parent)?;
+            let end_time = target.elements.iter().map(|e| e.end_time).max().filter(|t| *t > 0).unwrap_or(5000);
+            let mut e = new_layer(id, &numbered(&target.elements, label), end_time);
+            timed(&mut e, *start_ms, *end_ms)?;
+            e.transform.location = Keyable::constant([target.width as f32 / 2.0, target.height as f32 / 2.0, 0.0]);
+            e.fill_type = FillType::Intrinsic;
+            e.kind = ElementKind::Drawing(Vec::new());
+            target.elements.push(e);
+        }
+        Op::DrawStroke { path, index, color, width, tool, points } => {
+            let color = Color::from_floats(color).ok_or(format!("bad color {color:?}"))?;
+            let tool = match tool.as_str() {
+                "pen" => DrawingTool::Pen,
+                "brush" => DrawingTool::Brush,
+                "fill" => DrawingTool::Fill,
+                "eraser" => DrawingTool::Eraser,
+                t => return Err(format!("bad tool {t}")),
+            };
+            let ElementKind::Drawing(strokes) = &mut element(scene, path)?.kind else { return Err("not a drawing".into()) };
+            let stroke = Stroke { color, width: *width, tool, points: points.clone() };
+            match strokes.len().cmp(index) {
+                std::cmp::Ordering::Greater => strokes[*index] = stroke,
+                std::cmp::Ordering::Equal => strokes.push(stroke),
+                std::cmp::Ordering::Less => return Err(format!("no stroke {index}")),
+            }
         }
         Op::SetPath { path, contours } => {
             let e = element(scene, path)?;
@@ -1898,6 +1940,9 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                             .into();
                     }
                 }
+                if let ElementKind::Drawing(strokes) = &e.kind {
+                    v["strokes"] = strokes.len().into();
+                }
                 if let ElementKind::Text(t) = &e.kind {
                     let align = match t.align {
                         Align::Left | Align::Justify => "left",
@@ -2012,6 +2057,22 @@ mod tests {
         assert_eq!(p.scene.elements[0].transform.rotation.keyframes[0].value, 3.0);
         p.undo();
         assert_eq!(p.scene, before);
+    }
+
+    #[test]
+    fn freehand_strokes_grow_while_drawn_and_round_trip() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"add_drawing","parent":[],"label":"Drawing","start_ms":100,"end_ms":2100}"#)).unwrap();
+        let stroke = |i: usize, pts: &str| op(&format!(r#"{{"op":"draw_stroke","path":[8],"index":{i},"color":[0,0,1,1],"width":5,"tool":"brush","points":{pts}}}"#));
+        p.apply(&stroke(0, "[[0,0,1]]")).unwrap();
+        p.apply(&stroke(0, "[[0,0,1],[4,2,0.5]]")).unwrap();
+        assert!(p.apply(&stroke(2, "[]")).is_err());
+        assert_eq!(outline(&p.scene, 0.0)[0]["label"], "Drawing 1");
+        assert_eq!(outline(&p.scene, 0.0)[0]["strokes"], 1);
+        let xml = crate::model::write::write_project(&p.scene);
+        let (back, _) = crate::model::read_project(&crate::Document::parse(xml.as_bytes()).unwrap()).unwrap();
+        let ElementKind::Drawing(s) = &back.elements[1].kind else { panic!() };
+        assert_eq!((s[0].tool, s[0].points.clone()), (DrawingTool::Brush, vec![[0.0, 0.0, 1.0], [4.0, 2.0, 0.5]]));
     }
 
     #[test]

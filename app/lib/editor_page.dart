@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'am_add_popup.dart';
 import 'am_blending.dart';
 import 'am_color_picker.dart';
+import 'am_drawing.dart';
 import 'am_fonts.dart';
 import 'am_keypad.dart';
 import 'am_menus.dart';
@@ -96,6 +97,11 @@ String? _clipKind;
 ({String xml, List<int> from, List<String> ids})? _fxClip;
 
 /// AM's liveShapeLockAspect and liveShapeSizeFromCenter, both on by default.
+// Edit Drawing's tool, color and width are app-wide (persist drawingTool, drawingColor,
+// drawingStrokeWidth): pen, opaque blue, 5.
+final _drawTool = AmIntPref('drawing_tool', 0);
+final _drawColor = AmIntPref('drawing_color', 0xff0000ff);
+final _drawWidth = AmIntPref('drawing_stroke_width', 5);
 final _lockAspect = AmPref('live_shape_lock_aspect', true);
 final _sizeFromCenter = AmPref('live_shape_size_from_center', true);
 
@@ -108,6 +114,7 @@ const _toolTitles = {
   AmTool.effects: 'Effects',
   AmTool.editShape: 'Edit Shape',
   AmTool.editPoints: 'Edit Points',
+  AmTool.editDrawing: 'Drawing',
   AmTool.blendingOpacity: 'Blending & Opacity',
 };
 
@@ -295,6 +302,11 @@ class _EditorPageState extends State<EditorPage>
     _lifecycle;
     defaultLayerDuration.ready
         .ignore(); // Read before the first layer is added.
+    Future.wait([_drawTool.ready, _drawColor.ready, _drawWidth.ready]).then((
+      _,
+    ) {
+      if (mounted) setState(() {});
+    });
     _ticker = createTicker(_tick);
     if (_direct) {
       // The app came back from the background with a new surface.
@@ -581,7 +593,10 @@ class _EditorPageState extends State<EditorPage>
     _spoid = false;
   }
 
-  bool get _spoidOn => _spoid && _tool == AmTool.colorFill && _selected != null;
+  bool get _spoidOn =>
+      _spoid &&
+      (_tool == AmTool.colorFill || _tool == AmTool.editDrawing) &&
+      _selected != null;
 
   Future<void> _spoidDown(Offset at) async {
     setState(() => _spoidAt = at);
@@ -604,18 +619,18 @@ class _EditorPageState extends State<EditorPage>
     final y = (at.dy * f.height).floor().clamp(0, f.height - 1);
     final i = (y * f.width + x) * 4;
     // Premultiplied RGB is the color over black, as the preview shows see-through parts.
-    setState(
-      () => _drag = (
-        'fill_color',
-        [f.rgba[i] / 255, f.rgba[i + 1] / 255, f.rgba[i + 2] / 255, 1],
-      ),
-    );
+    final c = [f.rgba[i] / 255, f.rgba[i + 1] / 255, f.rgba[i + 2] / 255, 1.0];
+    if (_tool == AmTool.editDrawing) {
+      setState(() => _drawColor.set(amArgb(c)));
+      return;
+    }
+    setState(() => _drag = ('fill_color', c));
   }
 
   void _spoidUp() {
     final l = _selected == null ? null : _find(_selected!);
     _spoidFrame = null;
-    if (l != null) _dragEnd(l);
+    if (l != null && _tool != AmTool.editDrawing) _dragEnd(l);
   }
 
   /// The selected layer while AM shows its gradient's ends: Color & Fill open on a gradient
@@ -857,6 +872,129 @@ class _EditorPageState extends State<EditorPage>
       _openParams(selected, t);
     }
   }
+
+  // ---- Edit Drawing (wGw/z, re/notes/freehand-spec.md) ----
+
+  /// pT.sP: "Drawing N" with no strokes, then Edit Drawing on it (EA.bd).
+  Future<void> _addFreehand() async {
+    setState(() => _addOpen = false);
+    int top(List<Layer> ls) => ls.fold(
+      0,
+      (m, l) => math.max(m, math.max(l.path.last, top(l.children))),
+    );
+    final id = top(_layers) + 1;
+    await _edit({
+      'op': 'add_drawing',
+      'parent': _scope,
+      'label': 'Drawing',
+      ..._newSpan(),
+    });
+    if (!mounted) return;
+    setState(() {
+      _selected = [..._scope, id];
+      _tool = AmTool.editDrawing;
+    });
+  }
+
+  /// The drawing Edit Drawing paints on (top-level only, as Edit Points).
+  Layer? get _drawingShown {
+    final sel = _selected;
+    if (_tool != AmTool.editDrawing || sel == null || _playing) return null;
+    final l = _find(sel);
+    return l != null && l.kind == 'drawing' && l.path.length == 1 ? l : null;
+  }
+
+  int? _drawPointer;
+  int _drawIndex = 0;
+  List<Layer>? _drawLayers;
+  List<List<double>> _drawPoints = [];
+
+  /// C4044z.cC: the first finger draws one stroke, every sample kept but exact repeats, in
+  /// layer units through the inverse layer matrix; one undo step per stroke.
+  // shortcut: AM maps with the layer's transform at scene time 0 (field cts is never set);
+  // this uses the playhead's, which only differs for a layer with an animated transform.
+  Widget _drawLayer(Widget frame, Layer l, Viewer v) {
+    final m = _handlesOf(l)?['matrix'] as List?;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final k = box.maxWidth / v.width;
+        List<double> local(Offset at, double pressure) {
+          final p = at / k;
+          final o = _unmap(
+            m!,
+            p - Offset((m[4] as num).toDouble(), (m[5] as num).toDouble()),
+          );
+          return [o.dx, o.dy, pressure];
+        }
+
+        void add(Offset at, double pressure) {
+          final p = local(at, pressure);
+          final last = _drawPoints.isEmpty ? null : _drawPoints.last;
+          if (last != null && last[0] == p[0] && last[1] == p[1]) return;
+          _drawPoints.add(p);
+          final points = [..._drawPoints];
+          final tool = amDrawingTools[_drawTool.value.clamp(0, 3)].$1;
+          final index = _drawIndex;
+          _live(
+            () => {
+              'op': 'draw_stroke',
+              'path': l.path,
+              'index': index,
+              'color': amRgba(_drawColor.value),
+              'width': _drawWidth.value.toDouble(),
+              'tool': tool,
+              'points': points,
+            },
+          );
+        }
+
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) {
+            if (_drawPointer != null || m == null) return;
+            _drawPointer = e.pointer;
+            // No new layer list since the last stroke began: it is not counted yet.
+            _drawIndex = identical(_layers, _drawLayers)
+                ? _drawIndex + 1
+                : l.strokes;
+            _drawLayers = _layers;
+            _drawPoints = [];
+            add(e.localPosition, e.pressure);
+          },
+          onPointerMove: (e) {
+            if (e.pointer != _drawPointer || m == null) return;
+            add(e.localPosition, e.pressure);
+          },
+          onPointerUp: (e) => _drawUp(e.pointer),
+          onPointerCancel: (e) => _drawUp(e.pointer),
+          child: frame,
+        );
+      },
+    );
+  }
+
+  void _drawUp(int pointer) {
+    if (pointer != _drawPointer) return;
+    _drawPointer = null;
+    () async {
+      await _closeLive();
+    }();
+  }
+
+  Widget _drawingPanel() => AmDrawingPanel(
+    tool: amDrawingTools[_drawTool.value.clamp(0, 3)].$1,
+    width: _drawWidth.value.toDouble(),
+    onTool: (t) => setState(
+      () => _drawTool.set(amDrawingTools.indexWhere((d) => d.$1 == t)),
+    ),
+    onWidth: (w) => setState(() => _drawWidth.set(w.toInt())),
+    colorPicker: AmColorPicker(
+      color: amRgba(_drawColor.value),
+      onChanged: (c) => setState(() => _drawColor.set(amArgb(c))),
+      spoid: _spoidOn,
+      onSpoid: () => setState(() => _spoid = !_spoid),
+    ),
+  );
 
   // ---- Edit Points (wGw/eiN, re/notes/edit-points-spec.md) ----
 
@@ -1583,11 +1721,7 @@ class _EditorPageState extends State<EditorPage>
     final add = _padAdd && quick;
     _padAdd = false;
     () async {
-      await _liveRun;
-      if (_batchOpen && !_disposed) {
-        _batchOpen = false;
-        await _call((v) => v.batch(false));
-      }
+      await _closeLive();
       if (add && mounted) {
         final cs = _epOutline(l);
         if (cs.isNotEmpty) _epAppend(l, cs[_ep.contour]);
@@ -1920,11 +2054,7 @@ class _EditorPageState extends State<EditorPage>
     if (!_epDragged) return;
     _epDragged = false;
     () async {
-      await _liveRun;
-      if (_batchOpen && !_disposed) {
-        _batchOpen = false;
-        await _call((v) => v.batch(false));
-      }
+      await _closeLive();
     }();
   }
 
@@ -2280,7 +2410,8 @@ class _EditorPageState extends State<EditorPage>
         'group' => AmTool.editGroup,
         'shape' when sel.live => AmTool.editShape,
         'shape' => AmTool.editPoints,
-        _ => null, // Edit Drawing is not built yet.
+        'drawing' => AmTool.editDrawing,
+        _ => null,
       };
       if (tool != null) _openTool(sel, tool);
       return;
@@ -2842,6 +2973,16 @@ class _EditorPageState extends State<EditorPage>
 
   /// Applies the newest of the ops [op] builds, built when its turn comes, into the open undo
   /// batch, and redraws; nothing else (saving, thumbnails) runs until the drag ends.
+  /// Ends the live edits of a gesture as one undo step, kept and shown like any edit.
+  Future<void> _closeLive() async {
+    await _liveRun;
+    if (_batchOpen && !_disposed) {
+      await _edit({'op': 'batch', 'ops': []});
+      _batchOpen = false;
+      await _call((v) => v.batch(false));
+    }
+  }
+
   void _live(Map<String, Object?>? Function() op) {
     _livePending = op;
     _liveRun ??= () async {
@@ -3998,6 +4139,13 @@ class _EditorPageState extends State<EditorPage>
               onParent: (id) =>
                   _edit({'op': 'set_parent', 'path': l.path, 'parent': id}),
             ),
+            (_?, AmTool.editDrawing) => AmDrawingBar(
+              titleScaler: _titleScaler,
+              onBack: () => setState(() {
+                _tool = null;
+                _spoid = false;
+              }),
+            ),
             (_?, AmTool.editPoints) => AmEditPointsBar(
               keyframes: _epKeys,
               titleScaler: _titleScaler,
@@ -4192,6 +4340,8 @@ class _EditorPageState extends State<EditorPage>
                   )
                 : tool == AmTool.editPoints
                 ? _pointsPanel(selected)
+                : tool == AmTool.editDrawing
+                ? _drawingPanel()
                 : _toolPanel(selected, tool, v),
           ),
         if (_addOpen && selected == null)
@@ -4236,6 +4386,7 @@ class _EditorPageState extends State<EditorPage>
                 }
               },
               onVector: _addVector,
+              onFreehand: _addFreehand,
               onNull: () {
                 setState(() => _addOpen = false);
                 _edit({'op': 'add_null', 'parent': _scope, ..._newSpan()});
@@ -4492,6 +4643,8 @@ class _EditorPageState extends State<EditorPage>
                               ? _gradientLayer(_frameView(), _gradientShown!, v)
                               : _shadowDragged != null
                               ? _shadowDragLayer(_frameView(), _shadowDragged!)
+                              : _drawingShown != null
+                              ? _drawLayer(_frameView(), _drawingShown!, v)
                               : _pointsShown != null
                               ? _pointsLayer(_frameView(), _pointsShown!, v)
                               : _handlesShown != null
@@ -4734,7 +4887,7 @@ class _EditorPageState extends State<EditorPage>
         (AmTool.effects, _) => _effectsTab(l),
         (AmTool.editShape, _) => _shapeTab(l),
         // Edit Points has its own panel (_pointsPanel).
-        (AmTool.editPoints, _) => const SizedBox.shrink(),
+        (AmTool.editPoints || AmTool.editDrawing, _) => const SizedBox.shrink(),
         // Opens its own page instead (_editText).
         (AmTool.editText || AmTool.editGroup, _) => const SizedBox(),
         (AmTool.volume, _) => _scalarTab(

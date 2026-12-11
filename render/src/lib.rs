@@ -736,8 +736,12 @@ impl Renderer {
                 continue;
             }
             let e = &holder.elements[i];
-            // A drawn path (Edit Points) gets only its transform; its knots come with the layers.
-            let ElementKind::Shape { live, properties, .. } = &e.kind else { return Ok(serde_json::Value::Null) };
+            // A drawn path (Edit Points) or a drawing (Edit Drawing) gets only its transform.
+            let (live, properties) = match &e.kind {
+                ElementKind::Shape { live, properties, .. } => (live, properties.as_slice()),
+                ElementKind::Drawing(_) => (&None, &[][..]),
+                _ => return Ok(serde_json::Value::Null),
+            };
             let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: n > 0 };
             let env = Env::for_element(e, at.ms, at.root_fphs);
             let mut st = ElState { tv: e.transform.at(&env), fill: e.fill_color.at(&env), disabled: HashMap::new(), text: content(e) };
