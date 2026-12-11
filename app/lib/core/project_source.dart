@@ -32,7 +32,69 @@ abstract interface class ProjectSource {
   /// Let the user choose a project file and read it. Null if they cancel.
   /// The source file is only read, never written.
   Future<PickedProject?> pick();
+
+  /// Downloads the XML export or project package [url] leads to.
+  Future<PickedProject> link(String url);
 }
+
+/// Why a link cannot be imported, in words for the user.
+class LinkFailure implements Exception {
+  LinkFailure(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+/// [url] as a link to the file itself: Google Drive and Dropbox share pages become their
+/// download links. Throws [LinkFailure] for links Motive cannot follow.
+Uri directLink(String url) {
+  final u = Uri.tryParse(url.trim());
+  if (u == null ||
+      !(u.scheme == 'https' || u.scheme == 'http') ||
+      u.host.isEmpty) {
+    throw LinkFailure('Not a web link: $url');
+  }
+  // An AM share page names the package AM uploaded to its public storage; download that.
+  final share = RegExp(
+    r'^/am/share/u/([A-Za-z0-9_-]{1,128})/p/([A-Za-z0-9_-]{1,128})/?$',
+  ).firstMatch(u.path);
+  if (u.host.endsWith('alightcreative.com') && u.path.startsWith('/am/share')) {
+    if (share == null) {
+      throw LinkFailure('Not an Alight Motion project link: $url');
+    }
+    return Uri.parse(
+      'https://firebasestorage.googleapis.com/v0/b/alight-creative.appspot.com/o/'
+      'share%2Fu%2F${share.group(1)}%2Fp%2F${share.group(2)}%2Fprojectfiles.zip?alt=media',
+    );
+  }
+  if (amShortLinks.contains(u.host)) return u.replace(scheme: 'https');
+  if (u.host == 'drive.google.com') {
+    final id =
+        RegExp(r'/file/d/([^/]+)').firstMatch(u.path)?.group(1) ??
+        u.queryParameters['id'];
+    if (id != null) {
+      return Uri.https('drive.google.com', '/uc', {
+        'export': 'download',
+        'id': id,
+      });
+    }
+  }
+  if (u.host.endsWith('dropbox.com')) {
+    return u.replace(queryParameters: {...u.queryParameters, 'dl': '1'});
+  }
+  return u;
+}
+
+/// AM's short links redirect to an alightcreative.com share page.
+const amShortLinks = {
+  'alight.link',
+  'alight.page.link',
+  'alightcreative.page.link',
+  'alight.to',
+};
+
+/// Packages are capped too, so a wrong link cannot fill the phone.
+const maxPackageBytes = 2 * 1024 * 1024 * 1024;
 
 /// System document picker: Storage Access Framework on Android, document picker on iOS.
 class FilePickerSource implements ProjectSource {
@@ -52,7 +114,97 @@ class FilePickerSource implements ProjectSource {
 
   /// A project package carries its media, so it is not held to [maxProjectBytes]; its XML is.
   /// Only the latest package stays unpacked.
-  Future<PickedProject> _unpack(PlatformFile file) async {
+  Future<PickedProject> _unpack(PlatformFile file) =>
+      _unpackStream(file.name, file.readAsByteStream());
+
+  @override
+  Future<PickedProject> link(String url) async {
+    var uri = directLink(url);
+    final c = HttpClient();
+    try {
+      if (amShortLinks.contains(uri.host)) {
+        final r = await (await c.getUrl(uri)).close();
+        await r.drain<void>();
+        final to = r.redirects.isEmpty ? null : r.redirects.last.location;
+        final page = to == null ? null : uri.resolveUri(to);
+        if (page == null || !page.path.startsWith('/am/share')) {
+          throw LinkFailure(
+            'This Alight Motion link does not lead to a shared project.',
+          );
+        }
+        uri = directLink(page.toString());
+      }
+      final r = await (await c.getUrl(uri)).close();
+      if (r.statusCode != 200) {
+        throw LinkFailure('The link answered HTTP ${r.statusCode}.');
+      }
+      if (r.contentLength > maxPackageBytes) {
+        throw LinkFailure('The file is larger than 2 GB.');
+      }
+      // To a file, not memory: a package can be large.
+      final tmp = File(
+        '${(await getTemporaryDirectory()).path}/link-${DateTime.now().microsecondsSinceEpoch}',
+      );
+      try {
+        final sink = tmp.openWrite();
+        var got = 0;
+        try {
+          await for (final chunk in r) {
+            got += chunk.length;
+            if (got > maxPackageBytes) {
+              throw LinkFailure('The file is larger than 2 GB.');
+            }
+            sink.add(chunk);
+          }
+        } finally {
+          await sink.close();
+        }
+        final name = _fileName(r, uri);
+        final raf = await tmp.open();
+        final head = await raf.read(512);
+        await raf.close();
+        // A package is a zip (PK); an export is XML. Anything else is a web page.
+        if (head.length > 4 && head[0] == 0x50 && head[1] == 0x4b) {
+          return await _unpackStream(
+            name.endsWith('.amproj') ? name : '$name.amproj',
+            tmp.openRead(),
+          );
+        }
+        final text = String.fromCharCodes(head).trimLeft().toLowerCase();
+        if (text.startsWith('<?xml') || text.startsWith('<scene')) {
+          if (got > maxProjectBytes) throw ProjectTooLarge(got);
+          return PickedProject(
+            name.endsWith('.xml') ? name : '$name.xml',
+            await tmp.readAsBytes(),
+          );
+        }
+      } finally {
+        if (tmp.existsSync()) await tmp.delete();
+      }
+      throw LinkFailure(
+        'The link leads to a web page, not to an .xml or .amproj file. Use a direct '
+        'download link.',
+      );
+    } on SocketException catch (e) {
+      throw LinkFailure('Could not reach ${uri.host}: ${e.message}');
+    } finally {
+      c.close();
+    }
+  }
+
+  static String _fileName(HttpClientResponse r, Uri uri) {
+    final cd = r.headers.value('content-disposition') ?? '';
+    final m = RegExp("filename\\*?=(?:UTF-8'')?\"?([^\";]+)\"?").firstMatch(cd);
+    if (m != null) return Uri.decodeComponent(m.group(1)!);
+    final last = uri.pathSegments.where((s) => s.isNotEmpty).lastOrNull;
+    return last ?? 'project';
+  }
+
+  /// Only the latest package stays unpacked.
+  static Future<PickedProject> _unpackStream(
+    String name,
+    Stream<List<int>> data,
+  ) async {
     final root = Directory('${(await getTemporaryDirectory()).path}/packages');
     if (root.existsSync()) await root.delete(recursive: true);
     final dir = Directory(
@@ -61,12 +213,12 @@ class FilePickerSource implements ProjectSource {
     await dir.create(recursive: true);
     final copy = File('${dir.path}/package.amproj');
     final sink = copy.openWrite();
-    await sink.addStream(file.readAsByteStream());
+    await sink.addStream(data);
     await sink.close();
     final media = '${dir.path}/media';
     final xml = await unpackPackage(copy.path, media);
     await copy.delete();
-    return PickedProject(file.name, xml, mediaDir: media);
+    return PickedProject(name, xml, mediaDir: media);
   }
 }
 

@@ -249,7 +249,23 @@ class _ProjectsPageState extends State<ProjectsPage> {
     }
   }
 
-  Future<void> _open() => _import(widget.source.pick, asTemplate: true);
+  /// The Import card: a link to an XML export or project package, or a file on the phone.
+  Future<void> _open() async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (_) => const _ImportDialog(),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == _ImportDialog.file) {
+      await _import(widget.source.pick, asTemplate: true);
+      return;
+    }
+    setState(() {
+      _busy = 'Downloading…';
+      _failure = null;
+    });
+    await _import(() => widget.source.link(choice), asTemplate: true);
+  }
 
   /// AM's create-project sheet: an empty project, opened in the editor at once as AM does.
   Future<void> _create() async {
@@ -300,6 +316,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
       return added.last;
     } on InspectFailure catch (e) {
       _fail('Not a readable Alight Motion XML export: $e');
+    } on LinkFailure catch (e) {
+      _fail(e.message);
     } on ProjectTooLarge catch (e) {
       _fail(e.toString());
     } catch (e) {
@@ -1727,7 +1745,7 @@ class _UploadCard extends StatelessWidget {
         children: [
           const AmIcon('ic_xml_upload', width: 64, height: 64),
           const SizedBox(width: 10),
-          Expanded(child: Text('Upload XML file', style: _sg(18, _b, 24))),
+          Expanded(child: Text('Import project', style: _sg(18, _b, 24))),
           TextButton(
             onPressed: onUpload,
             style: TextButton.styleFrom(
@@ -1738,7 +1756,7 @@ class _UploadCard extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 20),
               textStyle: _sg(18, _b, 24),
             ),
-            child: const Text('Upload'),
+            child: const Text('Import'),
           ),
         ],
       ),
@@ -2150,4 +2168,77 @@ class _AboutPageState extends State<AboutPage> {
       ),
     );
   }
+}
+
+/// Import: paste a link to an .xml or .amproj file, or choose one on the phone. Pops the link,
+/// [file], or null.
+class _ImportDialog extends StatefulWidget {
+  const _ImportDialog();
+
+  static const file = '\u0000file';
+
+  @override
+  State<_ImportDialog> createState() => _ImportDialogState();
+}
+
+class _ImportDialogState extends State<_ImportDialog> {
+  final _link = TextEditingController();
+
+  @override
+  void dispose() {
+    _link.dispose();
+    super.dispose();
+  }
+
+  void _go() {
+    final url = _link.text.trim();
+    if (url.isNotEmpty) Navigator.of(context).pop(url);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    backgroundColor: Colors.white,
+    surfaceTintColor: Colors.transparent,
+    title: Text('Import project', style: _sg(20, _b, 26)),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Paste a link to a project package (.amproj) or an XML export, or choose a '
+          'file on this phone.',
+          style: _sg(14, _r, 19, color: _H.detailText),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _link,
+          autofocus: true,
+          keyboardType: TextInputType.url,
+          textInputAction: TextInputAction.go,
+          onSubmitted: (_) => _go(),
+          onChanged: (_) => setState(() {}),
+          style: _sg(15, _r, 20),
+          decoration: const InputDecoration(
+            hintText: 'https://',
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(_ImportDialog.file),
+        child: const Text('Choose File'),
+      ),
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: _link.text.trim().isEmpty ? null : _go,
+        child: const Text('Import'),
+      ),
+    ],
+  );
 }

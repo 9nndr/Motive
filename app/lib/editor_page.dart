@@ -432,9 +432,10 @@ class _EditorPageState extends State<EditorPage>
     _viewer?.stop();
   }
 
-  void _seek(int ms) {
+  /// [pastEnd]: AM's ruler tap goes to bookmarks after the last layer too.
+  void _seek(int ms, {bool pastEnd = false}) {
     if (_playing) _stopPlay();
-    _show(ms.clamp(0, _endMs));
+    _show(pastEnd ? math.max(0, ms) : ms.clamp(0, _endMs));
   }
 
   void _tick(Duration elapsed) {
@@ -2955,6 +2956,7 @@ class _EditorPageState extends State<EditorPage>
                 onBookmarkMenu: _bookmarkMenu,
                 selected: selected,
                 onSeek: (ms) => _seek(ms + base),
+                onSeekBookmark: (ms) => _seek(ms + base, pastEnd: true),
                 multi: _multi,
                 onMulti: (set) => setState(() {
                   _multi = set;

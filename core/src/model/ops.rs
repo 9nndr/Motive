@@ -1293,10 +1293,26 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             let e = element(scene, path)?;
             for part in parts {
                 match part.as_str() {
-                    "color_fill" => {
-                        (e.fill_color, e.gradient, e.fill_type) =
-                            (from.fill_color.clone(), from.gradient.clone(), from.fill_type);
+                    // Jry/nfj:209-233: a media fill (an image or video layer) carries its
+                    // file to shapes and text; an intrinsic fill only goes to drawings and groups.
+                    "color_fill" if has_fill(&e.kind) => {
+                        let media = |k: &ElementKind| matches!(k, ElementKind::Shape { .. } | ElementKind::Text(_));
+                        let intrinsic = |k: &ElementKind| matches!(k, ElementKind::Drawing(_) | ElementKind::Nested { .. });
+                        let (to_media, from_media) = (media(&e.kind), media(&from.kind));
+                        let (copy, with_media) = match from.fill_type {
+                            FillType::Media => (to_media, true),
+                            FillType::Intrinsic => (intrinsic(&e.kind), false),
+                            _ => (true, to_media && from_media),
+                        };
+                        if copy {
+                            (e.fill_color, e.gradient, e.fill_type) =
+                                (from.fill_color.clone(), from.gradient.clone(), from.fill_type);
+                            if with_media {
+                                (e.fill_image, e.fill_video) = (from.fill_image.clone(), from.fill_video.clone());
+                            }
+                        }
                     }
+                    "color_fill" => {}
                     "border_shadow" => {
                         (e.borders, e.stroke, e.shadow) = (from.borders.clone(), from.stroke.clone(), from.shadow.clone());
                     }
@@ -1386,6 +1402,11 @@ fn set_params(props: &mut Vec<Property>, params: &[EffectParam]) -> R<()> {
         }
     }
     Ok(())
+}
+
+/// AM's hasFillColor: every type but audio, camera and null objects.
+fn has_fill(k: &ElementKind) -> bool {
+    !matches!(k, ElementKind::Audio | ElementKind::Camera(_) | ElementKind::NullObject)
 }
 
 /// The layer at `path` as a small project of its own, for [`Op::Paste`] and [`Op::PasteStyle`];
@@ -2347,6 +2368,13 @@ mod tests {
         let style = copy_xml(&p.scene, &[8]).unwrap();
         p.apply(&Op::PasteStyle { path: vec![9], xml: style, parts: vec!["blending_opacity".into(), "speed".into()] })
             .unwrap();
+        // An image layer's Color & Fill carries the picture to another shape.
+        element(&mut p.scene, &[8]).unwrap().fill_image = Some("amproj:a.jpg".into());
+        element(&mut p.scene, &[8]).unwrap().fill_type = FillType::Media;
+        let style = copy_xml(&p.scene, &[8]).unwrap();
+        p.apply(&Op::PasteStyle { path: vec![9], xml: style, parts: vec!["color_fill".into()] }).unwrap();
+        let b = element(&mut p.scene, &[9]).unwrap();
+        assert_eq!((b.fill_type, b.fill_image.as_deref()), (FillType::Media, Some("amproj:a.jpg")));
         p.apply(&op(r#"{"op":"batch","ops":[{"op":"set_hidden","path":[8],"hidden":true},{"op":"remove","path":[9]}]}"#))
             .unwrap();
         assert!(p.apply(&op(r#"{"op":"batch","ops":[{"op":"remove","path":[8]},{"op":"remove","path":[99]}]}"#)).is_err());

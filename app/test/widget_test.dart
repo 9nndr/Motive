@@ -16,14 +16,18 @@ class FakeSource implements ProjectSource {
   Future<PickedProject?> Function() next;
   @override
   Future<PickedProject?> pick() => next();
+
+  @override
+  Future<PickedProject> link(String url) async =>
+      PickedProject('linked.xml', Uint8List.fromList('<scene/>'.codeUnits));
 }
 
 /// The demo scene; its templateLink is read from [bytes], as the core would.
 Inspection sample([Uint8List? bytes]) => Inspection({
   'scene': {
-    'template_link': RegExp(r'templateLink="([^"]*)"')
-        .firstMatch(String.fromCharCodes(bytes ?? Uint8List(0)))
-        ?.group(1),
+    'template_link': RegExp(
+      r'templateLink="([^"]*)"',
+    ).firstMatch(String.fromCharCodes(bytes ?? Uint8List(0)))?.group(1),
     'title': 'demo',
     'width': '1080',
     'height': '1920',
@@ -86,6 +90,15 @@ class MemoryStore implements ProjectStore {
   Future<void> keepThumbnail(StoredProject p, Uint8List png) async {}
 }
 
+/// The Import card's file path: Import, then Choose File in its dialog.
+Future<void> chooseFile(WidgetTester t) async {
+  await t.tap(find.text('Import'));
+  await t.pump();
+  await t.pump(const Duration(milliseconds: 300));
+  await t.tap(find.text('Choose File'));
+  await t.pump();
+}
+
 Future<void> pump(
   WidgetTester t,
   ProjectSource source,
@@ -111,7 +124,7 @@ void main() {
       (b) async => sample(b),
     );
     expect(find.text('No projects... yet!'), findsOneWidget);
-    await t.tap(find.text('Upload'));
+    await chooseFile(t);
     await t.pumpAndSettle();
     // AM's project card: title, ratio, resolution, file size, frame rate, duration.
     for (final text in ['demo', '9:16', '1080p', '8b', '60fps', '00:00:02']) {
@@ -122,9 +135,9 @@ void main() {
 
   testWidgets('cancel keeps the empty state', (t) async {
     await pump(t, FakeSource(() async => null), (b) async => sample(b));
-    await t.tap(find.text('Upload'));
+    await chooseFile(t);
     await t.pumpAndSettle();
-    expect(find.text('Upload'), findsOneWidget);
+    expect(find.text('Import'), findsOneWidget);
   });
 
   testWidgets('parse failure shows the reason and a retry', (t) async {
@@ -133,13 +146,13 @@ void main() {
       FakeSource(() async => PickedProject('bad.xml', bytes)),
       (_) async => throw InspectFailure('DOCTYPE declarations are not allowed'),
     );
-    await t.tap(find.text('Upload'));
+    await chooseFile(t);
     await t.pumpAndSettle();
     expect(
       find.textContaining('DOCTYPE declarations are not allowed'),
       findsOneWidget,
     );
-    expect(find.text('Upload'), findsOneWidget);
+    expect(find.text('Import'), findsOneWidget);
   });
 
   testWidgets('too large file is refused before parsing', (t) async {
@@ -148,7 +161,7 @@ void main() {
       FakeSource(() async => throw ProjectTooLarge(maxProjectBytes + 1)),
       (_) async => fail('must not parse'),
     );
-    await t.tap(find.text('Upload'));
+    await chooseFile(t);
     await t.pumpAndSettle();
     expect(find.textContaining('the limit is'), findsOneWidget);
   });
@@ -159,7 +172,7 @@ void main() {
       FakeSource(() async => PickedProject('slow.xml', bytes)),
       (b) => Future.delayed(const Duration(seconds: 1), () => sample(b)),
     );
-    await t.tap(find.text('Upload'));
+    await chooseFile(t);
     await t.pump();
     expect(find.text('Reading slow.xml…'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
@@ -181,7 +194,7 @@ void main() {
         thumbnailer: (_, _) async => image!.clone(),
       ),
     );
-    await t.tap(find.text('Upload'));
+    await chooseFile(t);
     await t.pumpAndSettle();
     expect(find.byType(RawImage), findsOneWidget);
   });
@@ -196,7 +209,7 @@ void main() {
         opener: (_, _) => opened.future,
       ),
     );
-    await t.tap(find.text('Upload'));
+    await chooseFile(t);
     await t.pumpAndSettle();
     await t.tap(find.text('demo'));
     await t.pump();
@@ -301,7 +314,7 @@ void main() {
       (b) async => sample(b),
       store: store,
     );
-    await t.tap(find.text('Upload'));
+    await chooseFile(t);
     await t.pumpAndSettle();
     // AM's import: the original under Your Templates, an editable copy under Projects.
     expect(store.projects.values.map(String.fromCharCodes), [
@@ -397,5 +410,49 @@ void main() {
       '<scene title="n" w="1"/>',
     );
     expect(longDate(DateTime(2026, 12, 11)), 'December 11, 2026');
+  });
+
+  testWidgets('imports a project from a pasted link', (t) async {
+    final store = MemoryStore();
+    await pump(
+      t,
+      FakeSource(() async => null),
+      (b) async => sample(b),
+      store: store,
+    );
+    await t.tap(find.text('Import'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    await t.enterText(find.byType(TextField), 'https://example.com/a.xml');
+    await t.pump();
+    await t.tap(find.widgetWithText(FilledButton, 'Import'));
+    await t.pumpAndSettle();
+    expect(store.projects, hasLength(2), reason: 'the original and its copy');
+  });
+
+  test('turns share pages into download links and refuses AM share links', () {
+    expect(
+      directLink(
+        'https://drive.google.com/file/d/ABC/view?usp=sharing',
+      ).toString(),
+      'https://drive.google.com/uc?export=download&id=ABC',
+    );
+    expect(
+      directLink(
+        'https://www.dropbox.com/s/x/a.amproj?dl=0',
+      ).queryParameters['dl'],
+      '1',
+    );
+    expect(
+      directLink('https://alightcreative.com/am/share/u/U1/p/P-2').toString(),
+      'https://firebasestorage.googleapis.com/v0/b/alight-creative.appspot.com/o/'
+      'share%2Fu%2FU1%2Fp%2FP-2%2Fprojectfiles.zip?alt=media',
+    );
+    expect(directLink('http://alight.link/abc').scheme, 'https');
+    expect(
+      () => directLink('https://alightcreative.com/am/share/x'),
+      throwsA(isA<LinkFailure>()),
+    );
+    expect(() => directLink('not a link'), throwsA(isA<LinkFailure>()));
   });
 }

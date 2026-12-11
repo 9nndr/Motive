@@ -100,6 +100,7 @@ class AmTimeline extends StatefulWidget {
     this.thumbs = const {},
     this.bookmarks = const [],
     this.onToggleBookmark,
+    this.onSeekBookmark,
     this.onBookmarkMenu,
     required this.selected,
     required this.onSeek,
@@ -124,6 +125,9 @@ class AmTimeline extends StatefulWidget {
   /// AM's playheadTouchZone: a tap adds or removes the bookmark at the playhead, a long press
   /// opens its menu at the given global position.
   final VoidCallback? onToggleBookmark;
+
+  /// A ruler tap's jump to a bookmark, which may lie after the end; defaults to [onSeek].
+  final ValueChanged<int>? onSeekBookmark;
   final ValueChanged<Offset>? onBookmarkMenu;
   final Layer? selected;
   final ValueChanged<int> onSeek;
@@ -152,6 +156,9 @@ class AmTimeline extends StatefulWidget {
 class _AmTimelineState extends State<AmTimeline> {
   double _zoom = 1;
   double _scrollY = 0;
+
+  /// The layer list's scroll while one layer is open, and the visible track height.
+  double _listScrollY = 0, _viewH = 0;
 
   // One gesture: pans lock to the first direction moved, two fingers zoom.
   Axis? _lock;
@@ -414,7 +421,24 @@ class _AmTimelineState extends State<AmTimeline> {
   @override
   void didUpdateWidget(AmTimeline old) {
     super.didUpdateWidget(old);
-    if (old.selected?.id != widget.selected?.id) _scrollY = 0;
+    if (old.selected?.id == widget.selected?.id) return;
+    if (old.selected == null) _listScrollY = _scrollY;
+    final back = widget.selected == null && old.selected != null;
+    if (!back) {
+      _scrollY = 0;
+      return;
+    }
+    // Back to the list where it was; scroll only if the closed layer's row is wholly out of view.
+    final i = widget.layers.indexWhere((l) => l.id == old.selected!.id);
+    var y = _listScrollY;
+    if (i >= 0 && ((i + 1) * _rowHeight <= y || i * _rowHeight >= y + _viewH)) {
+      y = i * _rowHeight;
+    }
+    final max = math.max(
+      0.0,
+      widget.layers.length * _rowHeight - _viewH + _addRoom,
+    );
+    _scrollY = y.clamp(0, max);
   }
 
   void _onScaleStart(ScaleStartDetails d) {
@@ -470,12 +494,13 @@ class _AmTimelineState extends State<AmTimeline> {
   /// the next bookmark on the right half or the previous one on the left half.
   void _onRulerTap(double dx, double width) {
     final marks = widget.bookmarks;
+    final seek = widget.onSeekBookmark ?? widget.onSeek;
     if (marks.isEmpty) return;
     final at = widget.ms + (dx - width / 2) * 1000 / _pps;
     final near = marks.reduce(
       (a, b) => (a - at).abs() <= (b - at).abs() ? a : b,
     );
-    if ((near - at).abs() * _pps / 1000 < 21) return widget.onSeek(near);
+    if ((near - at).abs() * _pps / 1000 < 21) return seek(near);
     final ms = widget.ms;
     final pick = dx > width / 2
         ? marks
@@ -484,7 +509,7 @@ class _AmTimelineState extends State<AmTimeline> {
         : marks
               .where((m) => m < ms)
               .fold<int?>(null, (a, m) => a == null || m > a ? m : a);
-    if (pick != null) widget.onSeek(pick);
+    if (pick != null) seek(pick);
   }
 
   /// `TimeKt.roundToFrame`: the middle of the frame [ms] falls in.
@@ -499,6 +524,7 @@ class _AmTimelineState extends State<AmTimeline> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final w = box.maxWidth, h = box.maxHeight;
+      _viewH = h - _rulerHeight;
       final rows = _rows;
       final selected = widget.selected != null;
       final here = _frameMid(widget.ms);
@@ -697,11 +723,12 @@ class _Header extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final thumb = switch (layer.kind) {
-      'audio' => 'ac_ic_track_music',
-      'null' => 'ic_null_sm',
-      'camera' => 'ic_camera_outline_sm',
-      _ => null,
+    // uwn: these keep their own dp size (CENTER_INSIDE never scales up).
+    final (thumb, tw, th) = switch (layer.kind) {
+      'audio' => ('ac_ic_track_music', 9.0, 10.0),
+      'null' => ('ic_null_sm', 16.0, 16.0),
+      'camera' => ('ic_camera_outline_sm', 19.0, 18.0),
+      _ => (null, 0.0, 0.0),
     };
     return Stack(
       children: [
@@ -728,7 +755,7 @@ class _Header extends StatelessWidget {
             child: Opacity(
               opacity: layer.hidden ? 0.6 : 1,
               child: thumb != null
-                  ? AmIcon(thumb)
+                  ? Center(child: AmIcon(thumb, width: tw, height: th))
                   : RawImage(image: picture, fit: BoxFit.contain),
             ),
           ),
@@ -1008,6 +1035,8 @@ class _RulerPainter extends CustomPainter {
       int mid(int t) => ((t * fphs ~/ 100000) * 100000 + 50000) ~/ fphs;
       final rounded = mid(ms);
       for (final b in bookmarks) {
+        // Like the ticks, AM draws no bookmark after the end, though a ruler tap reaches it.
+        if (b > durationMs) continue;
         final x = (mid(b) - rounded) * pps / 1000 + w / 2;
         if (x < -4 || x > w + 4) continue;
         canvas.drawRect(
