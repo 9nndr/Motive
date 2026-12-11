@@ -42,6 +42,11 @@ PY
 # does not extract them to disk.
 mkdir -p "$dst/thumb"
 unzip -q -o -j "$(ls "$root"/re/apk/*/base.apk | tail -1)" 'assets/effects/thumb/*' -d "$dst/thumb"
+# AM's font catalog (res/raw/fontdb.json) and the Font Browser's bundled previews
+# (assets/fontthumb), outside effects/ so the app does not extract them to disk.
+cp "$root/re/res-out/res/raw/fontdb.json" "$dst/fontdb.json"
+mkdir -p "$dst/fontthumb"
+cp "$root"/re/res-out/assets/fontthumb/*.webp "$dst/fontthumb/"
 # Fonts text layers name (AM's default Roboto); see render/src/text.rs `font_file`.
 mkdir -p "$dst/fonts"
 cp "$src/fonts"/*.ttf "$dst/fonts/"

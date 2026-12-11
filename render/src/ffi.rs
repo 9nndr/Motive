@@ -505,6 +505,30 @@ fn preview_scene(v: &Inner) -> std::borrow::Cow<'_, am_core::model::scene::Scene
     std::borrow::Cow::Owned(scene)
 }
 
+/// Makes the font file at `path` the one the renderer uses for `name` (what
+/// `text::font_file` gives for a font id), for fonts downloaded or imported after opening.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `name` and `path` are null or
+/// NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_add_font(viewer: *mut Viewer, name: *const c_char, path: *const c_char) -> *mut c_char {
+    if viewer.is_null() || name.is_null() || path.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let (mut v, name, path) = unsafe {
+        (lock(viewer), CStr::from_ptr(name).to_string_lossy().into_owned(), CStr::from_ptr(path).to_string_lossy().into_owned())
+    };
+    to_c(match std::fs::read(&path) {
+        Ok(bytes) => {
+            v.assets.fonts.insert(name, bytes);
+            json!({ "ok": true })
+        }
+        Err(e) => error(format!("cannot read {path}: {e}")),
+    })
+}
+
 /// Sets the Solo mode: `mode` 0 normal, 1 solo, 2 half opacity, for the main scene layers
 /// `ids` (a JSON array).
 ///

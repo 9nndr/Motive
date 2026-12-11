@@ -33,6 +33,8 @@ flutter:
     - assets/am/effects/textures/
     - assets/am/shapes/
     - assets/am/thumb/
+    - assets/am/fontdb.json
+    - assets/am/fontthumb/
     - assets/am/fonts/
     # AM's own icons, converted by tools/am_icons.py (git-ignored).
     - assets/am/icons/

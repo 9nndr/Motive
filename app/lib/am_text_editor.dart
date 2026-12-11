@@ -3,6 +3,8 @@
 import 'package:flutter/material.dart';
 
 import 'am_editor_bars.dart';
+import 'am_font_browser.dart';
+import 'am_fonts.dart';
 import 'am_ui.dart';
 
 typedef TextStyleValues = ({
@@ -10,9 +12,10 @@ typedef TextStyleValues = ({
   double size,
   String align,
   List<double> color,
+  String font,
 });
 
-/// [askNumber] and [askColor] are the editor's own dialogs; [font] is shown, not changed.
+/// [askNumber] and [askColor] are the editor's own dialogs; [font] is the layer's font id.
 Future<TextStyleValues?> showTextEditor(
   BuildContext context, {
   required TextStyleValues start,
@@ -41,6 +44,8 @@ class _TextEditorState extends State<_TextEditor> {
   late double _size = widget.start.size;
   late String _align = widget.start.align;
   late List<double> _color = widget.start.color;
+  late String _font = widget.font;
+  bool _fontsOpen = false;
 
   @override
   void dispose() {
@@ -54,9 +59,6 @@ class _TextEditorState extends State<_TextEditor> {
   @override
   Widget build(BuildContext context) {
     final [r, g, b, a] = _color.length == 4 ? _color : [1.0, 1.0, 1.0, 1.0];
-    // `googlefonts?name=Roboto&weight=400` shows as Roboto.
-    final font =
-        Uri.tryParse('x:${widget.font}')?.queryParameters['name'] ?? 'Roboto';
     const text = TextStyle(color: AmColors.w1);
     return Scaffold(
       backgroundColor: AmColors.a10,
@@ -86,9 +88,26 @@ class _TextEditorState extends State<_TextEditor> {
                     color: AmColors.w1,
                     onPressed: () => setState(() => _align = _next[_align]!),
                   ),
-                  // shortcut: only the bundled Roboto renders; a font browser needs font downloads.
+                  // fontSpinner: the font's name drawn in that font; a tap opens the font strip.
                   Expanded(
-                    child: Text(font, style: text, textAlign: TextAlign.center),
+                    child: Tooltip(
+                      message: 'Font',
+                      child: InkWell(
+                        onTap: () => setState(() => _fontsOpen = !_fontsOpen),
+                        child: Row(
+                          children: [
+                            Expanded(child: FontName(_font, size: 16)),
+                            AmIcon(
+                              _fontsOpen
+                                  ? 'ac_dropdown_indicator_solid_up'
+                                  : 'ac_dropdown_indicator_solid',
+                              color: _fontsOpen ? AmColors.y1 : AmColors.w1,
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                   Tooltip(
                     message: 'Text size',
@@ -150,11 +169,20 @@ class _TextEditorState extends State<_TextEditor> {
                       size: _size,
                       align: _align,
                       color: _color,
+                      font: _font,
                     )),
                   ),
                 ],
               ),
             ),
+            if (_fontsOpen)
+              FontStrip(
+                current: _font,
+                onPick: (id) {
+                  setState(() => _font = id);
+                  FontPrefs.used(id);
+                },
+              ),
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.all(16),

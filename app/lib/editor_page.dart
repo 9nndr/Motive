@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'am_add_popup.dart';
 import 'am_blending.dart';
 import 'am_color_picker.dart';
+import 'am_fonts.dart';
 import 'am_menus.dart';
 import 'am_multiselect.dart';
 import 'am_effect_browser.dart';
@@ -509,6 +510,7 @@ class _EditorPageState extends State<EditorPage>
           _presented = true;
           _skipped = skipped;
           _layers = layers;
+          _ensureFonts();
           if (_selected != null && _find(_selected!) == null) _deselect();
           if (_scope.isNotEmpty && _find(_scope) == null) _scope = const [];
           _error = null;
@@ -2029,6 +2031,89 @@ class _EditorPageState extends State<EditorPage>
     }
   }
 
+  // ---- Fonts of text layers (re/notes/fonts-spec.md 3) ----
+
+  /// Font ids already asked for, so each downloads and registers once per editor.
+  final _fontsAsked = <String>{};
+  bool _missingShown = false;
+
+  /// Every text layer's font is downloaded (or read from the imported fonts) and handed to the
+  /// renderer, which then redraws. Fonts Motive does not know get AM's Missing Fonts dialog,
+  /// once per editor (EditActivity.obV).
+  void _ensureFonts() {
+    final ids = <String>{};
+    void walk(List<Layer> ls) {
+      for (final l in ls) {
+        if (l.text?['font'] case final String f when f.isNotEmpty) ids.add(f);
+        walk(l.children);
+      }
+    }
+
+    walk(_layers);
+    final fresh = ids.difference(_fontsAsked);
+    if (fresh.isEmpty) return;
+    _fontsAsked.addAll(fresh);
+    () async {
+      final missing = <String>[];
+      final Set<String> imported, catalog;
+      try {
+        imported = {for (final f in await importedFonts()) f.name};
+        catalog = {for (final f in await fontCatalog()) f.name};
+      } catch (e) {
+        _fontsAsked.removeAll(fresh);
+        return; // No font folder or catalog to read: the text renders as Roboto.
+      }
+      for (final id in fresh) {
+        final p = parseFontId(id);
+        final known =
+            p != null &&
+            (p.imported
+                ? imported.contains(p.family)
+                : catalog.contains(p.family));
+        if (!known) {
+          missing.add(
+            p == null ? id : fontDisplayName(p.family, p.weight, p.italic),
+          );
+          continue;
+        }
+        // AM's own Roboto 400 is bundled with the renderer.
+        if (fontFileName(id) == 'Roboto-400.ttf') continue;
+        try {
+          final f = await fontFile(id);
+          if (_disposed) return;
+          _viewer?.addFont(fontFileName(id), f.path);
+          _show(_ms);
+        } catch (e) {
+          // A known font that fails to download only renders as Roboto, as in AM.
+          _fontsAsked.remove(id);
+          _message(
+            'Could not load the font ${fontDisplayName(p.family, p.weight, p.italic)}: $e',
+          );
+        }
+      }
+      if (missing.isNotEmpty && !_missingShown && mounted) {
+        _missingShown = true;
+        await showDialog<void>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: const Text('Missing Fonts'),
+            content: Text(
+              'This project uses fonts that are not installed in Motive or on your '
+              'device. Some text layers may render incorrectly.\n\nMissing Fonts:\n\n'
+              '${missing.map((m) => '• $m').join('\n')}',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(c).pop(),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+      }
+    }();
+  }
+
   /// The trim row's halves with the playhead off the layer (Df.YB, Df.MZX): Move puts the
   /// layer's start (playhead before it) or end (after it) at the playhead; Expand stretches
   /// that edge there, as the trim buttons would.
@@ -2613,6 +2698,7 @@ class _EditorPageState extends State<EditorPage>
         size: (t?['size'] as num?)?.toDouble() ?? 18,
         align: t?['align'] as String? ?? 'left',
         color: l == null ? [1.0, 1.0, 1.0, 1.0] : _value(l, 'fill_color'),
+        font: t?['font'] as String? ?? 'googlefonts?name=Roboto&weight=400',
       ),
       font: t?['font'] as String? ?? 'googlefonts?name=Roboto&weight=400',
       askNumber: _askNumber,
@@ -2629,6 +2715,7 @@ class _EditorPageState extends State<EditorPage>
         'size': picked.size,
         'align': picked.align,
         'color': picked.color,
+        'font': picked.font,
       });
       return;
     }
@@ -2642,6 +2729,7 @@ class _EditorPageState extends State<EditorPage>
           'content': picked.content,
           'size': picked.size,
           'align': picked.align,
+          'font': picked.font,
         },
         if (state != null)
           {

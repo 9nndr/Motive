@@ -181,9 +181,19 @@ pub enum Op {
         start_ms: Option<i32>,
         #[serde(default)]
         end_ms: Option<i32>,
+        #[serde(default)]
+        font: Option<String>,
     },
     /// A text layer's content, size (AM points) and alignment (`left`, `center`, `right`).
-    SetText { path: Vec<i64>, content: Option<String>, size: Option<f32>, align: Option<String> },
+    /// `font` is AM's font id (`googlefonts?name=Roboto&weight=400`, `imported?name=a.ttf`).
+    SetText {
+        path: Vec<i64>,
+        content: Option<String>,
+        size: Option<f32>,
+        align: Option<String>,
+        #[serde(default)]
+        font: Option<String>,
+    },
     /// Multiplies every scale keyframe by `by` (Flip: -1 on one axis; Fit and Fill; a pinch,
     /// TransformKt.scaledBy). With `about`, every location keyframe also scales about that
     /// point by the same factors, as a pinch scales about its focus. A camera's field of view
@@ -734,7 +744,7 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             }
             target.elements.push(e);
         }
-        Op::AddText { parent, content, size, align, color, start_ms, end_ms } => {
+        Op::AddText { parent, content, size, align, color, start_ms, end_ms, font } => {
             let id = max_id(scene) + 1;
             let target = layers(scene, parent)?;
             let end_time = target.elements.iter().map(|e| e.end_time).max().filter(|t| *t > 0).unwrap_or(5000);
@@ -754,10 +764,13 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             }
             target.elements.push(e);
             let path: Vec<i64> = parent.iter().copied().chain([id]).collect();
-            apply(scene, &Op::SetText { path, content: None, size: *size, align: align.clone() })?;
+            apply(scene, &Op::SetText { path, content: None, size: *size, align: align.clone(), font: font.clone() })?;
         }
-        Op::SetText { path, content, size, align } => {
+        Op::SetText { path, content, size, align, font } => {
             let ElementKind::Text(t) = &mut element(scene, path)?.kind else { return Err("not a text layer".into()) };
+            if let Some(f) = font {
+                t.font = f.clone();
+            }
             if let Some(c) = content {
                 t.content = c.clone();
             }

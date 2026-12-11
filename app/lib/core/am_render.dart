@@ -91,6 +91,11 @@ final _selection = _lib
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Int64),
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int)
     >('am_viewer_selection');
+final _addFont = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>)
+    >('am_viewer_add_font');
 final _hits = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Float, Float, Int64),
@@ -545,6 +550,18 @@ class Viewer {
         malloc.free(p);
       }
     });
+  }
+
+  /// Gives the renderer the font file at [path] under [name] (the file name it looks a font
+  /// id up by); later frames use it.
+  void addFont(String name, String path) {
+    final n = name.toNativeUtf8(), p = path.toNativeUtf8();
+    try {
+      _take(_addFont(Pointer.fromAddress(_address), n, p));
+    } finally {
+      malloc.free(n);
+      malloc.free(p);
+    }
   }
 
   /// AM's view-mode Solo (preview only): [mode] 0 normal, 1 only [ids] shown, 2 [ids] at half
