@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motive/am_settings.dart';
+import 'package:motive/am_transform.dart';
 import 'package:motive/core/am_render.dart';
 import 'package:motive/editor_page.dart';
 import 'package:motive/media_import.dart';
@@ -133,10 +134,10 @@ void main() {
     await settle(t, () => tip('Remove keyframe'));
     await t.tap(find.byTooltip('Next frame'));
     await settle(t, () => tip('Add keyframe'));
-    await t.tap(find.byTooltip('Edit ROTATION'));
+    // A tap on the dial opens the keypad, which counts counter-clockwise as the dial does.
+    await t.tap(find.byType(AmRotateView));
     await answer(t, '90');
-    await settle(t, () => shows('90°'));
-    expect(find.byTooltip('Remove keyframe'), findsOneWidget);
+    await settle(t, () => tip('Remove keyframe'));
     await t.tap(find.byTooltip('Easing'));
     await t.pumpAndSettle();
     await t.tap(find.text('Ease out').last);
@@ -168,6 +169,7 @@ void main() {
     await settle(t, () => saved != null);
     expect(saved, contains('<opacity value="0.250000" />'));
     expect(saved, contains('e="cubicBezier 0.0 0.0 0.58 1.0"'));
+    expect(saved, contains('-90'));
     expect(saved, isNot(contains('.circle')));
     expect(find.text('Saved t.xml'), findsOneWidget);
 

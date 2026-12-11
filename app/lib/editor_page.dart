@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -16,6 +17,7 @@ import 'am_editor_bars.dart';
 import 'am_panels.dart';
 import 'am_settings.dart';
 import 'am_text_editor.dart';
+import 'am_transform.dart';
 import 'am_timeline.dart';
 import 'am_ui.dart';
 import 'new_project.dart';
@@ -81,17 +83,6 @@ const _toolTabs = {
   AmTool.volume: [AmSettingTab('ac_ic_audio', 'Volume', 'gain')],
   AmTool.effects: [AmSettingTab('ac_ic_effects', 'Effects', '')],
   AmTool.editShape: [AmSettingTab('ac_add_shape', 'Edit Shape', '')],
-};
-
-/// What Reset puts back, for the values with one plain default.
-const _defaults = {
-  'pivot': [0.0, 0.0],
-  'scale': [1.0, 1.0],
-  'skew': [0.0, 0.0],
-  'rotation': [0.0],
-  'opacity': [1.0],
-  'speed': [1.0],
-  'gain': [1.0],
 };
 
 /// The copied layer, kept across projects while the app runs, as AM's clipboard is.
@@ -207,6 +198,21 @@ class _EditorPageState extends State<EditorPage>
 
   // A value being dragged on a trackpad: shown at once, applied as one edit when the drag ends.
   (String, List<double>)? _drag;
+
+  // Live edits while a Move & Transform drag runs, in one undo batch as AM's are: the newest
+  // waits while one is applied, and the batch opens with the first.
+  bool _batchOpen = false;
+  Future<void>? _liveRun;
+  Map<String, Object?>? Function()? _livePending;
+
+  // Move & Transform: the Z box group is active (else X and Y), the Move tab shows its Pivot
+  // alt tab, the value when a trackpad touch began, how far the pivot drag has moved the
+  // location so far, and the snap guides over the preview.
+  bool _zGroup = false, _pivotTab = false;
+  List<double>? _padBase;
+  List<double> _pivotShift = const [0, 0];
+  List<AmGuide> _guides = const [];
+  final _boxesKey = GlobalKey();
 
   // AM's eyedropper (editmode_spoid): the color under its loupe, where the loupe sits as a
   // share of the frame, and the frame it reads, rendered when a touch starts.
@@ -570,8 +576,9 @@ class _EditorPageState extends State<EditorPage>
     return sel.length == 1 && l?.fill['type'] == 'gradient' ? l : null;
   }
 
-  /// The selected layer's bounds for its gradient ends, read once per layer tree.
-  List<double>? _gradBounds(Layer l) {
+  /// [l]'s bounds (AM's boundsAtTime) at the playhead, read once per layer tree: its gradient
+  /// ends sit on them and Scale shows their size.
+  List<double>? _boundsOf(Layer l) {
     final g = _gradBox, layers = _layers;
     if (g == null || !identical(g.$1, layers) || !_samePath(g.$2, l.path)) {
       _gradBox = (
@@ -1007,6 +1014,24 @@ class _EditorPageState extends State<EditorPage>
   double _t(Layer l) =>
       (_msIn(l) - l.startMs) / (l.endMs - l.startMs).clamp(1, 1 << 31);
 
+  /// The keyframe whose easing the easing button edits: the one at the playhead, else the
+  /// last one before it (the first if none is), or -1 with fewer than two keyframes.
+  int _easeKey(Layer l, PropState state) {
+    if (state.keys.length < 2) return -1;
+    final here = _keyHere(l, state);
+    if (here >= 0) return here;
+    final t = _t(l);
+    var best = -1;
+    for (final (i, k) in state.keys.indexed) {
+      if (k.t <= t && (best < 0 || k.t > state.keys[best].t)) best = i;
+    }
+    if (best >= 0) return best;
+    for (final (i, k) in state.keys.indexed) {
+      if (best < 0 || k.t < state.keys[best].t) best = i;
+    }
+    return best;
+  }
+
   /// The keyframe of [state] within half a frame of the playhead, or -1.
   int _keyHere(Layer l, PropState state) {
     if (!state.keyed) return -1;
@@ -1022,16 +1047,56 @@ class _EditorPageState extends State<EditorPage>
   }
 
   void _setValue(Layer l, String prop, List<double> value) {
+    final op = _valueOp(l, prop, value);
+    if (op != null) _edit(op);
+  }
+
+  Map<String, Object?>? _valueOp(Layer l, String prop, List<double> value) {
     final state = l.props[prop];
-    if (state == null) return;
+    if (state == null) return null;
     final here = _keyHere(l, state);
-    _edit({
+    return {
       'op': 'set_value',
       'path': l.path,
       'prop': prop,
       'value': value,
       'at': here >= 0 ? state.keys[here].t : _t(l),
-    });
+    };
+  }
+
+  /// Shows [value] at once and applies it to the preview inside the drag's undo batch.
+  void _dragTo(Layer l, String prop, List<double> value) {
+    setState(() => _drag = (prop, value));
+    _live(() => _valueOp(l, prop, value));
+  }
+
+  /// Applies the newest of the ops [op] builds, built when its turn comes, into the open undo
+  /// batch, and redraws; nothing else (saving, thumbnails) runs until the drag ends.
+  void _live(Map<String, Object?>? Function() op) {
+    _livePending = op;
+    _liveRun ??= () async {
+      try {
+        if (!_batchOpen) {
+          _batchOpen = true;
+          await _call((v) => v.batch(true));
+        }
+        while (!_disposed) {
+          final next = _livePending;
+          if (next == null) break;
+          _livePending = null;
+          final o = next();
+          if (o == null) continue;
+          try {
+            await _call((v) => v.apply(o));
+          } on RenderFailure {
+            continue;
+          }
+          if (!_disposed) _show(_ms.clamp(0, _endMs));
+        }
+      } finally {
+        _liveRun = null;
+      }
+    }();
   }
 
   /// Keys [props] together: the first decides, as AM's tools key all their values at once.
@@ -1198,24 +1263,18 @@ class _EditorPageState extends State<EditorPage>
     });
   }
 
-  void _dragBy(Layer l, String prop, List<double> delta) {
-    final base = _value(l, prop);
-    if (base.isEmpty) return;
-    setState(() {
-      _drag = (
-        prop,
-        [
-          for (var i = 0; i < base.length; i++)
-            base[i] + (i < delta.length ? delta[i] : 0),
-        ],
-      );
-    });
-  }
-
   void _dragEnd(Layer l) {
     final d = _drag;
     if (d == null) return;
-    _setValue(l, d.$1, d.$2);
+    final op = _valueOp(l, d.$1, d.$2);
+    () async {
+      await _liveRun;
+      if (op != null) await _edit(op);
+      if (_batchOpen && !_disposed) {
+        _batchOpen = false;
+        await _call((v) => v.batch(false));
+      }
+    }();
     // The dragged value stays shown until the edit's layers arrive.
     Future<void>.delayed(const Duration(milliseconds: 300), () {
       if (mounted && identical(_drag, d)) setState(() => _drag = null);
@@ -1664,6 +1723,8 @@ class _EditorPageState extends State<EditorPage>
                         _tab = 0;
                         _border = null;
                         _effect = null;
+                        _zGroup = false;
+                        _pivotTab = false;
                       });
                       if (t == AmTool.effects || t == AmTool.editShape) {
                         _openParams(selected, t);
@@ -1734,6 +1795,42 @@ class _EditorPageState extends State<EditorPage>
           filterQuality: _pixel ? FilterQuality.none : FilterQuality.medium,
         );
 
+  /// Move & Transform's marks over the frame: the snap guides of a trackpad drag, the location
+  /// points (SER: full on the Move and Pivot tabs, as a hint on the others) and, on the Pivot
+  /// tab (editmode_pivot, hidden while dragging), the pivot at location + pivot.
+  // shortcut: only for layers at the top level, as the gradient ends; the path line between
+  // keyframe points is left out.
+  CustomPainter? _tfOverlay(Viewer v) {
+    final sel = _selected;
+    if (_tool != AmTool.moveTransform || sel == null || sel.length != 1) {
+      return null;
+    }
+    final l = _find(sel);
+    if (l == null) return null;
+    Offset? pivot;
+    if (_pivotTab && _tab == 0 && _drag?.$1 != 'pivot') {
+      final loc = _value(l, 'location'), p = _value(l, 'pivot');
+      if (loc.length >= 2 && p.length >= 2) {
+        pivot = Offset(loc[0] + p[0], loc[1] + p[1]);
+      }
+    }
+    final loc = l.props['location'];
+    final values = loc != null && loc.keyed
+        ? [for (final k in loc.keys) k.value]
+        : [_value(l, 'location')];
+    final points = [
+      for (final v in values)
+        if (v case [final x, final y, ...]) Offset(x, y),
+    ];
+    return _TransformMarks(
+      _guides,
+      points,
+      _tab == 0 ? pivot : null,
+      _tab != 0,
+      v.width.toDouble(),
+    );
+  }
+
   /// The eyedropper's loupe (ic_spoid_preview, spoid_preview_radius 25 dp) over the frame,
   /// following the finger.
   Widget _spoidLayer(Widget frame) => LayoutBuilder(
@@ -1770,7 +1867,7 @@ class _EditorPageState extends State<EditorPage>
   // shortcut: the end moves live and the gradient is applied when the finger lifts; AM redraws
   // the gradient while dragging. Upgrade with live preview edits.
   Widget _gradientLayer(Widget frame, Layer l, Viewer v) {
-    final b = _gradBounds(l);
+    final b = _boundsOf(l);
     if (b == null) return frame;
     final g = l.fill['gradient'] as Map<String, dynamic>;
     final ends =
@@ -1881,14 +1978,17 @@ class _EditorPageState extends State<EditorPage>
                         child: CircularProgressIndicator(color: AmColors.y1),
                       )
                     : CustomPaint(
-                        foregroundPainter: _grid ? const _ThirdsGrid() : null,
-                        child: _spoidOn
-                            ? _spoidLayer(_frameView())
-                            : _gradientShown != null
-                            ? _gradientLayer(_frameView(), _gradientShown!, v)
-                            : _shadowDragged != null
-                            ? _shadowDragLayer(_frameView(), _shadowDragged!)
-                            : _frameView(),
+                        foregroundPainter: _tfOverlay(v),
+                        child: CustomPaint(
+                          foregroundPainter: _grid ? const _ThirdsGrid() : null,
+                          child: _spoidOn
+                              ? _spoidLayer(_frameView())
+                              : _gradientShown != null
+                              ? _gradientLayer(_frameView(), _gradientShown!, v)
+                              : _shadowDragged != null
+                              ? _shadowDragLayer(_frameView(), _shadowDragged!)
+                              : _frameView(),
+                        ),
                       ),
               ),
             ),
@@ -1984,16 +2084,31 @@ class _EditorPageState extends State<EditorPage>
     if (tool == AmTool.borderShadow && !l.edges.containsKey('stroke')) {
       tabs = tabs.sublist(1);
     }
+    if (tool == AmTool.moveTransform) {
+      tabs = [
+        // mP: tapping the active Move tab swaps in its alt tab, Pivot.
+        if (_pivotTab)
+          const AmSettingTab('ac_ic_move_pivot', 'Pivot', 'pivot')
+        else
+          tabs[0],
+        // A camera has no Skew tab.
+        ...tabs.sublist(1, l.kind == 'camera' ? 3 : 4),
+      ];
+    }
     final tab = _tab.clamp(0, tabs.length - 1);
     final props = _keyProps(l, tabs[tab]);
     final state = props.isEmpty ? null : l.props[props.first];
     final here = state == null ? -1 : _keyHere(l, state);
-    final prop = tabs[tab].prop;
     final copied = _copiedValues;
     return AmSettingsFrame(
       tabs: tabs,
       tab: tab,
       onTab: (i) => setState(() {
+        if (tool == AmTool.moveTransform && i == 0 && tab == 0) {
+          _pivotTab = !_pivotTab;
+        } else {
+          _pivotTab = false;
+        }
         _tab = i;
         _border = null;
         _endPicker = null;
@@ -2015,26 +2130,39 @@ class _EditorPageState extends State<EditorPage>
             })
           : () => _toggleKeyframes(l, props),
       easing:
-          here >= 0 && !(tool == AmTool.colorFill && l.fill['type'] != 'color')
-          ? state!.keys[here].easing
+          state != null &&
+              _easeKey(l, state) >= 0 &&
+              !(tool == AmTool.colorFill && l.fill['type'] != 'color')
+          ? state.keys[_easeKey(l, state)].easing
           : null,
       onEasing: (e) => _edit({
         'op': 'batch',
         'ops': [
           for (final p in props)
-            if (l.props[p] case final s? when _keyHere(l, s) >= 0)
+            if (l.props[p] case final s? when _easeKey(l, s) >= 0)
               {
                 'op': 'set_easing',
                 'path': l.path,
                 'prop': p,
-                'index': _keyHere(l, s),
+                'index': _easeKey(l, s),
                 'easing': e,
               },
         ],
       }),
-      // shortcut: AM's own items here are Reset Location/Pivot/Rotation/Scale/Skew/Transform
-      // (Move & Transform) and copy/paste/duplicate/reset (Effects); these are stand-ins.
-      more: tool != AmTool.moveTransform && tool != AmTool.effects
+      // Lk.pY: the tab's own reset, then Reset Transform.
+      // shortcut: Effects' items (copy/paste/duplicate/reset in AM) are stand-ins.
+      more: tool == AmTool.moveTransform
+          ? [
+              switch (tabs[tab].prop) {
+                'location' => ('Reset Location', 'location'),
+                'pivot' => ('Reset Pivot Point', 'pivot'),
+                'rotation' => ('Reset Rotation', 'rotation'),
+                'scale' => ('Reset Scale', 'scale'),
+                _ => ('Reset Skew', 'skew'),
+              },
+              ('Reset Transform', 'transform'),
+            ].map((e) => (e.$1, () => _resetTransform(l, e.$2))).toList()
+          : tool != AmTool.effects
           ? null
           : [
               if (props.isNotEmpty)
@@ -2048,31 +2176,13 @@ class _EditorPageState extends State<EditorPage>
                   'Paste values',
                   () => _setValues(l, {for (final p in props) p: copied[p]!}),
                 ),
-              if (_defaults[prop] case final d?)
-                ('Reset', () => _setValue(l, prop, d)),
-              if (prop == 'location')
-                (
-                  'Reset',
-                  () => _setValue(l, prop, [v.width / 2, v.height / 2, 0]),
-                ),
             ],
-      child: switch ((tool, tab)) {
-        (AmTool.moveTransform, 0) => _moveTab(l, v),
-        (AmTool.moveTransform, 1) => _numberTab(
-          l,
-          'rotation',
-          ['ROTATION'],
-          '°',
-          0.5,
-        ),
-        (AmTool.moveTransform, 2) => _scaleTab(l),
-        (AmTool.moveTransform, _) => _numberTab(
-          l,
-          'skew',
-          ['X SKEW', 'Y SKEW'],
-          '°',
-          0.5,
-        ),
+      child: switch ((tool, tabs[tab].prop)) {
+        (AmTool.moveTransform, 'location') => _moveTab(l, v),
+        (AmTool.moveTransform, 'pivot') => _pivotPad(l),
+        (AmTool.moveTransform, 'rotation') => _rotateTab(l),
+        (AmTool.moveTransform, 'scale') => _scaleTab(l),
+        (AmTool.moveTransform, _) => _skewTab(l),
         (AmTool.colorFill, _) => _colorTab(l),
         // fragment_border_and_shadow's root is A9 over the frame's sub-panel color.
         (AmTool.borderShadow, _) => ColoredBox(
@@ -2083,7 +2193,7 @@ class _EditorPageState extends State<EditorPage>
             _ => _shadowTab(l),
           },
         ),
-        (AmTool.blendingOpacity, 0) => _opacityTab(l),
+        (AmTool.blendingOpacity, 'opacity') when tab == 0 => _opacityTab(l),
         (AmTool.blendingOpacity, _) => _blendTab(l),
         (AmTool.speed, _) => _scalarTab(
           l,
@@ -2113,79 +2223,524 @@ class _EditorPageState extends State<EditorPage>
     );
   }
 
-  // Swiping moves the layer by scene pixels: the screen's width in dp spans the scene's width.
+  // ---- Move & Transform (wGw.Lk) ----
+
+  /// A value box of fragment_move_transform: 63 × 25 dp on S9, text centred, its caption
+  /// (6 dp, P6) under it. [side] rounds only the left (-1) or right (1) end, as X and Y join.
+  Widget _tfBox(
+    String text,
+    String caption,
+    Color color,
+    VoidCallback onTap, {
+    int side = 0,
+    double size = 14,
+  }) {
+    final r = BorderRadius.horizontal(
+      left: Radius.circular(side <= 0 ? 5 : 0),
+      right: Radius.circular(side >= 0 ? 5 : 0),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Material(
+          color: AmColors.s9,
+          borderRadius: r,
+          child: InkWell(
+            borderRadius: r,
+            onTap: onTap,
+            child: SizedBox(
+              width: 63,
+              height: 25,
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    text,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: _titleScaler.scale(size),
+                      color: color,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        Text(
+          caption,
+          style: const TextStyle(fontSize: 6, color: amP6, height: 1.3),
+        ),
+      ],
+    );
+  }
+
+  /// The trackpad's touch began: the value it moves from.
+  void _padStart(Layer l, String prop) {
+    _padBase = _value(l, prop);
+    _pivotShift = const [0, 0];
+  }
+
+  static const _farthest = 9999999.0;
+
+  /// Lk.Ex: where a moved layer snaps on X and Y, as offsets from where the touch began: the
+  /// scene's middle, its own other keyframes, and each other shown layer's location and edges.
+  // shortcut: camera and parent transforms are left out of the targets and the drag.
+  Future<List<AmSnap>> _moveSnaps(Layer l, Viewer v) async {
+    final loc = _value(l, 'location');
+    if (loc.length < 2) return const [];
+    final parent = l.path.sublist(0, l.path.length - 1);
+    final siblings = parent.isEmpty
+        ? _layers
+        : _find(parent)?.children ?? const <Layer>[];
+    final ms = _msIn(l), at = _ms;
+    // shortcut: inside a group the middle should be the group scene's; the outline has no
+    // group sizes yet.
+    final w = v.width.toDouble(), h = v.height.toDouble();
+    AmSnap x(double to, double from, {bool screen = false}) =>
+        AmSnap(false, to - from, AmGuide(false, to, screen: screen));
+    AmSnap y(double to, double from, {bool screen = false}) =>
+        AmSnap(true, to - from, AmGuide(true, to, screen: screen));
+    final snaps = [
+      x(w / 2, loc[0], screen: true),
+      y(h / 2, loc[1], screen: true),
+    ];
+    final state = l.props['location']!;
+    final here = _keyHere(l, state);
+    for (final (i, k) in state.keys.indexed) {
+      if (i != here && k.value.length >= 2) {
+        snaps
+          ..add(x(k.value[0], loc[0]))
+          ..add(y(k.value[1], loc[1]));
+      }
+    }
+    Future<List<double>?> bounds(Layer o) => _call(
+      (v) => v.bounds(o.path, at),
+    ).then<List<double>?>((b) => b, onError: (_) => null);
+    final mine = await bounds(l);
+    for (final o in siblings) {
+      if (_samePath(o.path, l.path) || o.hidden || o.kind == 'audio') continue;
+      if (ms < o.startMs || ms > o.endMs) continue;
+      final ol = o.props['location']?.value ?? const [];
+      if (ol.length >= 2) {
+        snaps
+          ..add(x(ol[0], loc[0]))
+          ..add(y(ol[1], loc[1]));
+      }
+      final ob = await bounds(o);
+      if (ob == null || mine == null) continue;
+      snaps.addAll([
+        x(ob[0], mine[0]),
+        x(ob[2], mine[2]),
+        x(ob[0], mine[2]),
+        x(ob[2], mine[0]),
+        y(ob[1], mine[1]),
+        y(ob[3], mine[3]),
+        y(ob[1], mine[3]),
+        y(ob[3], mine[1]),
+      ]);
+    }
+    return snaps;
+  }
+
+  /// Lk.PS: Z snaps to 0 and to the other shown layers' Z, on the trackpad's Y map.
+  // AM writes Z as z - offset but builds the snaps as target - z, so a snap away from 0 lands on
+  // the mirror of its target; kept as AM has it.
+  List<AmSnap> _zSnaps(Layer l) {
+    final z = _value(l, 'location').elementAtOrNull(2) ?? 0;
+    final parent = l.path.sublist(0, l.path.length - 1);
+    final siblings = parent.isEmpty
+        ? _layers
+        : _find(parent)?.children ?? const <Layer>[];
+    final ms = _msIn(l);
+    return [
+      AmSnap(true, 0 - z, const AmGuide(true, 0, screen: true)),
+      for (final o in siblings)
+        if (!_samePath(o.path, l.path) &&
+            !o.hidden &&
+            o.kind != 'audio' &&
+            ms >= o.startMs &&
+            ms <= o.endMs)
+          if (o.props['location']?.value.elementAtOrNull(2) case final oz?)
+            AmSnap(true, oz - z, AmGuide(true, oz)),
+    ];
+  }
+
   Widget _moveTab(Layer l, Viewer v) {
     final value = _value(l, 'location');
-    String f(int i) => i < value.length ? _number(value[i], 1) : '';
-    final perDp = v.width / MediaQuery.sizeOf(context).width;
-    return AmTrackpad(
-      guide: 'Swipe here to move layer',
-      onPan: (d) => _dragBy(l, 'location', [d.dx * perDp, d.dy * perDp]),
-      onPanEnd: () => _dragEnd(l),
-      top: AmValueBoxes(
-        groups: [
-          [('X', f(0)), ('Y', f(1))],
-          [('Z', f(2))],
+    String f(int i) => i < value.length ? value[i].toStringAsFixed(2) : '';
+    // A box of the active group opens the keypad there; one of the other group activates its own.
+    void tap(int n) async {
+      final z = n == 2;
+      if (z != _zGroup) return setState(() => _zGroup = z);
+      if (n >= value.length) return;
+      final x = await _askNumber(['X', 'Y', 'Z'][n], value[n]);
+      if (x == null) return;
+      _setValue(
+        l,
+        'location',
+        [...value]..[n] = x.clamp(-_farthest, _farthest),
+      );
+    }
+
+    final xy = _zGroup ? AmColors.w1 : AmColors.y1;
+    return AmControlPad(
+      passThrough: _boxesKey,
+      onStart: () => _padStart(l, 'location'),
+      snaps: () async => _zGroup ? _zSnaps(l) : await _moveSnaps(l, v),
+      onGuides: (g) => setState(() => _guides = g),
+      onMove: (o) {
+        final b = _padBase;
+        if (b == null || b.length < 3) return;
+        _dragTo(
+          l,
+          'location',
+          _zGroup
+              ? [b[0], b[1], (b[2] - o.dy).clamp(-_farthest, _farthest)]
+              : [
+                  (b[0] + o.dx).clamp(-_farthest, _farthest),
+                  (b[1] + o.dy).clamp(-_farthest, _farthest),
+                  b[2],
+                ],
+        );
+      },
+      onEnd: () => _dragEnd(l),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: _zGroup
+                ? AmPadGuide(
+                    fontSize: _titleScaler.scale(14),
+                    text: 'Swipe here to adjust Z position',
+                    zArrows: true,
+                  )
+                : AmPadGuide(
+                    fontSize: _titleScaler.scale(14),
+                    text: 'Swipe here to move layer',
+                  ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 6,
+            child: Center(
+              child: Row(
+                key: _boxesKey,
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _tfBox(f(0), 'X', xy, () => tap(0), side: -1, size: 10),
+                  _tfBox(f(1), 'Y', xy, () => tap(1), side: 1, size: 10),
+                  const SizedBox(width: 7),
+                  _tfBox(
+                    f(2),
+                    'Z',
+                    _zGroup ? AmColors.y1 : AmColors.w1,
+                    () => tap(2),
+                    size: 10,
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
-        onEdit: (g, i) async {
-          final n = g == 0 ? i : 2;
-          if (n >= value.length) return;
-          final x = await _askNumber(['X', 'Y', 'Z'][n], value[n]);
-          if (x != null) _setValue(l, 'location', [...value]..[n] = x);
-        },
       ),
     );
   }
 
-  Widget _scaleTab(Layer l) {
-    final value = _value(l, 'scale');
-    String f(int i) => i < value.length ? '${_number(value[i] * 100, 1)}%' : '';
-    return AmTrackpad(
-      guide: 'Swipe here to scale layer',
-      onPan: (d) => _dragBy(l, 'scale', [d.dx * 0.005, d.dx * 0.005]),
-      onPanEnd: () => _dragEnd(l),
-      top: AmValueBoxes(
-        groups: [
-          [('WIDTH', f(0)), ('HEIGHT', f(1))],
+  /// The Pivot alt tab (Lk.oCs): the pivot follows the finger, turned into the layer's frame,
+  /// and the location moves on every keyframe so the layer stays where it is.
+  Widget _pivotPad(Layer l) => AmControlPad(
+    onStart: () => _padStart(l, 'pivot'),
+    snaps: () async {
+      final p = _value(l, 'pivot'), loc = _value(l, 'location');
+      if (p.length < 2 || loc.length < 2) return const [];
+      final b = await _call(
+        (v) => v.bounds(l.path, _ms),
+      ).then<List<double>?>((b) => b, onError: (_) => null);
+      return [
+        AmSnap(false, -p[0], AmGuide(false, loc[0])),
+        AmSnap(true, -p[1], AmGuide(true, loc[1])),
+        if (b != null) ...[
+          AmSnap(false, b[0] - loc[0] - p[0], AmGuide(false, b[0])),
+          AmSnap(false, b[2] - loc[0] - p[0], AmGuide(false, b[2])),
+          AmSnap(true, b[1] - loc[1] - p[1], AmGuide(true, b[1])),
+          AmSnap(true, b[3] - loc[1] - p[1], AmGuide(true, b[3])),
         ],
-        onEdit: (_, i) async {
-          if (i >= value.length) return;
-          final x = await _askNumber(
-            ['Width (%)', 'Height (%)'][i],
-            value[i] * 100,
-          );
-          if (x != null) _setValue(l, 'scale', [...value]..[i] = x / 100);
-        },
-      ),
-    );
-  }
-
-  /// A trackpad that changes [prop] by [perDp] for each dp swiped sideways (and down, for a
-  /// second component).
-  Widget _numberTab(
-    Layer l,
-    String prop,
-    List<String> captions,
-    String unit,
-    double perDp,
-  ) {
-    final value = _value(l, prop);
-    return AmTrackpad(
-      guide: 'Swipe here to adjust',
-      onPan: (d) => _dragBy(l, prop, [d.dx * perDp, d.dy * perDp]),
-      onPanEnd: () => _dragEnd(l),
-      top: AmValueBoxes(
-        groups: [
-          [
-            for (var i = 0; i < captions.length && i < value.length; i++)
-              (captions[i], '${_number(value[i], 1)}$unit'),
+      ];
+    },
+    onGuides: (g) => setState(() => _guides = g),
+    onMove: (o) {
+      final b = _padBase;
+      final rot = _value(l, 'rotation').firstOrNull ?? 0;
+      final sc = _value(l, 'scale'), sk = _value(l, 'skew');
+      if (b == null || b.length < 2 || sc.length < 2 || sk.length < 2) return;
+      final a = -rot * math.pi / 180;
+      final dp = Offset(
+        o.dx * math.cos(a) - o.dy * math.sin(a),
+        o.dx * math.sin(a) + o.dy * math.cos(a),
+      );
+      // M(old)(0) - M(new)(0) = A·dp - dp, A being rotate · scale · skew.
+      final k = Offset(dp.dx + sk[0] * dp.dy, sk[1] * dp.dx + dp.dy);
+      final s2 = Offset(k.dx * sc[0], k.dy * sc[1]);
+      final r = rot * math.pi / 180;
+      final ad = Offset(
+        s2.dx * math.cos(r) - s2.dy * math.sin(r),
+        s2.dx * math.sin(r) + s2.dy * math.cos(r),
+      );
+      final shift = [ad.dx - dp.dx, ad.dy - dp.dy];
+      final pivot = [b[0] + dp.dx, b[1] + dp.dy];
+      setState(() => _drag = ('pivot', pivot));
+      _live(() {
+        final by = [shift[0] - _pivotShift[0], shift[1] - _pivotShift[1]];
+        _pivotShift = shift;
+        return {
+          'op': 'batch',
+          'ops': [
+            ?_valueOp(l, 'pivot', pivot),
+            {
+              'op': 'translate',
+              'path': l.path,
+              'by': [...by, 0.0],
+            },
           ],
-        ],
-        onEdit: (_, i) async {
-          final x = await _askNumber(captions[i], value[i]);
-          if (x != null) _setValue(l, prop, [...value]..[i] = x);
-        },
-      ),
+        };
+      });
+    },
+    onEnd: () => _dragEnd(l),
+    child: AmPadGuide(
+      fontSize: _titleScaler.scale(14),
+      text: 'Swipe here to move pivot point',
+    ),
+  );
+
+  Widget _rotateTab(Layer l) {
+    final r = _value(l, 'rotation').firstOrNull ?? 0;
+    return AmRotateView(
+      angle: r,
+      onStart: () {},
+      onAngle: (a) => _dragTo(l, 'rotation', [a]),
+      onEnd: () => _dragEnd(l),
+      // The keypad takes the angle counter-clockwise, as the dial shows it.
+      onTap: () async {
+        final x = await _askIn('Rotation', -r, -3600000, 3600000);
+        if (x != null) _setValue(l, 'rotation', [-x]);
+      },
+    );
+  }
+
+  Future<void> _resetTransform(Layer l, String part) =>
+      _edit({'op': 'reset_transform', 'path': l.path, 'part': part});
+
+  /// The Scale tab: the layer's width and height (its bounds), the link button, and one spinner
+  /// for both sides while they are linked, else one for each.
+  // shortcut: the spinners' snap ticks at other layers' sizes, the size-match guides, the 120 ms
+  // swap animation and a camera's view angle are left out.
+  Widget _scaleTab(Layer l) {
+    final b = _boundsOf(l);
+    final w = b == null ? 0.0 : b[2] - b[0], h = b == null ? 0.0 : b[3] - b[1];
+    final lock = l.lockAspect;
+    final scale = _value(l, 'scale');
+    void ask(bool height) async {
+      if (b == null || scale.length < 2) return;
+      final old = height ? h : w;
+      final n = await _askIn(height ? 'Height' : 'Width', old, 0, 999999);
+      if (n == null || old == 0) return;
+      final d = n - old;
+      if (!lock) {
+        final i = height ? 1 : 0;
+        final next = [...scale]
+          ..[i] = scale[i] * math.max(1e-7, (d + old) / old);
+        return _setValue(l, 'scale', next);
+      }
+      final larger = math.max(w, h);
+      final ratio = old == larger ? 1.0 : larger / math.min(w, h);
+      final f = (d * ratio + larger).roundToDouble() / larger;
+      _setValue(l, 'scale', [scale[0] * f, scale[1] * f]);
+    }
+
+    // RmT/MB: a spin works from the scale, value and size of when the finger went down, kept
+    // in _padBase as [sx, sy, value, w, h].
+    Widget spinner(
+      int value,
+      Color needle,
+      List<double> Function(int delta, List<double> s0) next,
+    ) => AmValueSpinner(
+      value: value,
+      min: 0,
+      max: 999999,
+      tickSpacing: 5,
+      inset: 9,
+      snapped: true,
+      needle: needle,
+      onStart: () => _padBase = [...scale, value.toDouble(), w, h],
+      onChanged: (v) {
+        final s0 = _padBase;
+        if (s0 == null || s0.length < 5) return;
+        _dragTo(l, 'scale', next(v - s0[2].round(), s0));
+      },
+      onEnd: () => _dragEnd(l),
+    );
+
+    final larger = math.max(w, h);
+    return Stack(
+      children: [
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 15,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _tfBox(
+                b == null ? '' : w.toStringAsFixed(1),
+                'Width',
+                AmColors.y1,
+                () => ask(false),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5),
+                child: Tooltip(
+                  message: lock
+                      ? 'Unlink width and height'
+                      : 'Link width and height',
+                  child: Material(
+                    color: const Color(0x4cffffff),
+                    borderRadius: BorderRadius.circular(3.75),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(3.75),
+                      onTap: () => _edit({
+                        'op': 'set_lock_aspect',
+                        'path': l.path,
+                        'lock': !lock,
+                      }),
+                      child: SizedBox.square(
+                        dimension: 25,
+                        child: Center(
+                          child: AmIcon(
+                            lock ? 'ic_size_link' : 'ic_size_unlink',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              _tfBox(
+                b == null ? '' : h.toStringAsFixed(1),
+                'Height',
+                lock ? AmColors.y1 : AmColors.w1,
+                () => ask(true),
+              ),
+            ],
+          ),
+        ),
+        if (b != null && scale.length >= 2 && larger > 0)
+          if (lock)
+            // Under the boxes' captions (8 dp) with 9 dp between, 9 dp off the bottom.
+            Positioned.fill(
+              top: 57,
+              bottom: 9,
+              child: spinner(math.max(w.toInt(), h.toInt()), AmColors.y1, (
+                d,
+                s0,
+              ) {
+                final big = math.max(s0[3], s0[4]);
+                final f = (d + big).roundToDouble() / big;
+                final ff = f.abs() < 1e-7 ? 1e-7 : f;
+                return [s0[0] * ff, s0[1] * ff];
+              }),
+            )
+          else
+            Positioned.fill(
+              top: 49,
+              bottom: 9,
+              child: Column(
+                children: [
+                  Expanded(
+                    child: spinner(
+                      w.toInt(),
+                      AmColors.y1,
+                      (d, s0) => [s0[0] * (d + s0[3]) / s0[3], s0[1]],
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Expanded(
+                    child: spinner(
+                      h.toInt(),
+                      AmColors.w1,
+                      (d, s0) => [s0[0], s0[1] * (d + s0[4]) / s0[4]],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+      ],
+    );
+  }
+
+  /// The Skew tab: X and Y in degrees over a spinner each, a tick being 0.1°.
+  Widget _skewTab(Layer l) {
+    final sk = _value(l, 'skew');
+    if (sk.length < 2) return const SizedBox();
+    const step = 0.0017453292;
+    String deg(double r) => '${(r * 360 / (2 * math.pi)).toStringAsFixed(1)}º';
+    void ask(int i) async {
+      final n = await _askNumber(
+        i == 0 ? 'X SKEW' : 'Y SKEW',
+        sk[i] * 180 / math.pi,
+      );
+      if (n == null) return;
+      final r = n * math.pi / 180;
+      _setValue(l, 'skew', [...sk]..[i] = r.abs() < 0.01 ? 0 : r);
+    }
+
+    Widget spinner(int i, Color needle) => AmValueSpinner(
+      value: (sk[i] / step).round(),
+      tickSpacing: 5,
+      inset: 9,
+      snapped: true,
+      needle: needle,
+      zeroLine: true,
+      onStart: () => _padBase = [...sk, (sk[i] / step).round().toDouble()],
+      onChanged: (v) {
+        final b = _padBase;
+        if (b == null) return;
+        var x = b[i] + (v - b[2]) * step;
+        if (x.abs() < 0.001) x = 0;
+        _dragTo(l, 'skew', [...b.take(2)]..[i] = x);
+      },
+      onEnd: () => _dragEnd(l),
+    );
+    return Stack(
+      children: [
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 15,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _tfBox(deg(sk[0]), 'X SKEW', AmColors.y1, () => ask(0)),
+              const SizedBox(width: 5),
+              _tfBox(deg(sk[1]), 'Y SKEW', AmColors.w1, () => ask(1)),
+            ],
+          ),
+        ),
+        Positioned.fill(
+          top: 49,
+          bottom: 9,
+          child: Column(
+            children: [
+              Expanded(child: spinner(0, AmColors.y1)),
+              const SizedBox(height: 5),
+              Expanded(child: spinner(1, AmColors.w1)),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -3939,6 +4494,89 @@ class _RevealClip extends CustomClipper<Rect> {
 
   @override
   bool shouldReclip(_RevealClip old) => old.t != t || old.fromLeft != fromLeft;
+}
+
+/// Snap guides (Dv.h.B: red, snapGuideWidth 0.5 dp, twice that for the scene's own lines) and
+/// k.p's motion path points: a grey dot under a black one per point, and for the pivot a grey
+/// ring and cross under a black ring. The [hint] style (MOTION_PATH_HINT) halves the dots and
+/// divides their alpha by 3.
+// shortcut: AM's hint dot looks hollow on the phone; the reason was not traced in k.p.
+class _TransformMarks extends CustomPainter {
+  _TransformMarks(
+    this.guides,
+    this.points,
+    this.pivot,
+    this.hint,
+    this.sceneWidth,
+  );
+  final List<AmGuide> guides;
+  final List<Offset> points;
+  final Offset? pivot;
+  final bool hint;
+  final double sceneWidth;
+
+  // shortcut: AM divides its point radii (not its stroke widths) by the preview's optiRate,
+  // measured as 1.5 on the test phone; read it from the preview if another phone differs.
+  static const _u = 1 / 1.5;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final k = size.width / sceneWidth;
+    for (final g in guides) {
+      final p = Paint()
+        ..color = const Color(0xffff0000)
+        ..strokeWidth = g.screen ? 1 : 0.5;
+      if (g.y) {
+        canvas.drawLine(Offset(0, g.pos * k), Offset(size.width, g.pos * k), p);
+      } else {
+        canvas.drawLine(
+          Offset(g.pos * k, 0),
+          Offset(g.pos * k, size.height),
+          p,
+        );
+      }
+    }
+    // UIColors: motionPathBg (0.7, 0.7, 0.7, 0.6), motionPathFg black.
+    final a = hint ? 1 / 3 : 1.0, r = hint ? 0.5 : 1.0;
+    final bg = Paint()..color = Color.fromRGBO(179, 179, 179, 0.6 * a);
+    final fg = Paint()..color = Color.fromRGBO(0, 0, 0, a);
+    for (final p in points) {
+      canvas.drawCircle(p * k, 2.5 * _u * r, bg);
+    }
+    final c = pivot == null ? null : pivot! * k;
+    if (c != null) {
+      final ring = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..color = bg.color;
+      const arm = 2 * 2.5 * 1.3 * 1.5 * _u;
+      canvas
+        ..drawCircle(c, 2 * 2.5 * _u, ring)
+        ..drawLine(c - const Offset(arm, 0), c + const Offset(arm, 0), ring)
+        ..drawLine(c - const Offset(0, arm), c + const Offset(0, arm), ring);
+    }
+    for (final p in points) {
+      canvas.drawCircle(p * k, 2 * _u * r, fg);
+    }
+    if (c != null) {
+      canvas.drawCircle(
+        c,
+        2 * 2 * _u,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1
+          ..color = fg.color,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TransformMarks old) =>
+      old.guides != guides ||
+      !listEquals(old.points, points) ||
+      old.hint != hint ||
+      old.pivot != pivot ||
+      old.sceneWidth != sceneWidth;
 }
 
 class _ThirdsGrid extends CustomPainter {

@@ -1,5 +1,7 @@
 // The panels AM shows for a selected layer: fragment_element_edit.xml (the tool grid) and the
 // settings frame of fragment_settings_base.xml that its tools open.
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'am_editor_bars.dart';
@@ -492,7 +494,7 @@ class AmSettingsFrame extends StatelessWidget {
   final bool keyframeHere;
   final VoidCallback? onKeyframe;
 
-  /// The easing of the keyframe at the playhead, or null.
+  /// The easing the button edits, or null when the value has fewer than two keyframes.
   final String? easing;
   final ValueChanged<String> onEasing;
 
@@ -532,63 +534,91 @@ class AmSettingsFrame extends StatelessWidget {
                 color: AmColors.w1,
               ),
             ),
-            PopupMenuButton<String>(
-              tooltip: 'Easing',
-              enabled: easing != null,
-              color: AmColors.s8,
-              onSelected: onEasing,
-              itemBuilder: (_) => [
-                for (final e in {...amEasings.keys, ?easing})
-                  PopupMenuItem(
-                    value: e,
-                    child: Text(
-                      amEasings[e] ?? 'Custom',
-                      style: TextStyle(
-                        color: e == easing ? AmColors.y1 : AmColors.w1,
-                      ),
-                    ),
-                  ),
-              ],
-              child: Opacity(
-                opacity: onKeyframe == null
-                    ? 0.15
-                    : easing != null
-                    ? 1
-                    : 0.3,
-                child: const Center(
-                  child: AmIcon('ac_ic_anim_curve', color: AmColors.w1),
+            // lOk.L: with fewer than two keyframes AM asks for them; else its graph editor opens.
+            // shortcut: the preset menu stands in for the graph editor (OT2).
+            Opacity(
+              opacity: onKeyframe == null ? 0.5 : 1,
+              child: Builder(
+                builder: (anchor) => AmIconButton(
+                  icon: 'ac_ic_anim_curve',
+                  tooltip: 'Easing',
+                  color: AmColors.w1,
+                  onPressed: onKeyframe == null
+                      ? null
+                      : easing == null
+                      ? () => showDialog<void>(
+                          context: anchor,
+                          builder: (c) => AlertDialog(
+                            backgroundColor: AmColors.s8,
+                            title: const Text(
+                              'Keyframes Required',
+                              style: TextStyle(color: AmColors.w1),
+                            ),
+                            content: const Text(
+                              'Before adjusting animation easing you must first create at '
+                              'least two keyframes.\n\nIf you already have keyframes on '
+                              'another property, select that property before adjusting '
+                              'easing.',
+                              style: TextStyle(color: AmColors.w1),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.of(c).pop(),
+                                child: const Text('OK'),
+                              ),
+                            ],
+                          ),
+                        )
+                      : () => showAmPopupMenu(anchor, [
+                          for (final e in {...amEasings.keys, ?easing})
+                            (amEasings[e] ?? 'Custom', () => onEasing(e)),
+                        ]),
                 ),
               ),
             ),
             if (more case final more?)
-              PopupMenuButton<VoidCallback>(
-                tooltip: 'More',
-                color: AmColors.s8,
-                onSelected: (f) => f(),
-                itemBuilder: (_) => [
-                  for (final (label, f) in more)
-                    PopupMenuItem(
-                      value: f,
-                      child: Text(
-                        label,
-                        style: const TextStyle(color: AmColors.w1),
-                      ),
-                    ),
-                ],
-                child: const Center(
-                  child: AmIcon('ac_ic_overflow_horiz', color: AmColors.w1),
+              Builder(
+                builder: (anchor) => AmIconButton(
+                  icon: 'ac_ic_overflow_horiz',
+                  tooltip: 'More',
+                  color: AmColors.w1,
+                  onPressed: () => showAmPopupMenu(anchor, more),
                 ),
               ),
           ]),
-          Container(width: 0.7, color: AmColors.a11),
+          // fragment_settings_base: the content spans guideline to guideline and the two
+          // panel dividers (0.7 dp, A11) are drawn over its edges.
           Expanded(
-            child: ColoredBox(
-              color: _subPanelBg,
-              child: ColoredBox(color: _s10, child: child),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(
+                  color: _subPanelBg,
+                  child: ColoredBox(color: _s10, child: child),
+                ),
+                const Positioned(
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  child: SizedBox(
+                    width: 0.7,
+                    child: ColoredBox(color: AmColors.a11),
+                  ),
+                ),
+                // mP.KX: one tab fills the panel (singleTabContentView), with no tab column.
+                if (tabs.length > 1)
+                  const Positioned(
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    child: SizedBox(
+                      width: 0.7,
+                      child: ColoredBox(color: AmColors.a11),
+                    ),
+                  ),
+              ],
             ),
           ),
-          // mP.KX: one tab fills the panel (singleTabContentView), with no tab column.
-          if (tabs.length > 1) Container(width: 0.7, color: AmColors.a11),
           // settingsTab1-4 chain over the full height, so fewer tabs are taller; the activated
           // background (round_rect5dp_act_a11) is inset 4 dp.
           if (tabs.length > 1)
@@ -625,6 +655,71 @@ class AmSettingsFrame extends StatelessWidget {
     );
   }
 }
+
+/// AM's popup menu (kxO with alight_popup_menu): 250 dp wide on S9 (popup_menu_bg_s9, 8 dp
+/// corners), 40 dp rows with a 1 dp line between, labels W1 14 dp in. It opens under [anchor],
+/// or above it when there is no room, as showAsDropDown does.
+// shortcut: no cue arrows; they show only past 8 rows, which no menu here has.
+Future<void> showAmPopupMenu(
+  BuildContext anchor,
+  List<(String, VoidCallback)> items,
+) async {
+  final box = anchor.findRenderObject()! as RenderBox;
+  final at = box.localToGlobal(Offset.zero) & box.size;
+  final height = 41.0 * math.min(items.length, 8);
+  final screen = MediaQuery.sizeOf(anchor);
+  final top = at.bottom + height <= screen.height ? at.bottom : at.top - height;
+  final picked = await showDialog<VoidCallback>(
+    context: anchor,
+    barrierColor: Colors.transparent,
+    useSafeArea: false,
+    builder: (context) => Stack(
+      children: [
+        Positioned(
+          left: at.left.clamp(0, math.max(0, screen.width - 250)).toDouble(),
+          top: top,
+          width: 250,
+          height: height,
+          child: Material(
+            color: AmColors.s9,
+            borderRadius: BorderRadius.circular(8),
+            clipBehavior: Clip.antiAlias,
+            child: ListView.separated(
+              padding: EdgeInsets.zero,
+              itemCount: items.length,
+              separatorBuilder: (_, _) => const ColoredBox(
+                color: _menuLine,
+                child: SizedBox(height: 1),
+              ),
+              itemBuilder: (context, i) => InkWell(
+                highlightColor: AmColors.a11,
+                onTap: () => Navigator.of(context).pop(items[i].$2),
+                child: Container(
+                  height: 40,
+                  alignment: AlignmentDirectional.centerStart,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      items[i].$1,
+                      maxLines: 1,
+                      // Measured: AM's autosize (9-14 sp) lands on 14 dp at any font scale.
+                      style: const TextStyle(color: AmColors.w1, fontSize: 14),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+  picked?.call();
+}
+
+/// The menu's list divider, measured on AM.
+const _menuLine = Color(0xff2d3046);
 
 /// Easing presets in AM's text form; values come from AM's own exports.
 const amEasings = {

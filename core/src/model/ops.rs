@@ -258,6 +258,16 @@ pub enum Op {
     Batch { ops: Vec<Op> },
     /// An AM blend mode id such as `normal` or `soft-light`.
     SetBlending { path: Vec<i64>, mode: String },
+    /// Move & Transform's link button: whether width and height scale together.
+    SetLockAspect { path: Vec<i64>, lock: bool },
+    /// Move & Transform's More menu: `part` is `location` (to the middle of the scene holding
+    /// the layer), `pivot`, `rotation`, `scale`, `skew`, each as one static value with its
+    /// keyframes dropped, or `transform`: every default but the location, as AM's Reset
+    /// Transform builds a new KeyableTransform around it.
+    ResetTransform { path: Vec<i64>, part: String },
+    /// Shifts the location by `by` (x, y, z) at every keyframe, as AM's pivot drag does to keep
+    /// the layer in place.
+    Translate { path: Vec<i64>, by: [f32; 3] },
     /// On a keyframed value, sets the keyframe at `at` (adding one if none is there) and needs
     /// `at`. On a static value, sets the value and ignores `at`.
     SetValue { path: Vec<i64>, prop: Prop, value: Vec<f32>, at: Option<f32> },
@@ -280,6 +290,9 @@ pub struct Project {
     pub scene: Scene,
     undo: Vec<Scene>,
     redo: Vec<Scene>,
+    /// While open, edits share one undo step, as AM's undo batches during a drag do; true once
+    /// that step is pushed.
+    batch: Option<bool>,
 }
 
 /// shortcut: each undo step keeps a whole copy of the scene; cap it, and move to stored
@@ -288,13 +301,25 @@ const HISTORY: usize = 100;
 
 impl Project {
     pub fn new(scene: Scene) -> Self {
-        Project { scene, undo: Vec::new(), redo: Vec::new() }
+        Project { scene, undo: Vec::new(), redo: Vec::new(), batch: None }
     }
 
-    /// Applies `op` as one undo step. On error the scene is unchanged.
+    /// Opens (`open`) or closes an undo batch: the edits between share one undo step.
+    pub fn batch(&mut self, open: bool) {
+        self.batch = open.then_some(false);
+    }
+
+    /// Applies `op` as one undo step, or into the open batch's. On error the scene is unchanged.
     pub fn apply(&mut self, op: &Op) -> R<()> {
         let mut next = self.scene.clone();
         apply(&mut next, op)?;
+        if self.batch == Some(true) {
+            self.scene = next;
+            return Ok(());
+        }
+        if self.batch.is_some() {
+            self.batch = Some(true);
+        }
         self.undo.push(std::mem::replace(&mut self.scene, next));
         if self.undo.len() > HISTORY {
             self.undo.remove(0);
@@ -304,12 +329,14 @@ impl Project {
     }
 
     pub fn undo(&mut self) -> bool {
+        self.batch = None;
         let Some(prev) = self.undo.pop() else { return false };
         self.redo.push(std::mem::replace(&mut self.scene, prev));
         true
     }
 
     pub fn redo(&mut self) -> bool {
+        self.batch = None;
         let Some(next) = self.redo.pop() else { return false };
         self.undo.push(std::mem::replace(&mut self.scene, next));
         true
@@ -973,6 +1000,34 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             }
             element(scene, path)?.blending = mode.clone();
         }
+        Op::SetLockAspect { path, lock } => element(scene, path)?.transform.lock_aspect_ratio = *lock,
+        Op::ResetTransform { path, part } => {
+            let parent = &path[..path.len().saturating_sub(1)];
+            let middle = {
+                let holder = layers(scene, parent)?;
+                [holder.width as f32 / 2.0, holder.height as f32 / 2.0, 0.0]
+            };
+            let t = &mut element(scene, path)?.transform;
+            match part.as_str() {
+                "location" => t.location = Keyable::constant(middle),
+                "pivot" => t.pivot = Keyable::constant([0.0; 2]),
+                "rotation" => t.rotation = Keyable::constant(0.0),
+                "scale" => t.scale = Keyable::constant([1.0; 2]),
+                "skew" => t.skew = Keyable::constant([0.0; 2]),
+                "transform" => *t = Transform { location: t.location.clone(), ..Transform::default() },
+                _ => return Err(format!("unknown transform part `{part}`")),
+            }
+        }
+        Op::Translate { path, by } => {
+            if !by.iter().all(|v| v.is_finite()) {
+                return Err("translate needs finite numbers".into());
+            }
+            for k in &mut element(scene, path)?.transform.location.keyframes {
+                for (v, d) in k.value.iter_mut().zip(by) {
+                    *v += d;
+                }
+            }
+        }
         Op::SetValue { path, prop, value, at } => {
             let e = element(scene, path)?;
             on_prop!(e, prop, k => set_value(k, prop, value, *at))?;
@@ -1175,11 +1230,11 @@ pub fn bookmarks(scene: &Scene) -> Vec<i32> {
 /// The layer tree for the app's editor, top layer first in each list, with the editable values
 /// as they are at `t_ms` on the main timeline. Each layer has `path`, `id`, `label`, `kind`,
 /// `hidden`, `start_ms`, `end_ms`, `blending`, `children` (groups only) and `props`: for each
-/// [`Prop`] it has, `value`, `keyed` and `keys` (`t` and `easing` of every keyframe).
+/// [`Prop`] it has, `value`, `keyed` and `keys` (`t`, `easing` and `value` of every keyframe).
 pub fn outline(scene: &Scene, t_ms: f64) -> Value {
     fn prop<T: Floats>(k: &Keyable<T>, t: f32) -> Value {
         let keys: Vec<Value> =
-            k.keyframes.iter().map(|f| json!({ "t": f.t, "easing": write::easing(&f.easing) })).collect();
+            k.keyframes.iter().map(|f| json!({ "t": f.t, "easing": write::easing(&f.easing), "value": f.value.to_floats() })).collect();
         json!({ "value": k.value_at(t).to_floats(), "keyed": k.keyed, "keys": if k.keyed { keys } else { Vec::new() } })
     }
     fn layers(scene: &Scene, parent: &[i64], t_ms: f64) -> Vec<Value> {
@@ -1309,6 +1364,7 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     "start_ms": e.start_time,
                     "end_ms": e.end_time,
                     "blending": e.blending,
+                    "lock_aspect": e.transform.lock_aspect_ratio,
                     "props": props,
                     "edges": edges,
                     "fill": fill,
@@ -1393,6 +1449,35 @@ mod tests {
         group.kind = ElementKind::Nested { link: None, properties: Vec::new(), scene: Box::new(inner) };
         scene.elements.push(group);
         Project::new(scene)
+    }
+
+    #[test]
+    fn transform_resets_translate_and_batches_share_one_undo_step() {
+        let mut p = project();
+        let loc = |p: &Project| p.scene.elements[0].transform.location.keyframes.iter().map(|k| k.value).collect::<Vec<_>>();
+        p.apply(&op(r#"{"op":"set_keyed","path":[7],"prop":"location","keyed":true,"at":0.0}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_value","path":[7],"prop":"location","value":[10,20,0],"at":0.5}"#)).unwrap();
+        p.apply(&op(r#"{"op":"translate","path":[7],"by":[1,2,3]}"#)).unwrap();
+        assert_eq!(loc(&p), [[1.0, 2.0, 3.0], [11.0, 22.0, 3.0]]);
+        p.apply(&op(r#"{"op":"reset_transform","path":[7],"part":"location"}"#)).unwrap();
+        assert_eq!((loc(&p), p.scene.elements[0].transform.location.keyed), (vec![[500.0, 250.0, 0.0]], false));
+        p.apply(&op(r#"{"op":"set_value","path":[7],"prop":"rotation","value":[30]}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_lock_aspect","path":[7],"lock":false}"#)).unwrap();
+        assert_eq!(outline(&p.scene, 0.0)[0]["lock_aspect"], json!(false));
+        p.apply(&op(r#"{"op":"reset_transform","path":[7],"part":"transform"}"#)).unwrap();
+        let t = &p.scene.elements[0].transform;
+        assert_eq!((t.rotation.keyframes[0].value, t.lock_aspect_ratio, t.location.keyframes[0].value), (0.0, true, [500.0, 250.0, 0.0]));
+        assert!(p.apply(&op(r#"{"op":"reset_transform","path":[7],"part":"nope"}"#)).is_err());
+        // Three edits in a batch are one undo step.
+        let before = p.scene.clone();
+        p.batch(true);
+        for x in [1, 2, 3] {
+            p.apply(&op(&format!(r#"{{"op":"set_value","path":[7],"prop":"rotation","value":[{x}]}}"#))).unwrap();
+        }
+        p.batch(false);
+        assert_eq!(p.scene.elements[0].transform.rotation.keyframes[0].value, 3.0);
+        p.undo();
+        assert_eq!(p.scene, before);
     }
 
     #[test]

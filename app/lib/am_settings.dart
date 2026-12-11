@@ -27,9 +27,15 @@ class AmValueSpinner extends StatefulWidget {
     this.onEnd,
     this.needle = AmColors.y1,
     this.zeroLine = false,
+    this.tickSpacing = 5.5,
+    this.inset = 8,
+    this.snapped = false,
   });
 
   final int value;
+
+  /// tickSpacing in dp, truncated to whole pixels, and paddingTop/Bottom: where the ticks end.
+  final double tickSpacing, inset;
 
   /// The range, when AM sets limitRange; null leaves that side open.
   final int? min, max;
@@ -37,6 +43,11 @@ class AmValueSpinner extends StatefulWidget {
   final VoidCallback? onStart, onEnd;
   final Color needle;
   final bool zeroLine;
+
+  /// VS: pendingSnap starts true, so the first draw moves the needle onto the middle tick;
+  /// each setValue moves it back half a tick. Panels that set no value after the first draw,
+  /// as Move & Transform's, show it snapped.
+  final bool snapped;
 
   @override
   State<AmValueSpinner> createState() => _AmValueSpinnerState();
@@ -58,7 +69,7 @@ class _AmValueSpinnerState extends State<AmValueSpinner>
 
   double _spacing(BuildContext context) {
     final dpr = MediaQuery.devicePixelRatioOf(context);
-    return (5.5 * dpr).floorToDouble() / dpr;
+    return (widget.tickSpacing * dpr).floorToDouble() / dpr;
   }
 
   @override
@@ -140,6 +151,8 @@ class _AmValueSpinnerState extends State<AmValueSpinner>
           max: widget.max,
           needle: widget.needle,
           zeroLine: widget.zeroLine,
+          inset: widget.inset,
+          snapped: widget.snapped,
           px: 1 / dpr,
         ),
       ),
@@ -155,23 +168,28 @@ class _SpinnerPainter extends CustomPainter {
     required this.max,
     required this.needle,
     required this.zeroLine,
+    required this.inset,
+    required this.snapped,
     required this.px,
   });
 
   /// One device pixel: AM reads tickWidth and needleWidth with getDimensionPixelOffset, so
   /// 0.5 dp and 1.5 dp are truncated to whole pixels.
-  final double scroll, spacing, px;
+  final double scroll, spacing, px, inset;
   final int? min, max;
   final Color needle;
-  final bool zeroLine;
+  final bool zeroLine, snapped;
 
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width, half = w / 2;
-    // VS:641: at rest the needle sits half a tick left of the middle column.
-    final center = (w ~/ spacing ~/ 2) * spacing - spacing / 2;
-    // paddingTop and paddingBottom 8 dp.
-    final top = 8.0, bottom = size.height - 8;
+    // VS:641, in whole pixels: unsnapped, the needle sits half a tick (tickSpacing / 2,
+    // truncated) left of the middle tick.
+    final ts = (spacing / px).round();
+    final center =
+        ((w / px).round() ~/ ts ~/ 2) * spacing -
+        (snapped ? 0 : (ts ~/ 2) * px);
+    final top = inset, bottom = size.height - inset;
     final p = Paint()..strokeCap = StrokeCap.round;
     final first = ((scroll - center) / spacing).floor() - 1;
     final last = ((scroll + w - center) / spacing).ceil() + 1;
@@ -207,6 +225,7 @@ class _SpinnerPainter extends CustomPainter {
   bool shouldRepaint(_SpinnerPainter old) =>
       old.scroll != scroll ||
       old.spacing != spacing ||
+      old.snapped != snapped ||
       old.needle != needle ||
       old.min != min ||
       old.max != max ||
@@ -453,4 +472,3 @@ class AmSelector extends StatelessWidget {
     ),
   );
 }
-

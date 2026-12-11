@@ -332,6 +332,22 @@ pub unsafe extern "C" fn am_viewer_apply(viewer: *mut Viewer, op: *const c_char)
     })
 }
 
+/// Opens (`open`) or closes an undo batch: the edits applied between are one undo step, as
+/// during a drag. Undo and redo close it. The result is as for `am_viewer_apply`.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_batch(viewer: *mut Viewer, open: bool) -> *mut c_char {
+    if viewer.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let mut v = unsafe { lock(viewer) };
+    v.project.batch(open);
+    to_c(state(&v.project))
+}
+
 /// Undoes (`redo` false) or redoes one edit. `changed` is false when there was nothing to
 /// undo or redo; the rest is as for `am_viewer_apply`.
 ///

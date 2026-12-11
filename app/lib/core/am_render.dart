@@ -96,6 +96,11 @@ final _undo = _lib
       Pointer<Utf8> Function(Pointer<Void>, Bool),
       Pointer<Utf8> Function(Pointer<Void>, bool)
     >('am_viewer_undo');
+final _batch = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Bool),
+      Pointer<Utf8> Function(Pointer<Void>, bool)
+    >('am_viewer_batch');
 final _save = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>),
@@ -239,9 +244,10 @@ class EditState {
 
 /// One keyframe: [t] is a fraction of the layer's duration; [easing] is AM's text form.
 class Key {
-  Key(this.t, this.easing);
+  Key(this.t, this.easing, [this.value = const []]);
   final double t;
   final String easing;
+  final List<double> value;
 }
 
 /// An animatable value as it is at the asked time.
@@ -251,7 +257,10 @@ class PropState {
       keyed = j['keyed'] as bool,
       keys = [
         for (final k in j['keys'] as List)
-          Key((k['t'] as num).toDouble(), k['easing'] as String),
+          Key((k['t'] as num).toDouble(), k['easing'] as String, [
+            for (final v in k['value'] as List? ?? const [])
+              (v as num).toDouble(),
+          ]),
       ];
   final List<double> value;
   final bool keyed;
@@ -268,6 +277,7 @@ class Layer {
       startMs = j['start_ms'] as int,
       endMs = j['end_ms'] as int,
       blending = j['blending'] as String,
+      lockAspect = j['lock_aspect'] as bool? ?? true,
       live = j['live'] as bool? ?? false,
       shape = j['shape'] as String?,
       text = j['text'] as Map<String, dynamic>?,
@@ -301,6 +311,9 @@ class Layer {
   final int thumbnailMs;
   final String label, kind, blending;
   final bool hidden;
+
+  /// Whether width and height scale together (Move & Transform's link button).
+  final bool lockAspect;
 
   /// A shape drawn by a live shape script (images and videos are live rects too).
   final bool live;
@@ -491,6 +504,12 @@ class Viewer {
   }
 
   /// Undoes one edit, or redoes one with [redo].
+  /// Opens or closes an undo batch: the edits between are one undo step.
+  Future<void> batch(bool open) {
+    final address = _address;
+    return Isolate.run(() => _take(_batch(Pointer.fromAddress(address), open)));
+  }
+
   Future<EditState> undo({bool redo = false}) async {
     final address = _address;
     final s = await Isolate.run(
