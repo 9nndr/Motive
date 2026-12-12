@@ -26,6 +26,7 @@ void main() {
     required Offset by,
     Duration hold = const Duration(milliseconds: 450),
     Set<int> multi = const {},
+    PointerDeviceKind kind = PointerDeviceKind.touch,
   }) async {
     final got = <Object>[];
     await t.pumpWidget(
@@ -61,7 +62,7 @@ void main() {
       ),
     );
     final origin = t.getTopLeft(find.byType(AmTimeline));
-    final g = await t.startGesture(origin + from);
+    final g = await t.startGesture(origin + from, kind: kind);
     await t.pump(hold);
     await g.moveBy(by);
     await t.pump();
@@ -121,6 +122,58 @@ void main() {
       hold: const Duration(milliseconds: 100),
     );
     expect(got, isEmpty);
+  });
+
+  testWidgets('a mouse moves a bar at once, with no hold', (t) async {
+    final got = await drag(
+      t,
+      layers: [a],
+      from: const Offset(320, row0),
+      by: const Offset(-50, 0),
+      hold: Duration.zero,
+      kind: PointerDeviceKind.mouse,
+    );
+    expect(got, ['move 500..1000']);
+  });
+
+  testWidgets('a mouse dragging a bar down reorders it', (t) async {
+    final got = await drag(
+      t,
+      layers: [a, layer(2, 0, 500)],
+      from: const Offset(320, row0),
+      by: const Offset(5, 30),
+      hold: Duration.zero,
+      kind: PointerDeviceKind.mouse,
+    );
+    expect(
+      got.where((x) => '$x'.startsWith('reorder')),
+      isNotEmpty,
+      reason: '$got',
+    );
+  });
+
+  testWidgets('a mouse beside the bars reorders up or down, scrolls sideways', (
+    t,
+  ) async {
+    final rows = [a, layer(2, 0, 500)];
+    final down = await drag(
+      t,
+      layers: rows,
+      from: const Offset(200, row0),
+      by: const Offset(2, 30),
+      hold: Duration.zero,
+      kind: PointerDeviceKind.mouse,
+    );
+    expect(down.where((x) => '$x'.startsWith('reorder')), isNotEmpty);
+    final sideways = await drag(
+      t,
+      layers: rows,
+      from: const Offset(200, row0),
+      by: const Offset(-40, 2),
+      hold: Duration.zero,
+      kind: PointerDeviceKind.mouse,
+    );
+    expect(sideways.where((x) => '$x'.startsWith('reorder')), isEmpty);
   });
 
   testWidgets('a long press beside the bars reorders the rows', (t) async {

@@ -277,6 +277,76 @@ fn every_asset_script_runs() {
 }
 
 #[test]
+fn viewer_aligns_layers_by_their_rendered_bounds() {
+    use am_render::ffi::*;
+    use std::ffi::{CStr, CString};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../re/extracted/assets");
+    if !dir.exists() {
+        return;
+    }
+    let json = |p: *mut std::ffi::c_char| unsafe {
+        let v: serde_json::Value = serde_json::from_str(CStr::from_ptr(p).to_str().unwrap()).unwrap();
+        am_render_string_free(p);
+        v
+    };
+    // Two 10x10 rects at x 20 and 50; a null has no bounds and stays put.
+    let src = br##"<scene width="100" height="100" fps="30" bgcolor="#ff000000">
+      <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="20.0,30.0,0.0" /></transform><property name="size" type="vec2" value="10.0,10.0" /></shape>
+      <shape id="2" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="50.0,70.0,0.0" /></transform><property name="size" type="vec2" value="10.0,10.0" /></shape>
+      <nullobj id="3" startTime="0" endTime="1000"><transform><location value="90.0,90.0,0.0" /></transform></nullobj></scene>"##;
+    let assets = CString::new(dir.to_str().unwrap()).unwrap();
+    let mut viewer = std::ptr::null_mut();
+    assert_eq!(json(unsafe { am_viewer_open(src.as_ptr(), src.len(), assets.as_ptr(), std::ptr::null(), &mut viewer) })["ok"], true);
+    let apply = |op: &str| json(unsafe { am_viewer_apply(viewer, CString::new(op).unwrap().as_ptr()) });
+    let s = apply(r#"{"op":"align","paths":[[1],[2],[3]],"action":"left","ms":0}"#);
+    assert_eq!((s["ok"].clone(), s["can_undo"].clone()), (true.into(), true.into()), "{s}");
+    let xml = json(unsafe { am_viewer_save(viewer) })["xml"].as_str().unwrap().to_owned();
+    assert_eq!(xml.matches(r#"<location value="20.000000,"#).count(), 2, "{xml}");
+    assert!(xml.contains(r#"<location value="90.000000,90.000000,0.000000" />"#), "the null stays: {xml}");
+    // Aligned already: no edit and no second undo step.
+    json(unsafe { am_viewer_undo(viewer, false) });
+    apply(r#"{"op":"align","paths":[[1],[2],[3]],"action":"left","ms":0}"#);
+    let s = apply(r#"{"op":"align","paths":[[1],[2]],"action":"left","ms":0}"#);
+    assert_eq!(s["ok"], true);
+    json(unsafe { am_viewer_undo(viewer, false) });
+    assert_eq!(json(unsafe { am_viewer_undo(viewer, false) })["changed"], false, "one undo step only");
+    unsafe { am_viewer_close(viewer) };
+}
+
+#[test]
+fn viewer_drags_a_shape_handle() {
+    use am_render::ffi::*;
+    use std::ffi::{CStr, CString};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../re/extracted/assets");
+    if !dir.exists() {
+        return;
+    }
+    let json = |p: *mut std::ffi::c_char| unsafe {
+        let v: serde_json::Value = serde_json::from_str(CStr::from_ptr(p).to_str().unwrap()).unwrap();
+        am_render_string_free(p);
+        v
+    };
+    let src = br##"<scene width="100" height="100" fps="30" bgcolor="#ff000000">
+      <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="50.0,50.0,0.0" /></transform><property name="size" type="vec2" value="20.0,20.0" /></shape></scene>"##;
+    let assets = CString::new(dir.to_str().unwrap()).unwrap();
+    let mut viewer = std::ptr::null_mut();
+    assert_eq!(json(unsafe { am_viewer_open(src.as_ptr(), src.len(), assets.as_ptr(), std::ptr::null(), &mut viewer) })["ok"], true);
+    let apply = |op: &str| json(unsafe { am_viewer_apply(viewer, CString::new(op).unwrap().as_ptr()) });
+    // The west handle (1) 10 px left, from the edge: half the width more, and the layer follows
+    // so the east edge stays at 60.
+    let s = apply(r#"{"op":"drag_handle","path":[1],"handle":1,"from":[40,50],"to":[30,50],"ms":0,"t":0,"lock":false,"from_center":false}"#);
+    assert_eq!(s["ok"], true, "{s}");
+    let xml = json(unsafe { am_viewer_save(viewer) })["xml"].as_str().unwrap().to_owned();
+    assert!(xml.contains(r#"value="25.000000,20.000000""#), "{xml}");
+    assert!(xml.contains(r#"<location value="45.000000,50.000000,0.000000" />"#), "{xml}");
+    assert_eq!(apply(r#"{"op":"drag_handle","path":[1],"handle":99,"from":[0,0],"to":[1,1],"ms":0,"t":0,"lock":false,"from_center":false}"#)["ok"], false);
+    unsafe { am_viewer_close(viewer) };
+}
+
+#[test]
 fn viewer_c_abi_opens_renders_and_edits() {
     use am_render::ffi::*;
     use std::ffi::{CStr, CString};

@@ -823,34 +823,9 @@ class _EditorPageState extends State<EditorPage>
       return false;
     }
     final handle = handles[best];
-    final params = _shapeParams(l);
-    final param = params.where((x) => x['id'] == handle['param']).firstOrNull;
-    if (param == null) return false;
-    final points = [
-      for (final x in params)
-        if (x['tag'] == 'point') x['id'] as String,
-    ];
-    final centred = [
-      for (final x in params)
-        if (x['tag'] == 'point' &&
-            !const {'size', 'offset'}.contains((x['attrs'] as Map)['type']))
-          x['id'] as String,
-    ];
-    final keyed =
-        (l.props['location']?.keyed ?? false) ||
-        centred.any((x) => l.props['shape.$x']?.keyed ?? false);
+    if (!_shapeParams(l).any((x) => x['id'] == handle['param'])) return false;
     setState(() {
-      _hDrag = AmHandleDrag(
-        index: best,
-        handle: handle,
-        param: param,
-        values: {
-          for (final x in {...points, handle['param'] as String})
-            x: [..._value(l, 'shape.$x')],
-        },
-        recenter: keyed ? const {} : centred.toSet(),
-        last: p,
-      );
+      _hDrag = AmHandleDrag(best, p);
       // In Edit Shape the handle's row becomes the selected one (swm.vS).
       if (_tool == AmTool.editShape) _selectEdgeRow(handle['param'] as String);
       _hSel = best;
@@ -858,52 +833,40 @@ class _EditorPageState extends State<EditorPage>
     return true;
   }
 
-  /// The edit one drag step makes: the layer's move since the last one, then every value.
-  Map<String, Object?> _handleOps(Layer l, AmHandleDrag d) {
-    final by = d.moved - d.sent;
-    d.sent = d.moved;
-    return {
-      'op': 'batch',
-      'ops': [
-        if (by != Offset.zero)
-          {
-            'op': 'translate',
-            'path': l.path,
-            'by': [by.dx, by.dy, 0],
-          },
-        for (final e in d.values.entries)
-          ?_valueOp(l, 'shape.${e.key}', e.value),
-      ],
-    };
-  }
-
-  void _handleMove(Layer l, Map<String, dynamic> h, Offset p) {
+  void _handleMove(Layer l, Offset p) {
     final d = _hDrag;
     if (d == null) return;
-    d.step(p, h, lock: _lockAspect.value, fromCenter: _sizeFromCenter.value);
-    _live(() => _handleOps(l, d));
+    d.at = p;
+    // Built when its turn comes, from the last touch sent: moves skipped meanwhile are kept.
+    _live(() {
+      if (d.at == d.sent) return null;
+      final op = {
+        'op': 'drag_handle',
+        'path': l.path,
+        'handle': d.index,
+        'from': [d.sent.dx, d.sent.dy],
+        'to': [d.at.dx, d.at.dy],
+        'ms': _ms,
+        't': _t(l),
+        'lock': _lockAspect.value,
+        'from_center': _sizeFromCenter.value,
+      };
+      d.sent = d.at;
+      return op;
+    });
     _liveRun?.whenComplete(() => _readHandles(l.path));
   }
 
   /// UP or CANCEL: the drag's edits become one undo step; outside Edit Shape the handle is no
   /// longer selected.
   void _handleUp(Layer l) {
-    final d = _hDrag;
     _hPointer = null;
-    if (d == null) return;
+    if (_hDrag == null) return;
     setState(() {
       _hDrag = null;
       if (_tool != AmTool.editShape) _hSel = null;
     });
-    if (!_batchOpen && _liveRun == null) return;
-    () async {
-      await _liveRun;
-      await _edit(_handleOps(l, d));
-      if (_batchOpen && !_disposed) {
-        _batchOpen = false;
-        await _call((v) => v.batch(false));
-      }
-    }();
+    _closeLive();
   }
 
   /// Opens tool [t] of the selected layer [selected], as its panel button does.
@@ -2543,9 +2506,7 @@ class _EditorPageState extends State<EditorPage>
             }
           },
           onPointerMove: (e) {
-            if (e.pointer == _hPointer && h != null) {
-              _handleMove(l, h, e.localPosition / k);
-            }
+            if (e.pointer == _hPointer) _handleMove(l, e.localPosition / k);
           },
           onPointerUp: (e) {
             if (e.pointer == _hPointer) _handleUp(l);
@@ -3492,8 +3453,13 @@ class _EditorPageState extends State<EditorPage>
         });
         setState(() => _multi = {});
       default:
-        final ops = alignOps(a, await _pickedBounds(sel, local));
-        if (ops.isNotEmpty) await _edit({'op': 'batch', 'ops': ops});
+        // The renderer reads every layer's bounds and makes the moves in one call.
+        await _edit({
+          'op': 'align',
+          'paths': [for (final l in sel) l.path],
+          'action': a,
+          'ms': local,
+        });
     }
   }
 
@@ -3739,20 +3705,22 @@ class _EditorPageState extends State<EditorPage>
     });
   }
 
-  /// [sel] with each layer's bounds and location at [local] ms (boundsAtTime).
-  Future<List<Picked>> _pickedBounds(List<Layer> sel, int local) async => [
-    for (final o in sel)
-      (
-        layer: o,
-        bounds: const {'audio', 'null', 'camera'}.contains(o.kind)
-            ? null
-            // A layer an edit just removed (a group, a delete) has none any more.
-            : await _call(
-                (v) => v.bounds(o.path, local),
-              ).then<List<double>?>((b) => b, onError: (Object _) => null),
-        location: o.props['location']?.value ?? const [0.0, 0.0],
-      ),
-  ];
+  /// [sel] with each layer's bounds at [local] ms (boundsAtTime).
+  Future<List<Picked>> _pickedBounds(List<Layer> sel, int local) async {
+    // One call for all; a layer an edit just removed (a group, a delete) has none any more.
+    final all = await _call(
+      (v) => v.boundsAll([for (final o in sel) o.path], local),
+    ).then<List<List<double>?>>((b) => b, onError: (Object _) => const []);
+    return [
+      for (final (i, o) in sel.indexed)
+        (
+          layer: o,
+          bounds: const {'audio', 'null', 'camera'}.contains(o.kind)
+              ? null
+              : all.elementAtOrNull(i),
+        ),
+    ];
+  }
 
   Future<void> _settings() async {
     final s = await _call((v) => v.settings());
@@ -4656,14 +4624,14 @@ class _EditorPageState extends State<EditorPage>
               ),
               onAction: (a) {
                 final local = _ms - base;
-                final ops = timeOps(
-                  a,
-                  _picked(),
-                  local,
-                  _frameStart(local),
-                  _frameEnd(local),
-                );
-                if (ops.isNotEmpty) _edit({'op': 'batch', 'ops': ops});
+                _edit({
+                  'op': 'time_action',
+                  'paths': [for (final l in _picked()) l.path],
+                  'action': a,
+                  'now': local,
+                  'frame_start': _frameStart(local),
+                  'frame_end': _frameEnd(local),
+                });
                 // A split leaves multi-select, as AM's does.
                 if (a == 'split') setState(() => _multi = {});
               },
@@ -5279,20 +5247,28 @@ class _EditorPageState extends State<EditorPage>
           ..add(y(k.value[1], loc[1]));
       }
     }
-    Future<List<double>?> bounds(Layer o) => _call(
-      (v) => v.bounds(o.path, at),
-    ).then<List<double>?>((b) => b, onError: (_) => null);
-    final mine = await bounds(l);
-    for (final o in siblings) {
-      if (_samePath(o.path, l.path) || o.hidden || o.kind == 'audio') continue;
-      if (ms < o.startMs || ms > o.endMs) continue;
+    final others = [
+      for (final o in siblings)
+        if (!_samePath(o.path, l.path) &&
+            !o.hidden &&
+            o.kind != 'audio' &&
+            ms >= o.startMs &&
+            ms <= o.endMs)
+          o,
+    ];
+    // Every layer's bounds in one call, the moved one first.
+    final all = await _call(
+      (v) => v.boundsAll([l.path, for (final o in others) o.path], at),
+    ).then<List<List<double>?>>((b) => b, onError: (_) => const []);
+    final mine = all.firstOrNull;
+    for (final (i, o) in others.indexed) {
       final ol = o.props['location']?.value ?? const [];
       if (ol.length >= 2) {
         snaps
           ..add(x(ol[0], loc[0]))
           ..add(y(ol[1], loc[1]));
       }
-      final ob = await bounds(o);
+      final ob = all.elementAtOrNull(i + 1);
       if (ob == null || mine == null) continue;
       snaps.addAll([
         x(ob[0], mine[0]),

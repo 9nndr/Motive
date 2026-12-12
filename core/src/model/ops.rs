@@ -431,6 +431,18 @@ pub enum Op {
     MoveEffect { path: Vec<i64>, index: usize, to: usize },
     /// Several ops as one undo step, such as keying every value of a shadow at once.
     Batch { ops: Vec<Op> },
+    /// A button of AM's multi-select time bar (ik `action_multi_*`, `action_trim_*`,
+    /// `action_split`, `action_align_*`) on the layers `paths` names, with the playhead at
+    /// `now` ms in the frame `frame_start`..`frame_end`: see [`time_ops`].
+    TimeAction { paths: Vec<Vec<i64>>, action: String, now: i32, frame_start: i32, frame_end: i32 },
+    /// One step of a live shape handle drag (gLa.X.S on MOVE): handle `handle` of the layer
+    /// moves from `from` to `to` in scene pixels, with the handles read at `ms` on the main
+    /// timeline and the playhead at `t` in the layer; `lock` and `from_center` are the top bar's
+    /// preferences. The renderer turns it into a [`Op::Translate`] and [`Op::SetValue`]s.
+    DragHandle { path: Vec<i64>, handle: usize, from: [f32; 2], to: [f32; 2], ms: i64, t: f32, lock: bool, from_center: bool },
+    /// A button of AM's multi-select align page at `ms` (scope time): the renderer turns it
+    /// into [`Op::Translate`]s with [`align_ops`], as only it knows the layers' bounds.
+    Align { paths: Vec<Vec<i64>>, action: String, ms: i32 },
     /// An AM blend mode id such as `normal` or `soft-light`.
     SetBlending { path: Vec<i64>, mode: String },
     /// Move & Transform's link button: whether width and height scale together.
@@ -486,6 +498,10 @@ impl Project {
 
     /// Applies `op` as one undo step, or into the open batch's. On error the scene is unchanged.
     pub fn apply(&mut self, op: &Op) -> R<()> {
+        // A time bar button with nothing to change is no edit, and no undo step.
+        if matches!(op, Op::TimeAction { .. }) && time_action_ops(&self.scene, op)?.is_empty() {
+            return Ok(());
+        }
         let mut next = self.scene.clone();
         apply(&mut next, op)?;
         if self.batch == Some(true) {
@@ -534,6 +550,19 @@ fn layers<'a>(scene: &'a mut Scene, parent: &[i64]) -> R<&'a mut Scene> {
         Some(_) => Err(format!("layer {id} is not a group")),
         None => Err(format!("no layer {id}")),
     }
+}
+
+/// The layer `path` names (group ids, then its own), read only.
+pub fn element_at<'a>(scene: &'a Scene, path: &[i64]) -> Option<&'a SceneElement> {
+    let (id, parent) = path.split_last()?;
+    let mut list = &scene.elements;
+    for g in parent {
+        match &list.iter().find(|e| e.id == *g)?.kind {
+            ElementKind::Nested { scene, .. } => list = &scene.elements,
+            _ => return None,
+        }
+    }
+    list.iter().find(|e| e.id == *id)
 }
 
 /// The sibling list holding the layer `path` names, and its index there.
@@ -1307,6 +1336,13 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
                 apply(scene, op)?;
             }
         }
+        Op::TimeAction { .. } => {
+            for op in time_action_ops(scene, op)? {
+                apply(scene, &op)?;
+            }
+        }
+        Op::Align { .. } => return Err("align needs the renderer's bounds".into()),
+        Op::DragHandle { .. } => return Err("drag_handle needs the renderer's handles".into()),
         Op::SetScene { title, width, height, fps, background } => {
             if let Some(t) = title {
                 scene.title = t.clone();
@@ -1778,6 +1814,123 @@ fn list_media(scene: &mut Scene, uri: &str, filename: &str, mime: &str, width: i
     });
 }
 
+/// The ops one multi-select time bar button makes for layers given as (path, start, end) ms,
+/// bottom first, with the playhead at `now` in the frame `frame_start`..`frame_end`.
+pub fn time_ops(sel: &[(Vec<i64>, i32, i32)], action: &str, now: i32, frame_start: i32, frame_end: i32) -> Vec<Op> {
+    let span = |p: &Vec<i64>, start: i32, s: i32, e: i32| Op::SetTiming { path: p.clone(), start_ms: start, end_ms: start + e - s };
+    let mut ops = Vec::new();
+    match action {
+        "expand_start" => ops.extend(
+            sel.iter().filter(|(_, s, e)| e - frame_start > 1 && *s != frame_start).map(|(p, ..)| Op::DragTrim {
+                path: p.clone(),
+                end: false,
+                ms: frame_start,
+            }),
+        ),
+        "expand_end" => ops.extend(
+            sel.iter().filter(|(_, s, e)| frame_end - s > 1 && *e != frame_end).map(|(p, ..)| Op::DragTrim {
+                path: p.clone(),
+                end: true,
+                ms: frame_end,
+            }),
+        ),
+        "move_left" => ops.extend(sel.iter().filter(|(_, s, _)| *s != now).map(|(p, s, e)| span(p, now, *s, *e))),
+        "move_right" => ops.extend(sel.iter().filter(|(_, _, e)| *e != now).map(|(p, s, e)| span(p, now - (e - s), *s, *e))),
+        "trim_start" => ops.extend(
+            sel.iter().filter(|(_, s, e)| *s < frame_start && *e > frame_start).map(|(p, ..)| Op::TrimStart { path: p.clone(), ms: frame_start }),
+        ),
+        "trim_end" => ops.extend(
+            sel.iter().filter(|(_, s, e)| *e > frame_end && *s < frame_end).map(|(p, ..)| Op::TrimEnd { path: p.clone(), ms: frame_end }),
+        ),
+        "split" => ops.extend(
+            sel.iter().filter(|(_, s, e)| *s < frame_start && *e > frame_end).map(|(p, ..)| Op::Split { path: p.clone(), ms: frame_start }),
+        ),
+        "align_start" if sel.len() >= 2 => {
+            let first = sel.iter().map(|l| l.1).min().unwrap_or(0);
+            ops.extend(sel.iter().filter(|(_, s, _)| *s != first).map(|(p, s, e)| span(p, first, *s, *e)));
+        }
+        "align_end" if sel.len() >= 2 => {
+            let last = sel.iter().map(|l| l.2).max().unwrap_or(0);
+            ops.extend(sel.iter().filter(|(_, _, e)| *e != last).map(|(p, s, e)| span(p, last - (e - s), *s, *e)));
+        }
+        "distribute_time" if sel.len() >= 3 => {
+            let mut sorted: Vec<_> = sel.iter().collect();
+            sorted.sort_by_key(|l| l.1);
+            let (from, to, n) = (sorted[0].1, sorted[sorted.len() - 1].1, sorted.len() as i32 - 1);
+            for (i, (p, s, e)) in sorted.iter().enumerate().take(sorted.len() - 1).skip(1) {
+                let at = from + (to - from) * i as i32 / n;
+                if at != *s {
+                    ops.push(span(p, at, *s, *e));
+                }
+            }
+        }
+        _ => {}
+    }
+    ops
+}
+
+/// [`Op::TimeAction`]'s ops, from the layers' spans in `scene`; empty for any other op.
+fn time_action_ops(scene: &Scene, op: &Op) -> R<Vec<Op>> {
+    let Op::TimeAction { paths, action, now, frame_start, frame_end } = op else { return Ok(Vec::new()) };
+    let spans = paths
+        .iter()
+        .map(|p| element_at(scene, p).map(|e| (p.clone(), e.start_time, e.end_time)).ok_or(format!("no layer {p:?}")))
+        .collect::<R<Vec<_>>>()?;
+    Ok(time_ops(&spans, action, *now, *frame_start, *frame_end))
+}
+
+/// One layer for [`align_ops`]: its bounds (none for audio, nulls and cameras) and location.
+pub struct AlignItem {
+    pub path: Vec<i64>,
+    pub bounds: Option<[f32; 4]>,
+    pub location: [f32; 2],
+}
+
+/// The ops one align page button makes (ik `action_align_*` and `action_distribute_*`): every
+/// location keyframe moves by the same delta. Layers without bounds are left out; too few
+/// layers make no ops.
+pub fn align_ops(all: &[AlignItem], action: &str) -> Vec<Op> {
+    let sel: Vec<(&AlignItem, [f32; 4])> = all.iter().filter_map(|a| Some((a, a.bounds?))).collect();
+    if sel.len() < 2 {
+        return Vec::new();
+    }
+    let min = |i: usize| sel.iter().map(|s| s.1[i]).fold(f32::INFINITY, f32::min);
+    let max = |i: usize| sel.iter().map(|s| s.1[i]).fold(f32::NEG_INFINITY, f32::max);
+    let mut moves: Vec<(&AlignItem, f32, f32)> = Vec::new();
+    match action {
+        "left" => moves.extend(sel.iter().map(|(a, b)| (*a, min(0) - b[0], 0.0))),
+        "right" => moves.extend(sel.iter().map(|(a, b)| (*a, max(2) - b[2], 0.0))),
+        "top" => moves.extend(sel.iter().map(|(a, b)| (*a, 0.0, min(1) - b[1]))),
+        "bottom" => moves.extend(sel.iter().map(|(a, b)| (*a, 0.0, max(3) - b[3]))),
+        "hcenter" => {
+            let c = (min(0) + max(2)) / 2.0;
+            moves.extend(sel.iter().map(|(a, b)| (*a, c - (b[0] + b[2]) / 2.0, 0.0)));
+        }
+        // AM's quirk (ik:738-765): the left-most location is the anchor, and the others take
+        // its location's y, not a bounds middle.
+        "vcenter" => {
+            let anchor = sel.iter().map(|s| s.0).reduce(|a, b| if b.location[0] < a.location[0] { b } else { a }).unwrap();
+            moves.extend(sel.iter().map(|(a, _)| (*a, 0.0, anchor.location[1] - a.location[1])));
+        }
+        "hdistribute" | "vdistribute" if sel.len() >= 3 => {
+            let k = usize::from(action == "vdistribute");
+            let mut sorted: Vec<&AlignItem> = sel.iter().map(|s| s.0).collect();
+            sorted.sort_by(|a, b| a.location[k].total_cmp(&b.location[k]));
+            let (from, to, n) = (sorted[0].location[k], sorted[sorted.len() - 1].location[k], (sorted.len() - 1) as f32);
+            for (i, a) in sorted.iter().enumerate().take(sorted.len() - 1).skip(1) {
+                let d = from + (to - from) * i as f32 / n - a.location[k];
+                moves.push((a, if k == 0 { d } else { 0.0 }, if k == 1 { d } else { 0.0 }));
+            }
+        }
+        _ => {}
+    }
+    moves
+        .into_iter()
+        .filter(|(_, dx, dy)| *dx != 0.0 || *dy != 0.0)
+        .map(|(a, dx, dy)| Op::Translate { path: a.path.clone(), by: [dx, dy, 0.0] })
+        .collect()
+}
+
 /// A scene's bookmark times in ms, ascending, each once.
 pub fn bookmarks(scene: &Scene) -> Vec<i32> {
     let mut t: Vec<i32> = scene.bookmarks.iter().map(|b| b.0).collect();
@@ -2028,6 +2181,67 @@ fn new_layer(id: i64, label: &str, end_time: i32) -> SceneElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn moves(ops: Vec<Op>) -> Vec<(i64, [f32; 3])> {
+        ops.into_iter()
+            .map(|o| match o {
+                Op::Translate { path, by } => (path[0], by),
+                o => panic!("{o:?}"),
+            })
+            .collect()
+    }
+
+    fn item(id: i64, bounds: [f32; 4], location: [f32; 2]) -> AlignItem {
+        AlignItem { path: vec![id], bounds: Some(bounds), location }
+    }
+
+    #[test]
+    fn align_ops_follow_the_selection_and_ams_quirks() {
+        let a = || item(1, [0.0, 0.0, 10.0, 10.0], [5.0, 5.0]);
+        let b = || item(2, [20.0, 40.0, 40.0, 60.0], [30.0, 50.0]);
+        let c = || item(3, [100.0, 10.0, 110.0, 20.0], [105.0, 15.0]);
+        assert_eq!(moves(align_ops(&[a(), b()], "left")), [(2, [-20.0, 0.0, 0.0])]);
+        assert_eq!(moves(align_ops(&[a(), b()], "bottom")), [(1, [0.0, 50.0, 0.0])]);
+        // Centers move every layer to the middle of the selection's span: 0..40 -> 20.
+        assert_eq!(moves(align_ops(&[a(), b()], "hcenter")), [(1, [15.0, 0.0, 0.0]), (2, [-10.0, 0.0, 0.0])]);
+        assert!(align_ops(&[a()], "left").is_empty(), "needs two");
+        // vcenter: the left-most location is the anchor.
+        assert_eq!(moves(align_ops(&[b(), c(), a()], "vcenter")), [(2, [0.0, -45.0, 0.0]), (3, [0.0, -10.0, 0.0])]);
+        assert_eq!(moves(align_ops(&[c(), a(), b()], "hdistribute")), [(2, [25.0, 0.0, 0.0])]);
+        assert!(align_ops(&[a(), b()], "hdistribute").is_empty(), "needs three");
+        // A layer without bounds (audio, null, camera) is left out.
+        let audio = AlignItem { path: vec![4], bounds: None, location: [0.0, 0.0] };
+        assert!(align_ops(&[a(), audio], "left").is_empty());
+    }
+
+    #[test]
+    fn time_ops_align_distribute_move_and_trim() {
+        let (x, y, z) = ((vec![1], 1000, 2000), (vec![2], 3000, 5000), (vec![3], 2500, 3000));
+        let timing = |p: i64, s: i32, e: i32| Op::SetTiming { path: vec![p], start_ms: s, end_ms: e };
+        let sel = [x.clone(), y.clone()];
+        assert_eq!(time_ops(&sel, "align_start", 0, 0, 0), [timing(2, 1000, 3000)]);
+        assert_eq!(time_ops(&sel, "align_end", 0, 0, 0), [timing(1, 4000, 5000)]);
+        assert_eq!(time_ops(&sel, "move_left", 600, 600, 632), [timing(1, 600, 1600), timing(2, 600, 2600)]);
+        assert_eq!(time_ops(&sel, "trim_start", 1500, 1500, 1532), [Op::TrimStart { path: vec![1], ms: 1500 }]);
+        assert_eq!(
+            time_ops(&sel, "expand_start", 500, 500, 532),
+            [Op::DragTrim { path: vec![1], end: false, ms: 500 }, Op::DragTrim { path: vec![2], end: false, ms: 500 }]
+        );
+        assert_eq!(time_ops(&[y, x, z], "distribute_time", 0, 0, 0), [timing(3, 2000, 2500)]);
+    }
+
+    #[test]
+    fn time_action_applies_its_ops_as_one_edit() {
+        let mut p = project();
+        p.apply(&op(r#"{"op":"time_action","paths":[[7]],"action":"move_left","now":500,"frame_start":500,"frame_end":532}"#)).unwrap();
+        let g = &p.scene.elements[0];
+        assert_eq!((g.start_time, g.end_time), (500, 2500));
+        // Moving it where it already is changes nothing and leaves no undo step.
+        let undo = p.undo.len();
+        p.apply(&op(r#"{"op":"time_action","paths":[[7]],"action":"move_left","now":500,"frame_start":500,"frame_end":532}"#)).unwrap();
+        assert_eq!(p.undo.len(), undo);
+        assert!(p.apply(&op(r#"{"op":"align","paths":[[7]],"action":"left","ms":0}"#)).is_err());
+    }
 
     fn op(json: &str) -> Op {
         serde_json::from_str(json).unwrap()

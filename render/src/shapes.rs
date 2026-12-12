@@ -34,6 +34,8 @@ enum Param {
 
 struct ShapeDef {
     params: Vec<(String, Param)>,
+    /// Every `<params>` entry, in file order, as a handle drag reads it.
+    info: Vec<ParamInfo>,
     handles: Vec<HandleDef>,
     script: String,
     deprecated: bool,
@@ -53,6 +55,148 @@ pub struct HandleDef {
     pub style: String,
     /// none, dot, hollow-dot, grip, arrow or hollow-arrow.
     pub icon: String,
+}
+
+/// A live shape `<params>` entry as a handle drag reads it: its tag (`point`, `spinner`, ...)
+/// and its `type`, `min` and `max` attributes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ParamInfo {
+    pub id: String,
+    pub tag: String,
+    pub kind: Option<String>,
+    pub min: Option<String>,
+    pub max: Option<String>,
+}
+
+/// The dragged layer as `Renderer::handles` gives it: rotation in degrees, its own scale, and
+/// the scale and location with parenting.
+pub struct DragFrame {
+    pub rotation: f32,
+    pub own_scale: Vec2,
+    pub scale: Vec2,
+    pub location: Vec2,
+}
+
+/// `GeometryKt.rot`: `v` turned by `deg` degrees, clockwise on screen.
+fn rot(v: [f64; 2], deg: f64) -> [f64; 2] {
+    let (s, c) = deg.to_radians().sin_cos();
+    [v[0] * c - v[1] * s, v[0] * s + v[1] * c]
+}
+
+/// gLa.X.S on MOVE from `from` to `to` (scene pixels) with handle `h` (whose turned-back axis is
+/// `axis`) on `param`: updates `values` (the dragged param's and every point param's, by id)
+/// and returns how far the layer moves. `recenter` holds the point params kept centred on the
+/// layer origin; `lock` and `from_center` are the top bar's preferences.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_step(
+    h: &HandleDef,
+    axis: Vec2,
+    param: &ParamInfo,
+    values: &mut [(String, Vec<f32>)],
+    recenter: &[String],
+    from: Vec2,
+    to: Vec2,
+    f: &DragFrame,
+    lock: bool,
+    from_center: bool,
+) -> Vec2 {
+    let g = |v: Vec2| [v[0] as f64, v[1] as f64];
+    let (from, to, loc, scale, own) = (g(from), g(to), g(f.location), g(f.scale), g(f.own_scale));
+    let rotation = f.rotation as f64;
+    // y.wgr: turned back by the layer's rotation, then times its average scale, as AM does.
+    let k = (own[0] + own[1]) / 2.0;
+    let v = rot([to[0] - from[0], to[1] - from[1]], -rotation).map(|x| x * k);
+    let local = |p: [f64; 2]| [(p[0] - loc[0]) / scale[0], (p[1] - loc[1]) / scale[1]];
+    let (c, pr) = (local(to), local(from));
+    let mut angle = (c[0].atan2(c[1]) - pr[0].atan2(pr[1])).to_degrees();
+    if angle > 180.0 {
+        angle -= 360.0;
+    } else if angle < -180.0 {
+        angle += 360.0;
+    }
+    let length = c[0].hypot(c[1]) - pr[0].hypot(pr[1]);
+    let one = [if h.invert_x { -1.0 } else { 1.0 }, if h.invert_y { -1.0 } else { 1.0 }];
+    let get = |values: &[(String, Vec<f32>)], id: &str| values.iter().find(|x| x.0 == id).map(|x| x.1.iter().map(|&n| n as f64).collect::<Vec<_>>());
+    let set = |values: &mut [(String, Vec<f32>)], id: &str, v: Vec<f64>| {
+        if let Some(x) = values.iter_mut().find(|x| x.0 == id) {
+            x.1 = v.into_iter().map(|n| n as f32).collect();
+        }
+    };
+    let Some(cur) = get(values, &param.id) else { return [0.0, 0.0] };
+    let mut moved = [0.0f64; 2];
+    match param.tag.as_str() {
+        "point" if cur.len() >= 2 => {
+            let kind = h.kind.as_str();
+            let half = param.kind.as_deref() == Some("size") && matches!(kind, "x" | "y" | "xy") && !from_center;
+            let m = if half { 0.5 } else { 1.0 };
+            let (mut nx, mut ny) = (cur[0], cur[1]);
+            match kind {
+                "x" => nx += v[0] * m * one[0],
+                "y" => ny += v[1] * m * one[1],
+                "xy" => {
+                    nx += v[0] * m * one[0];
+                    ny += v[1] * m * one[1];
+                }
+                // AM throws NotImplementedError; no shape has such a handle.
+                _ => return [0.0, 0.0],
+            }
+            let pair = |s: &Option<String>, d: f64| {
+                let v: Vec<Option<f64>> = s.as_deref().unwrap_or("").split(',').map(|x| x.trim().parse().ok()).collect();
+                [v.first().copied().flatten().unwrap_or(d), v.get(1).copied().flatten().unwrap_or(d)]
+            };
+            let (lo, hi) = (pair(&param.min, -9999.0), pair(&param.max, 9999.0));
+            nx = nx.clamp(lo[0], hi[0]);
+            ny = ny.clamp(lo[1], hi[1]);
+            if h.lock_ratio && lock {
+                let (by_x, by_y) = (nx * cur[1] / cur[0], ny * cur[0] / cur[1]);
+                match kind {
+                    "x" => ny = by_x,
+                    "y" => nx = by_y,
+                    _ => (nx, ny) = ((by_y + nx) / 2.0, (ny + by_x) / 2.0),
+                }
+            }
+            if !nx.is_finite() || !ny.is_finite() || (nx == cur[0] && ny == cur[1]) {
+                return [0.0, 0.0];
+            }
+            set(values, &param.id, vec![nx, ny]);
+            if half {
+                // The opposite edge stays put.
+                moved = [(nx - cur[0]) * one[0], (ny - cur[1]) * one[1]];
+            } else if !recenter.is_empty() {
+                let mut mid = [0.0, 0.0];
+                for p in recenter {
+                    let v = get(values, p).unwrap_or_default();
+                    mid = [mid[0] + v.first().unwrap_or(&0.0), mid[1] + v.get(1).unwrap_or(&0.0)];
+                }
+                mid = mid.map(|x| x / recenter.len() as f64);
+                if mid != [0.0, 0.0] {
+                    moved = mid;
+                    for p in recenter {
+                        if let Some(v) = get(values, p) {
+                            set(values, p, vec![v[0] - mid[0], v[1] - mid[1]]);
+                        }
+                    }
+                }
+            }
+        }
+        "spinner" if !cur.is_empty() => {
+            let axis = rot(g(axis), rotation);
+            let w = [v[0] * one[0], v[1] * one[1]];
+            let next = match h.kind.as_str() {
+                "x" => cur[0] + w[0],
+                "y" => cur[0] + w[1],
+                "xy" => cur[0] + w[0] + w[1],
+                "axis" => cur[0] + w[0] * axis[0] + w[1] * axis[1],
+                "angle" => cur[0] + angle,
+                "radius" => cur[0] + length,
+                _ => cur[0],
+            };
+            let num = |s: &Option<String>, d: f64| s.as_deref().and_then(|x| x.trim().parse().ok()).unwrap_or(d);
+            set(values, &param.id, vec![next.clamp(num(&param.min, 0.0), num(&param.max, 1.0))]);
+        }
+        _ => {}
+    }
+    [moved[0] as f32, moved[1] as f32]
 }
 
 /// `PositionedShapeHandle`: a handle where `getHandles` puts it, in layer coordinates, and the
@@ -99,12 +243,16 @@ impl Assets {
             let Some(id) = root.attr("id") else { continue };
             let deprecated = root.attr("deprecated").as_deref() == Some("true");
             let mut params = Vec::new();
+            let mut info = Vec::new();
             let mut handles = Vec::new();
             let mut script = String::new();
             for c in root.elements() {
                 match c.name().as_str() {
                     "params" => {
                         for p in c.elements() {
+                            if let Some(id) = p.attr("id") {
+                                info.push(ParamInfo { id, tag: p.name(), kind: p.attr("type"), min: p.attr("min"), max: p.attr("max") });
+                            }
                             let (Some(pid), Some(d)) = (p.attr("id"), p.attr("default")) else { continue };
                             let value = match p.name().as_str() {
                                 "point" => {
@@ -140,7 +288,7 @@ impl Assets {
                     _ => {}
                 }
             }
-            shapes.insert(id, ShapeDef { params, handles, script, deprecated });
+            shapes.insert(id, ShapeDef { params, info, handles, script, deprecated });
         }
         let runtime = Runtime::new().map_err(|e| e.to_string())?;
         let effects = crate::effects::load(&dir.join("effects"))?;
@@ -226,6 +374,11 @@ impl Assets {
     /// file lacks take the definition default.
     pub fn live_outline(&self, id: &str, props: &[Property], env: &Env) -> Result<Outline, String> {
         self.call(id, props, env, "getPath", |_, result| Ok(script_outline(result)))
+    }
+
+    /// Every `<params>` entry of live shape `id`, in file order; empty for an unknown shape.
+    pub fn shape_params(&self, id: &str) -> &[ParamInfo] {
+        self.shapes.get(id).map_or(&[], |d| &d.info)
     }
 
     /// `LiveShapeScriptKt.getShapeHandles`: every `<handle>` of shape `id`, in file order, where
@@ -380,4 +533,73 @@ pub fn path_outline(contours: &[Contour], env: &Env) -> Vec<Outline> {
             exclude: c.exclude,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    // A layer at (100, 50), not turned or scaled; every drag starts at (200, 50).
+    const F: DragFrame = DragFrame { rotation: 0.0, own_scale: [1.0, 1.0], scale: [1.0, 1.0], location: [100.0, 50.0] };
+
+    fn handle(kind: &str, invert_x: bool, lock_ratio: bool) -> HandleDef {
+        HandleDef { id: String::new(), param: String::new(), kind: kind.into(), invert_x, invert_y: false, lock_ratio, style: String::new(), icon: String::new() }
+    }
+
+    fn param(id: &str, tag: &str, kind: Option<&str>, min: Option<&str>, max: Option<&str>) -> ParamInfo {
+        let s = |x: Option<&str>| x.map(str::to_owned);
+        ParamInfo { id: id.into(), tag: tag.into(), kind: s(kind), min: s(min), max: s(max) }
+    }
+
+    fn values(v: &[(&str, &[f32])]) -> Vec<(String, Vec<f32>)> {
+        v.iter().map(|(k, x)| (k.to_string(), x.to_vec())).collect()
+    }
+
+    #[test]
+    fn an_edge_handle_sizes_from_the_center_or_from_the_far_edge() {
+        let size = param("size", "point", Some("size"), None, None);
+        let mut v = values(&[("size", &[100.0, 100.0])]);
+        let moved = handle_step(&handle("x", false, false), [1.0, 0.0], &size, &mut v, &[], [200.0, 50.0], [210.0, 50.0], &F, false, true);
+        assert_eq!((v[0].1.clone(), moved), (vec![110.0, 100.0], [0.0, 0.0]));
+        // From the edge: half the move, and the layer follows so the far edge stays.
+        let mut v = values(&[("size", &[100.0, 100.0])]);
+        let moved = handle_step(&handle("x", true, false), [1.0, 0.0], &size, &mut v, &[], [200.0, 50.0], [190.0, 50.0], &F, false, false);
+        assert_eq!((v[0].1.clone(), moved), (vec![105.0, 100.0], [-5.0, 0.0]));
+    }
+
+    #[test]
+    fn a_lock_ratio_corner_keeps_the_ratio() {
+        let size = param("size", "point", Some("size"), None, None);
+        let mut v = values(&[("size", &[100.0, 50.0])]);
+        handle_step(&handle("xy", false, true), [1.0, 0.0], &size, &mut v, &[], [200.0, 50.0], [220.0, 50.0], &F, true, true);
+        // x gives 120 (y 60), y stays 50 (x 100): the two are averaged.
+        assert_eq!(v[0].1, [110.0, 55.0]);
+    }
+
+    #[test]
+    fn a_line_point_is_kept_centred_on_the_layer() {
+        let p2 = param("p2", "point", Some("layer"), None, None);
+        let mut v = values(&[("p1", &[-100.0, 100.0]), ("p2", &[100.0, -100.0])]);
+        let both = ["p1".to_owned(), "p2".to_owned()];
+        let moved = handle_step(&handle("xy", false, false), [1.0, 0.0], &p2, &mut v, &both, [200.0, 50.0], [220.0, 70.0], &F, false, true);
+        // p2 moved by (20, 20); the centre (10, 10) went to the layer.
+        assert_eq!((v[0].1.clone(), v[1].1.clone(), moved), (vec![-110.0, 90.0], vec![110.0, -90.0], [10.0, 10.0]));
+    }
+
+    #[test]
+    fn spinner_handles_follow_their_axis_angle_and_radius() {
+        let r = param("radius", "spinner", None, Some("0"), Some("2000"));
+        let mut v = values(&[("radius", &[100.0])]);
+        handle_step(&handle("radius", false, false), [1.0, 0.0], &r, &mut v, &[], [200.0, 50.0], [230.0, 50.0], &F, false, true);
+        assert!((v[0].1[0] - 130.0).abs() < 1e-4);
+        let a = param("a", "spinner", None, Some("-3600"), Some("3600"));
+        let mut v = values(&[("a", &[0.0])]);
+        handle_step(&handle("angle", false, false), [0.0, -1.0], &a, &mut v, &[], [200.0, 50.0], [100.0, -50.0], &F, false, true);
+        // atan2(x, y) from (100, 0) to (0, -100): 180 - 90 = 90º.
+        assert!((v[0].1[0] - 90.0).abs() < 1e-4);
+        let c = param("c", "spinner", None, Some("0"), Some("20"));
+        let mut v = values(&[("c", &[15.0])]);
+        handle_step(&handle("x", false, false), [1.0, 0.0], &c, &mut v, &[], [200.0, 50.0], [220.0, 50.0], &F, false, true);
+        assert_eq!(v[0].1, [20.0]);
+    }
 }

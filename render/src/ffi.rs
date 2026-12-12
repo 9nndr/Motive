@@ -7,7 +7,7 @@
 use crate::Renderer;
 use crate::shapes::Assets;
 use am_core::Document;
-use am_core::model::ops::{Op, Project, bookmarks, outline};
+use am_core::model::ops::{AlignItem, Op, Project, align_ops, bookmarks, element_at, outline};
 use am_core::model::{Scene, read_project, write_project};
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char};
@@ -503,7 +503,17 @@ pub unsafe extern "C" fn am_viewer_apply(viewer: *mut Viewer, op: *const c_char)
     let (mut v, op) = (unsafe { lock(viewer) }, unsafe { CStr::from_ptr(op) }.to_string_lossy());
     let value = catch_unwind(AssertUnwindSafe(|| {
         let op: Op = serde_json::from_str(&op).map_err(|e| e.to_string())?;
-        v.project.apply(&op)?;
+        let op = match op {
+            Op::Align { paths, action, ms } => Op::Batch { ops: align(&v, &paths, &action, ms) },
+            Op::DragHandle { path, handle, from, to, ms, t, lock, from_center } => {
+                Op::Batch { ops: v.renderer.drag_handle(&v.project.scene, &v.assets, &path, handle, from, to, ms, t, lock, from_center)? }
+            }
+            op => op,
+        };
+        // An align with nothing to move is no edit, and no undo step.
+        if op != (Op::Batch { ops: Vec::new() }) {
+            v.project.apply(&op)?;
+        }
         // A shape just added gets its parameters, as AM gives a new shape every default.
         let v = &mut *v;
         v.assets.fill_live_params(&mut v.project.scene);
@@ -516,6 +526,25 @@ pub unsafe extern "C" fn am_viewer_apply(viewer: *mut Viewer, op: *const c_char)
         Ok(Err(e)) => error(e),
         Err(_) => error("internal error"),
     })
+}
+
+/// [`Op::Align`] as translates: each layer's bounds (none for audio, nulls and cameras) and
+/// location at `ms` in its scope's time, in one call instead of one bounds call per layer.
+fn align(v: &Inner, paths: &[Vec<i64>], action: &str, ms: i32) -> Vec<Op> {
+    use am_core::model::ElementKind;
+    let scene = &v.project.scene;
+    let items: Vec<AlignItem> = paths
+        .iter()
+        .filter_map(|p| {
+            let e = element_at(scene, p)?;
+            let visual = !matches!(e.kind, ElementKind::Audio | ElementKind::Camera(_) | ElementKind::NullObject);
+            let t = (ms - e.start_time) as f32 / (e.end_time - e.start_time).max(1) as f32;
+            let at = e.transform.location.value_at(t);
+            let bounds = if visual { v.renderer.bounds(scene, &v.assets, p, ms as i64).ok() } else { None };
+            Some(AlignItem { path: p.clone(), bounds, location: [at[0], at[1]] })
+        })
+        .collect();
+    align_ops(&items, action)
 }
 
 /// Opens (`open`) or closes an undo batch: the edits applied between are one undo step, as

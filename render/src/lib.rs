@@ -889,6 +889,85 @@ impl Renderer {
         Err("empty path".into())
     }
 
+    /// [`Op::DragHandle`] as the edits it makes: the layer's move, if any, then every point
+    /// param's value and the dragged param's, each keyed at the playhead's keyframe (within half
+    /// a frame) or at `t` when the param is keyed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn drag_handle(
+        &self,
+        scene: &Scene,
+        assets: &Assets,
+        path: &[i64],
+        handle: usize,
+        from: [f32; 2],
+        to: [f32; 2],
+        ms: i64,
+        t: f32,
+        lock: bool,
+        from_center: bool,
+    ) -> Result<Vec<am_core::model::ops::Op>, String> {
+        use am_core::model::ops::{Op, Prop};
+        let d = self.handles(scene, assets, path, ms)?;
+        let h = d["handles"].get(handle).ok_or(format!("no handle {handle}"))?;
+        let n = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0) as f32;
+        let pair = |v: &serde_json::Value| [n(&v[0]), n(&v[1])];
+        let def = shapes::HandleDef {
+            id: String::new(),
+            param: h["param"].as_str().unwrap_or_default().to_owned(),
+            kind: h["type"].as_str().unwrap_or_default().to_owned(),
+            invert_x: h["invert"][0] == true,
+            invert_y: h["invert"][1] == true,
+            lock_ratio: h["lock_ratio"] == true,
+            style: String::new(),
+            icon: String::new(),
+        };
+        let frame = shapes::DragFrame {
+            rotation: n(&d["rotation"]),
+            own_scale: pair(&d["own_scale"]),
+            scale: pair(&d["scale"]),
+            location: pair(&d["location"]),
+        };
+        let e = am_core::model::ops::element_at(scene, path).ok_or("no layer")?;
+        let ElementKind::Shape { live: Some(live), properties, .. } = &e.kind else { return Err("not a live shape".into()) };
+        let params = assets.shape_params(live);
+        let param = params.iter().find(|p| p.id == def.param).ok_or(format!("no parameter `{}`", def.param))?;
+        // A param's value at `t` and whether it is keyed; none for a missing or fixed one.
+        let read = |id: &str| -> Option<(Vec<f32>, bool, Vec<f32>)> {
+            use am_core::model::PropValue;
+            match &properties.iter().find(|p| p.name == id)?.value {
+                PropValue::Vec2(k) => Some((k.value_at(t).to_vec(), k.keyed, k.keyframes.iter().map(|f| f.t).collect())),
+                PropValue::Float(k) => Some((vec![k.value_at(t)], k.keyed, k.keyframes.iter().map(|f| f.t).collect())),
+                _ => None,
+            }
+        };
+        let points: Vec<&str> = params.iter().filter(|p| p.tag == "point").map(|p| p.id.as_str()).collect();
+        let centred: Vec<String> = params
+            .iter()
+            .filter(|p| p.tag == "point" && !matches!(p.kind.as_deref(), Some("size" | "offset")))
+            .map(|p| p.id.clone())
+            .collect();
+        let keyed = e.transform.location.keyed || centred.iter().any(|c| read(c).is_some_and(|r| r.1));
+        let mut ids: Vec<&str> = points.clone();
+        if !ids.contains(&def.param.as_str()) {
+            ids.push(&def.param);
+        }
+        let mut values: Vec<(String, Vec<f32>)> = ids.iter().filter_map(|id| Some((id.to_string(), read(id)?.0))).collect();
+        let recenter: &[String] = if keyed { &[] } else { &centred };
+        let axis = pair(&h["axis"]);
+        let moved = shapes::handle_step(&def, axis, param, &mut values, recenter, from, to, &frame, lock, from_center);
+        // The keyframe the playhead is on (within half a frame), else `t` itself.
+        let tolerance = (100_000.0 / scene.fphs.max(1) as f32).round() / 2.0 / (e.end_time - e.start_time).max(1) as f32;
+        let mut ops = Vec::new();
+        if moved != [0.0, 0.0] {
+            ops.push(Op::Translate { path: path.to_vec(), by: [moved[0], moved[1], 0.0] });
+        }
+        for (id, value) in values {
+            let at = read(&id).and_then(|r| r.2.into_iter().find(|k| r.1 && (k - t).abs() <= tolerance)).unwrap_or(t);
+            ops.push(Op::SetValue { path: path.to_vec(), prop: Prop::Shape(id), value, at: Some(at) });
+        }
+        Ok(ops)
+    }
+
     /// The frame at `time_ms`, `w` x `h` (both even), as the YUV 4:2:0 bytes a video encoder takes:
     /// NV12 when `interleaved`, else I420. Converted on the GPU, so only those bytes come back.
     pub fn render_yuv(&self, scene: &Scene, assets: &Assets, time_ms: i64, w: u32, h: u32, interleaved: bool) -> Result<Vec<u8>, String> {

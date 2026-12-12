@@ -4,7 +4,8 @@
 use super::{Planes, Yuv};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::io::Read;
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
 /// The presentation time of every video packet in `file`, in µs, sorted.
@@ -60,16 +61,81 @@ fn info(file: &Path) -> Option<Info> {
     Some(i)
 }
 
-/// Runs ffmpeg for each frame: the desktop only renders tests and exports.
-pub struct Decoder(PathBuf);
+/// One ffmpeg per file that keeps decoding frames in order from its last seek, so playback
+/// and export read the next frame from a pipe instead of starting ffmpeg for each one (35 to
+/// 50 ms a frame on an M1, which held a video to about 20 fps). A jump back, or one further
+/// ahead than [`SKIP_MAX`] frames, starts it again at the frame wanted.
+pub struct Decoder {
+    file: PathBuf,
+    /// Every frame's presentation time in µs, sorted: the order ffmpeg hands frames out in.
+    times: Vec<i64>,
+    stream: Option<Stream>,
+}
+
+/// Frames read and dropped to reach a later one; decoding them beats a new ffmpeg up to
+/// about this many.
+const SKIP_MAX: usize = 90;
+
+struct Stream {
+    child: Child,
+    out: ChildStdout,
+    /// The index in `times` of the next frame the pipe gives.
+    next: usize,
+}
+
+impl Stream {
+    fn start(file: &Path, times: &[i64], index: usize) -> Option<Stream> {
+        // Half a millisecond early: ffmpeg drops frames before the seek point, and `pts_time` is rounded.
+        let seek = format!("{:.6}", (times[index] - 500).max(0) as f64 / 1e6);
+        let mut child = Command::new(crate::ff_tool("ffmpeg"))
+            .args(["-v", "error", "-noautorotate", "-ss", &seek, "-i"])
+            .arg(file)
+            // Every frame once, none repeated or dropped, so the n-th out is times[index + n].
+            .args(["-map", "0:v:0", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let out = child.stdout.take()?;
+        Some(Stream { child, out, next: index })
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
 
 impl Decoder {
     pub fn open(file: &Path) -> Option<Decoder> {
-        Some(Decoder(file.to_owned()))
+        Some(Decoder { file: file.to_owned(), times: frame_times(file)?, stream: None })
     }
 
     pub fn frame(&mut self, pts: i64) -> Option<Planes> {
-        frame(&self.0, pts)
+        let index = self.times.partition_point(|&t| t < pts);
+        if index >= self.times.len() {
+            return frame(&self.file, pts);
+        }
+        let reuse = matches!(&self.stream, Some(s) if s.next <= index && index - s.next <= SKIP_MAX);
+        if !reuse {
+            self.stream = Stream::start(&self.file, &self.times, index);
+        }
+        let i = info(&self.file)?;
+        let (cw, ch) = (i.width.div_ceil(2), i.height.div_ceil(2));
+        let mut raw = vec![0u8; i.width * i.height + 2 * cw * ch];
+        let s = self.stream.as_mut()?;
+        while s.next <= index {
+            if s.out.read_exact(&mut raw).is_err() {
+                // The file ended early or ffmpeg failed: one frame the old way.
+                self.stream = None;
+                return frame(&self.file, pts);
+            }
+            s.next += 1;
+        }
+        Some(planes(&raw, i))
     }
 
     /// `pts` itself: ffmpeg is not asked for sync frames.
@@ -89,14 +155,53 @@ fn frame(file: &Path, pts: i64) -> Option<Planes> {
         .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
         .output()
         .ok()?;
-    let (w, h) = (i.width, i.height);
-    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let (cw, ch) = (i.width.div_ceil(2), i.height.div_ceil(2));
     let raw = out.stdout;
-    if raw.len() < w * h + 2 * cw * ch {
+    if raw.len() < i.width * i.height + 2 * cw * ch {
         return None;
     }
+    Some(planes(&raw, i))
+}
+
+/// A 4:2:0 frame of `i`'s size from ffmpeg's yuv420p bytes, turned as the file says.
+fn planes(raw: &[u8], i: Info) -> Planes {
+    let (w, h) = (i.width, i.height);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let (y, rest) = raw.split_at(w * h);
     let (u, v) = rest.split_at(cw * ch);
+    let v = &v[..cw * ch];
     let p = Yuv { width: w, height: h, y, y_stride: w, u, v, chroma_stride: cw, chroma_step: 1, bt709: i.bt709, full_range: i.full_range };
-    Some(p.planes(i.rotation))
+    p.planes(i.rotation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streams_frames_in_order_and_seeks_back() {
+        if !crate::ff_tool("ffmpeg").is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("am-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ramp.mp4");
+        // Frame n is grey n * 8; lossless H.264 with B-frames, so decode and display order differ.
+        let made = Command::new(crate::ff_tool("ffmpeg"))
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x32:r=30:d=1,format=yuv420p,geq=lum='N*8':cb=128:cr=128"])
+            .args(["-c:v", "libx264", "-qp", "0", "-bf", "2", "-g", "12"])
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut d = Decoder::open(&file).unwrap();
+        let times = d.times.clone();
+        assert_eq!(times.len(), 30);
+        let grey = |d: &mut Decoder, n: usize| d.frame(times[n]).unwrap().y[0] as i32;
+        // In order, then a skip ahead on the same ffmpeg, then back, which starts a new one.
+        for n in [0, 1, 2, 3, 10, 29, 5, 6] {
+            assert!((grey(&mut d, n) - n as i32 * 8).abs() <= 1, "frame {n}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -81,13 +81,19 @@ class _Drag {
 
   final Layer layer;
   final int row;
-  final _Mode mode;
+  _Mode mode;
   final Offset down;
   int start, end;
 
   /// The other picked layers a multi-select move carries.
   List<Layer> others = const [];
   bool active = false;
+
+  /// A mouse needs no hold: it starts on the first move, as a desk's drag does.
+  bool mouse = false;
+
+  /// Dropped, waiting for the edit: drawn, but no longer following the pointer.
+  bool landed = false;
   double scrolled = 0; // px the timeline auto-scrolled under the finger
   double dy = 0; // reorder offset
 }
@@ -244,7 +250,7 @@ class _AmTimelineState extends State<AmTimeline>
       _ => (null, 0),
     };
     if (mode == null) return;
-    final d = _Drag(l, row, mode, p);
+    final d = _Drag(l, row, mode, p)..mouse = e.kind == PointerDeviceKind.mouse;
     if (mode == _Mode.move && widget.multi.contains(l.id)) {
       d.others = [
         for (final o in _rows)
@@ -261,12 +267,30 @@ class _AmTimelineState extends State<AmTimeline>
   void _onMove(PointerMoveEvent e, double width) {
     if (_header case final h?) return _headerMove(h, e.localPosition);
     final d = _drag;
-    if (d == null) return;
+    if (d == null || d.landed) return;
     final moved = e.localPosition - d.down;
     if (!d.active) {
-      // Moving before the hold fires is a scroll, as when AM's RecyclerView intercepts.
-      if (moved.distance > kTouchSlop) _cancelDrag();
-      return;
+      if (moved.distance <= kTouchSlop) return;
+      if (!d.mouse) {
+        // Moving before the hold fires is a scroll, as when AM's RecyclerView intercepts.
+        _cancelDrag();
+        return;
+      }
+      final upDown = moved.dy.abs() > moved.dx.abs();
+      // A mouse on a row's empty part reorders going up or down; sideways it scrolls.
+      if (d.mode == _Mode.reorder && !upDown && d.down.dx < width - 35) {
+        _cancelDrag();
+        return;
+      }
+      _hold?.cancel();
+      // A mouse dragging a bar up or down reorders it instead (one layer only).
+      if (d.mode == _Mode.move &&
+          d.others.isEmpty &&
+          widget.onReorder != null &&
+          upDown) {
+        d.mode = _Mode.reorder;
+      }
+      setState(() => d.active = true);
     }
     if (d.mode == _Mode.reorder) {
       setState(() => d.dy = moved.dy);
@@ -328,10 +352,14 @@ class _AmTimelineState extends State<AmTimeline>
         0,
         _rows.length - 1,
       );
-      if (to != d.row) widget.onReorder?.call(l, to);
+      if (to != d.row) {
+        _land(d..dy = (to - d.row) * _rowHeight);
+        widget.onReorder?.call(l, to);
+      }
       return;
     }
     if (d.start == l.startMs && d.end == l.endMs) return;
+    _land(d);
     if (d.others.isNotEmpty) {
       final shift = d.start - l.startMs;
       widget.onMoveMany?.call([
@@ -406,6 +434,14 @@ class _AmTimelineState extends State<AmTimeline>
     }
   }
 
+  /// Keeps a dropped drag drawn where it ended until the edited layers arrive, so the bar does
+  /// not flash back to where it was; a second at most, in case the edit fails.
+  void _land(_Drag d) {
+    d.landed = true;
+    _drag = d;
+    _hold = Timer(const Duration(seconds: 1), _cancelDrag);
+  }
+
   void _cancelDrag() {
     _header = null;
     _hold?.cancel();
@@ -450,6 +486,10 @@ class _AmTimelineState extends State<AmTimeline>
   @override
   void didUpdateWidget(AmTimeline old) {
     super.didUpdateWidget(old);
+    if (_drag?.landed == true && !identical(widget.layers, old.layers)) {
+      _hold?.cancel();
+      _drag = null;
+    }
     // A seek from elsewhere (play, a button) ends a glide.
     if (widget.ms != old.ms && widget.ms != _sent) _fling?.stop();
     if (old.selected?.id == widget.selected?.id) return;
