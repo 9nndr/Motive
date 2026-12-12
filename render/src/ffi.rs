@@ -238,6 +238,41 @@ pub unsafe extern "C" fn am_package_unpack(package: *const c_char, media: *const
     to_c(value)
 }
 
+/// Gives `to` the media file `from`, both linked to one copy in `pool` (a plain copy where links
+/// fail); see [`crate::media_store`].
+///
+/// # Safety
+/// All three are null or NUL-terminated paths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_media_link(from: *const c_char, to: *const c_char, pool: *const c_char) -> *mut c_char {
+    // SAFETY: guaranteed by the caller.
+    let (Some(from), Some(to), Some(pool)) = (unsafe { path(from) }, unsafe { path(to) }, unsafe { path(pool) }) else {
+        return to_c(error("null argument"));
+    };
+    to_c(match crate::media_store::link_or_copy(&from, &to, &pool) {
+        Ok(()) => json!({ "ok": true }),
+        Err(e) => error(e.to_string()),
+    })
+}
+
+/// Pools the media files of the projects under `root` in `pool`, one copy per content, and drops
+/// pool files nothing links to (see [`crate::media_store::dedupe`]); answers the bytes freed.
+///
+/// # Safety
+/// Both are null or NUL-terminated paths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_media_dedupe(root: *const c_char, pool: *const c_char) -> *mut c_char {
+    // SAFETY: guaranteed by the caller.
+    let (Some(root), Some(pool)) = (unsafe { path(root) }, unsafe { path(pool) }) else {
+        return to_c(error("null argument"));
+    };
+    to_c(match catch_unwind(|| crate::media_store::dedupe(&root, &pool)) {
+        Ok(Ok(freed)) => json!({ "ok": true, "freed": freed }),
+        Ok(Err(e)) => error(e.to_string()),
+        Err(_) => error("internal error"),
+    })
+}
+
 /// Renders the frame at `t_ms` at `w` x `h` pixels into `rgba`: w × h × 4 bytes, premultiplied alpha,
 /// rows from the top. A size below the scene's draws a smaller preview, as AM does. The JSON
 /// lists in `skipped` what was not drawn.

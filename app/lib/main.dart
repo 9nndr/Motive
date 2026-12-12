@@ -3,6 +3,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'am_ui.dart';
 import 'core/am_core.dart';
@@ -32,6 +34,23 @@ void main() {
       thumbnailer: renderThumbnail,
     ),
   );
+  clearStaleCache().ignore();
+}
+
+/// Leftovers of earlier runs in the cache, none in use at launch: the files the picker copied
+/// there, media picked in a template editor that was left, downloads and unpacked packages.
+/// Exports stay; they keep their own six days (EditorPage._cachedExport).
+Future<void> clearStaleCache() async {
+  await FilePicker.clearTemporaryFiles();
+  final cache = await getTemporaryDirectory();
+  for (final e in cache.listSync()) {
+    final name = e.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
+    if (name == 'template-media' ||
+        name == 'packages' ||
+        name.startsWith('link-')) {
+      await e.delete(recursive: true);
+    }
+  }
 }
 
 /// The card picture at AM's thumbnail time (SceneKt.getThumbTime): a third of the latest end

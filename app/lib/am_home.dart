@@ -359,8 +359,13 @@ class _ProjectsPageState extends State<ProjectsPage> {
       for (final f in files.entries) {
         final to = File('${p.mediaDir}/${f.key}');
         await to.parent.create(recursive: true);
-        await File(f.value).copy(to.path);
-        await File(f.value).delete();
+        // Moved, not copied: the cache and the projects share a file system on a phone.
+        try {
+          await File(f.value).rename(to.path);
+        } on FileSystemException {
+          await File(f.value).copy(to.path);
+          await File(f.value).delete();
+        }
       }
       added = _Entry(p)..bytes = xml;
       await _inspect(added);

@@ -2,14 +2,14 @@
 # Build am_core and am_render for Android and place the .so files where Gradle packages them,
 # then copy Alight Motion's effect and shape XML and the text fonts (from the git-ignored re/ folder)
 # into the app.
-# Needs: rustup targets aarch64-linux-android armv7-linux-androideabi x86_64-linux-android,
+# Needs: rustup target aarch64-linux-android (arm64 phones, and emulators on Apple silicon),
 # cargo-ndk, and libclang on the host (rquickjs generates its Android bindings with bindgen).
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 : "${ANDROID_NDK_HOME:=$(ls -d "$HOME"/Library/Android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)}"
 export ANDROID_NDK_HOME
 for crate in core render; do
-  (cd "$root/$crate" && cargo ndk -P 26 -t arm64-v8a -t armeabi-v7a -t x86_64 \
+  (cd "$root/$crate" && cargo ndk -P 26 -t arm64-v8a \
     -o "$root/app/android/app/src/main/jniLibs" build --release --lib)
 done
 src="$root/re/extracted/assets"

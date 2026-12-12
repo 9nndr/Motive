@@ -47,6 +47,16 @@ final _unpack = _lib
       Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>),
       Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)
     >('am_package_unpack');
+final _mediaLink = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>)
+    >('am_media_link');
+final _mediaDedupe = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)
+    >('am_media_dedupe');
 final _render = _lib
     .lookupFunction<
       Pointer<Utf8> Function(
@@ -984,6 +994,34 @@ Future<List<Uint8List>> unpackPackage(String package, String mediaDir) =>
         malloc.free(m);
       }
     });
+
+/// Gives the media file [from] a second name [to] without a second copy of its bytes: both
+/// become links to one copy in [pool] (render/src/media_store.rs), on a background isolate.
+Future<void> linkMedia(String from, String to, String pool) => Isolate.run(() {
+  final f = from.toNativeUtf8();
+  final t = to.toNativeUtf8();
+  final p = pool.toNativeUtf8();
+  try {
+    _take(_mediaLink(f, t, p));
+  } finally {
+    malloc.free(f);
+    malloc.free(t);
+    malloc.free(p);
+  }
+});
+
+/// Keeps each media file of the projects under [root] once, in [pool], and drops pool files no
+/// project uses; the bytes freed.
+Future<int> dedupeMedia(String root, String pool) => Isolate.run(() {
+  final r = root.toNativeUtf8();
+  final p = pool.toNativeUtf8();
+  try {
+    return _take(_mediaDedupe(r, p))['freed'] as int;
+  } finally {
+    malloc.free(r);
+    malloc.free(p);
+  }
+});
 
 /// Copies the bundled AM effect and shape XML and text fonts to a folder the renderer can read,
 /// once per set of files, and returns that folder.

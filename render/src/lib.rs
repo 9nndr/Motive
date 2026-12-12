@@ -9,6 +9,7 @@ pub mod effects;
 pub mod export;
 mod nanovg;
 pub mod ffi;
+pub mod media_store;
 pub mod package;
 pub mod repeat;
 pub mod scripts;

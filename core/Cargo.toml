@@ -11,3 +11,9 @@ crate-type = ["lib", "cdylib", "staticlib"]
 quick-xml = "0.42.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+
+# Smaller and faster native libraries for the app.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

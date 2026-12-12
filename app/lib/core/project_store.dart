@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'am_render.dart' show dedupeMedia, linkMedia;
 import 'project_source.dart';
 
 /// One stored project.
@@ -55,9 +56,20 @@ class DiskProjectStore implements ProjectStore {
 
   final Directory root;
 
-  static Future<ProjectStore> open() async => DiskProjectStore(
-    Directory('${(await getApplicationDocumentsDirectory()).path}/projects'),
-  );
+  /// Where media files live once, linked from the projects' `media/` folders.
+  String get pool => '${root.parent.path}/media_pool';
+
+  /// Also pools the media of older projects, copied before they were linked, and drops pooled
+  /// files no project uses; in the background, as it reads every new file once.
+  static Future<ProjectStore> open() async {
+    final store = DiskProjectStore(
+      Directory('${(await getApplicationDocumentsDirectory()).path}/projects'),
+    );
+    if (store.root.existsSync()) {
+      dedupeMedia(store.root.path, store.pool).ignore();
+    }
+    return store;
+  }
 
   Directory _dir(StoredProject p) => Directory('${root.path}/${p.id}');
   File _xml(String id) => File('${root.path}/$id/project.xml');
@@ -134,10 +146,7 @@ class DiskProjectStore implements ProjectStore {
       await for (final e in media.list(recursive: true)) {
         final rel = e.path.substring(media.path.length);
         if (e is File) {
-          await File(
-            '${root.path}/$id/media$rel',
-          ).parent.create(recursive: true);
-          await e.copy('${root.path}/$id/media$rel');
+          await linkMedia(e.path, '${root.path}/$id/media$rel', pool);
         }
       }
     }

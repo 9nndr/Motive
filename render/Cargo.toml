@@ -29,3 +29,9 @@ wgpu = { version = "31.0.1", features = ["naga-ir"] }
 rquickjs = { version = "0.15.0", features = ["bindgen"] }
 # MediaExtractor and MediaCodec decode video fills.
 ndk-sys = { version = "0.6.0", features = ["audio", "media"] }
+
+# Smaller and faster native libraries for the app.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

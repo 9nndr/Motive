@@ -34,7 +34,7 @@ void main() {
     expect(await store.read(a), [3]);
     expect((await store.list()).first.mediaDir, a.mediaDir);
 
-    // A duplicate is a new project, last changed, with its own copy of the media.
+    // A duplicate is a new project, last changed, whose media outlive the original.
     await Future<void>.delayed(const Duration(milliseconds: 1100));
     final c = await store.duplicate(a, Uint8List.fromList([4]));
     expect(await store.list(), [c, a, b]);
