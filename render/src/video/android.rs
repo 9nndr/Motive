@@ -64,20 +64,45 @@ pub(crate) fn open(file: &Path, kind: &[u8]) -> Option<Track> {
 
 /// The presentation time of every video sample in `file`, in µs, sorted.
 pub fn frame_times(file: &Path) -> Option<Vec<i64>> {
+    scan(file).map(|s| s.0.clone())
+}
+
+/// Every sample's time and the sync samples' times of `file`, sorted, read once per file: each
+/// extractor call is a trip to the media process (200 ms for 900 samples on the phone), and the
+/// preview, its decoder and the timeline's tiles all need them. The key holds the size and time,
+/// since a `/proc/self/fd/N` path names another file once the app reopens the phone's media.
+// shortcut: kept until the app exits; a few bytes a frame.
+fn scan(file: &Path) -> Option<Arc<(Vec<i64>, Vec<i64>)>> {
+    type Key = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
+    static CACHE: Mutex<Option<std::collections::HashMap<Key, Arc<(Vec<i64>, Vec<i64>)>>>> = Mutex::new(None);
+    let meta = std::fs::metadata(file).ok()?;
+    let key = (file.to_owned(), meta.len(), meta.modified().ok());
+    if let Some(s) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(&key) {
+        return Some(s.clone());
+    }
     let t = open(file, b"video/")?;
-    let mut times = Vec::new();
+    let (mut times, mut keys) = (Vec::new(), Vec::new());
     loop {
         let pts = unsafe { n::AMediaExtractor_getSampleTime(t.ex) };
         if pts < 0 {
             break;
         }
         times.push(pts);
+        if unsafe { n::AMediaExtractor_getSampleFlags(t.ex) } & n::AMEDIAEXTRACTOR_SAMPLE_FLAG_SYNC as u32 != 0 {
+            keys.push(pts);
+        }
         if !unsafe { n::AMediaExtractor_advance(t.ex) } {
             break;
         }
     }
+    if times.is_empty() {
+        return None;
+    }
     times.sort_unstable();
-    (!times.is_empty()).then_some(times)
+    keys.sort_unstable();
+    let s = Arc::new((times, keys));
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(key, s.clone());
+    Some(s)
 }
 
 pub(crate) struct Codec(pub(crate) *mut n::AMediaCodec);
@@ -119,21 +144,7 @@ const AHEAD: usize = 4;
 
 impl Decoder {
     pub fn open(file: &Path) -> Option<Decoder> {
-        let scan = open(file, b"video/")?;
-        let mut keys = Vec::new();
-        loop {
-            let pts = unsafe { n::AMediaExtractor_getSampleTime(scan.ex) };
-            if pts < 0 {
-                break;
-            }
-            if unsafe { n::AMediaExtractor_getSampleFlags(scan.ex) } & n::AMEDIAEXTRACTOR_SAMPLE_FLAG_SYNC as u32 != 0 {
-                keys.push(pts);
-            }
-            if !unsafe { n::AMediaExtractor_advance(scan.ex) } {
-                break;
-            }
-        }
-        keys.sort_unstable();
+        let keys = scan(file)?.1.clone();
         let mut codec = Running::open(file)?;
         let shared = Arc::new((Mutex::new(State { seek: true, ..Default::default() }), Condvar::new()));
         let s = shared.clone();

@@ -2234,9 +2234,15 @@ class _EditorPageState extends State<EditorPage>
       return;
     }
     final local = _ms - _base(_scope);
+    // AM outlines a picked layer while rendering it (renderSelection), so only the ones the
+    // frame draws: shown and on at the playhead.
     final picked = [
       for (final o in _picked())
-        if (!const {'audio', 'null', 'camera'}.contains(o.kind)) o,
+        if (!const {'audio', 'null', 'camera'}.contains(o.kind) &&
+            !o.hidden &&
+            o.startMs <= local &&
+            local < o.endMs)
+          o,
     ];
     _multiBoxesBusy = true;
     _call((v) => v.boundsAll([for (final o in picked) o.path], local)).then((
@@ -3947,8 +3953,13 @@ class _EditorPageState extends State<EditorPage>
   Future<void> _addMedia({
     required bool sound,
     ({String name, Stream<List<int>> data})? picked,
+    DeviceMedia? device,
   }) async {
-    final media = await _importMedia(sound: sound, picked: picked);
+    final media = await _importMedia(
+      sound: sound,
+      picked: picked,
+      device: device,
+    );
     if (media != null) {
       await _edit({
         'op': 'add_media',
@@ -3968,40 +3979,60 @@ class _EditorPageState extends State<EditorPage>
   }
 
   /// The picked file copied into the project's media, with what the media ops take; null when
-  /// cancelled or not usable.
+  /// cancelled or not usable. [device]: an item of the add popup's browser, copied straight from the MediaStore, whose
+  /// size and length the MediaStore already knows.
   Future<Map<String, Object?>?> _importMedia({
     required bool sound,
     ({String name, Stream<List<int>> data})? picked,
+    DeviceMedia? device,
   }) async {
     final dir = widget.mediaDir;
     if (dir == null) {
       _message('This project has no media folder');
       return null;
     }
-    picked ??= await widget.mediaPicker(sound);
-    if (picked == null) return null;
-    final mime = mediaMime(picked.name);
+    if (device == null) picked ??= await widget.mediaPicker(sound);
+    final fileName = device?.name ?? picked?.name;
+    if (fileName == null) return null;
+    final mime = mediaMime(fileName);
     if (mime == null || mime.startsWith('audio/') != sound) {
-      _message('Not added: ${picked.name} is not a file Motive can use here');
+      _message('Not added: $fileName is not a file Motive can use here');
       return null;
     }
     try {
       await Directory(dir).create(recursive: true);
       // A name not used yet: clip.mp4, clip-1.mp4, ...
-      final dot = picked.name.lastIndexOf('.');
-      final stem = picked.name
+      final dot = fileName.lastIndexOf('.');
+      final stem = fileName
           .substring(0, dot)
           .replaceAll(RegExp(r'[/\\:]'), '_');
-      final ext = picked.name.substring(dot);
+      final ext = fileName.substring(dot);
       var name = '$stem$ext';
       for (var i = 1; File('$dir/$name').existsSync(); i++) {
         name = '$stem-$i$ext';
       }
       final file = File('$dir/$name');
-      final sink = file.openWrite();
-      await sink.addStream(picked.data);
-      await sink.close();
-      final info = await probeMedia(file.path, mime);
+      if (device != null) {
+        await copyDeviceMedia(device.uri, file.path);
+      } else {
+        final sink = file.openWrite();
+        await sink.addStream(picked!.data);
+        await sink.close();
+      }
+      final known =
+          device != null &&
+          (sound
+              ? device.ms > 0
+              : device.width > 0 &&
+                    device.height > 0 &&
+                    (mime.startsWith('image/') || device.ms > 0));
+      final info = known
+          ? (
+              width: device.width,
+              height: device.height,
+              ms: mime.startsWith('image/') ? null : device.ms,
+            )
+          : await probeMedia(file.path, mime);
       final uri = 'amproj:$name';
       _viewer?.mediaFile(uri, file.path);
       return {
@@ -4487,10 +4518,7 @@ class _EditorPageState extends State<EditorPage>
               onDeviceMedia: (m, audio) async {
                 setState(() => _addOpen = false);
                 try {
-                  await _addMedia(
-                    sound: audio,
-                    picked: await openDeviceMedia(m),
-                  );
+                  await _addMedia(sound: audio, device: m);
                 } catch (e) {
                   _message('Could not add ${m.name}: $e');
                 }

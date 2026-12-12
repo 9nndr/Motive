@@ -233,6 +233,7 @@ class MainActivity : FlutterActivity() {
             MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE,
             MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, "duration",
             if (audio) null else MediaStore.Files.FileColumns.MEDIA_TYPE,
+            if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.ORIENTATION else null,
         ).toTypedArray()
         val where = kinds?.let { "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (${it.joinToString()})" }
         contentResolver.query(base, cols, where, null, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { c ->
@@ -245,9 +246,14 @@ class MainActivity : FlutterActivity() {
                         android.content.ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
                     else -> android.content.ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
                 }
+                // A turned picture's stored size may or may not be swapped: sent as unknown, so
+                // the app measures it.
+                val turn = c.getColumnIndex(MediaStore.MediaColumns.ORIENTATION).takeIf { it >= 0 }?.let { c.getInt(it) } ?: 0
+                val known = turn % 180 == 0
                 out.add(mapOf(
                     "uri" to uri.toString(), "name" to (c.getString(1) ?: "media"), "mime" to c.getString(2),
-                    "width" to c.getInt(3), "height" to c.getInt(4), "duration" to c.getLong(5),
+                    "width" to (if (known) c.getInt(3) else 0), "height" to (if (known) c.getInt(4) else 0),
+                    "duration" to c.getLong(5),
                 ))
             }
         }

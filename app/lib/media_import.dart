@@ -104,18 +104,9 @@ Future<Uint8List?> deviceThumb(String uri, {int size = 240}) =>
     ? _channel.invokeMethod<Uint8List>('thumb', {'uri': uri, 'size': size})
     : Future.value();
 
-/// [m] copied out of the MediaStore into a temporary file, as a picked file.
-Future<({String name, Stream<List<int>> data})> openDeviceMedia(
-  DeviceMedia m,
-) async {
-  final dir = await Directory.systemTemp.createTemp('pick');
-  final file = File('${dir.path}/${m.name.replaceAll('/', '_')}');
-  await _channel.invokeMethod<void>('copyUri', {
-    'uri': m.uri,
-    'path': file.path,
-  });
-  return (name: m.name, data: file.openRead());
-}
+/// Copies MediaStore item [uri] to [path], natively.
+Future<void> copyDeviceMedia(String uri, String path) =>
+    _channel.invokeMethod<void>('copyUri', {'uri': uri, 'path': path});
 
 /// Plays [uri] as the audio tab's preview, replacing any; null stops it.
 Future<void> previewDeviceAudio(String? uri) async {
