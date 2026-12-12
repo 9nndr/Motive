@@ -15,6 +15,7 @@ import 'core/project_source.dart';
 import 'core/project_store.dart';
 import 'editor_page.dart';
 import 'new_project.dart';
+import 'template_editor_page.dart';
 
 typedef Inspector = Future<Inspection> Function(Uint8List bytes);
 typedef Thumbnailer =
@@ -262,15 +263,16 @@ class _ProjectsPageState extends State<ProjectsPage> {
     );
     if (choice == null || !mounted) return;
     if (choice == _ImportDialog.file) {
-      await _import(widget.source.pick, asTemplate: true);
-      return;
+      return _landTemplates(
+        await _import(widget.source.pick, asTemplate: true),
+      );
     }
     setState(() {
       _busy = 'Downloading…';
       _failure = null;
       _download = (0, null);
     });
-    await _import(
+    final added = await _import(
       () => widget.source.link(
         choice,
         onProgress: (got, total) {
@@ -287,26 +289,110 @@ class _ProjectsPageState extends State<ProjectsPage> {
       ),
       asTemplate: true,
     );
+    await _landTemplates(added);
+  }
+
+  /// AM after an import (MA:4070-4090): one template opens in the template editor; more stay
+  /// under Your Templates.
+  Future<void> _landTemplates(List<_Entry> added) async {
+    if (added.isEmpty || !mounted) return;
+    // Exit from the template editor comes back to the template.
+    _showKind(_Kind.template);
+    if (added.length == 1) await _openTemplate(added.single);
+  }
+
+  void _showKind(_Kind k) {
+    _showTab(_Tab.projects);
+    _page = k.index;
+    // The pager may only be built in the next frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_pager.hasClients) _pager.jumpToPage(k.index);
+    });
+  }
+
+  /// Opening a template (MA.XMy, bi6): its pictures and videos can be swapped in AM's template
+  /// editor first, on a copy without the templateLink. Only Continue to Timeline keeps that
+  /// copy, under Projects; Exit drops it. A template with no media goes straight to the
+  /// timeline, as in AM.
+  Future<void> _openTemplate(_Entry e) async {
+    if (_opening) return;
+    _opening = true;
+    final copy = setSceneAttr(e.bytes, 'templateLink', null);
+    Viewer? viewer;
+    var media = false;
+    try {
+      viewer = await widget.opener(copy, e.project.mediaDir);
+      media = mediaSlots(await viewer.layers(0)).isNotEmpty;
+    } catch (err) {
+      viewer?.close();
+      _opening = false;
+      return _fail('Could not open ${e.title}: $err');
+    }
+    _opening = false;
+    if (!mounted || !media) {
+      viewer.close();
+      if (mounted) await _keepFromTemplate(e, copy, const {});
+      return;
+    }
+    final result = await Navigator.of(context).push<TemplateResult>(
+      MaterialPageRoute(
+        builder: (_) =>
+            TemplateEditorPage(viewer: viewer!, mediaDir: e.project.mediaDir),
+      ),
+    );
+    if (result != null && mounted) {
+      await _keepFromTemplate(e, result.xml, result.files);
+    }
+  }
+
+  /// Continue to Timeline: [xml] becomes a project with the template's media and the [files]
+  /// picked in the template editor, and opens in the editor.
+  Future<void> _keepFromTemplate(
+    _Entry template,
+    Uint8List xml,
+    Map<String, String> files,
+  ) async {
+    final _Entry added;
+    try {
+      final store = await widget.store;
+      final p = await store.duplicate(template.project, xml);
+      for (final f in files.entries) {
+        final to = File('${p.mediaDir}/${f.key}');
+        await to.parent.create(recursive: true);
+        await File(f.value).copy(to.path);
+        await File(f.value).delete();
+      }
+      added = _Entry(p)..bytes = xml;
+      await _inspect(added);
+    } catch (err) {
+      return _fail('Could not keep the project: $err');
+    }
+    if (!mounted) return;
+    setState(() => _entries = [added, ...?_entries]);
+    _thumb(added);
+    _showKind(_Kind.project);
+    await _edit(added);
   }
 
   /// AM's create-project sheet: an empty project, opened in the editor at once as AM does.
   Future<void> _create() async {
     final taken = {for (final e in _entries ?? const <_Entry>[]) e.title};
-    final e = await _import(() => showNewProjectSheet(context, taken: taken));
-    if (e != null && mounted) await _edit(e);
+    final added = await _import(
+      () => showNewProjectSheet(context, taken: taken),
+    );
+    if (added.isNotEmpty && mounted) await _edit(added.single);
   }
 
-  /// Keeps the project [pick] gives as a new stored project; null if cancelled or unreadable.
-  /// With [asTemplate], AM's import: the original is kept under Your Templates with a
-  /// templateLink, and a copy without one goes to Projects for editing; the copy is returned.
-  Future<_Entry?> _import(
+  /// Keeps the projects [pick] gives as new stored projects; none if cancelled or unreadable.
+  /// With [asTemplate], AM's import: each is kept under Your Templates with a templateLink.
+  Future<List<_Entry>> _import(
     Future<PickedProject?> Function() pick, {
     bool asTemplate = false,
   }) async {
     try {
       final picked = await pick();
       setState(() => _download = null);
-      if (picked == null) return null; // Cancelled: keep what was shown.
+      if (picked == null) return const []; // Cancelled: keep what was shown.
       setState(() {
         _busy = 'Reading ${picked.name}…';
         _failure = null;
@@ -316,7 +402,6 @@ class _ProjectsPageState extends State<ProjectsPage> {
         await widget.inspector(x);
       }
       final store = await widget.store;
-      final copy = setSceneAttr(picked.bytes, 'templateLink', null);
       final link = picked.name.toLowerCase().endsWith('.xml')
           ? 'xml:${picked.name}'
           : 'package:${picked.name}';
@@ -326,34 +411,26 @@ class _ProjectsPageState extends State<ProjectsPage> {
       final first = await store.add(
         PickedProject(picked.name, original, mediaDir: picked.mediaDir),
       );
-      final added = [
-        _Entry(first)..bytes = original,
-        if (asTemplate)
-          _Entry(await store.duplicate(first, copy))..bytes = copy,
-      ];
+      final added = [_Entry(first)..bytes = original];
       // A package's other projects, each with its own copy of the package's media.
       for (final x in picked.more) {
-        final xCopy = setSceneAttr(x, 'templateLink', null);
         final xOriginal = asTemplate
             ? setSceneAttr(x, 'templateLink', link)
             : x;
         added.add(
           _Entry(await store.duplicate(first, xOriginal))..bytes = xOriginal,
         );
-        if (asTemplate) {
-          added.add(_Entry(await store.duplicate(first, xCopy))..bytes = xCopy);
-        }
       }
       for (final e in added) {
         await _inspect(e);
       }
-      if (!mounted) return null;
+      if (!mounted) return const [];
       setState(() {
         _busy = null;
         _entries = [...added.reversed, ...?_entries];
       });
       added.forEach(_thumb);
-      return added.last;
+      return added;
     } on InspectFailure catch (e) {
       _fail('Not a readable Alight Motion XML export: $e');
     } on LinkFailure catch (e) {
@@ -365,7 +442,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     } finally {
       if (mounted && _download != null) setState(() => _download = null);
     }
-    return null;
+    return const [];
   }
 
   void _fail(String message) {
@@ -849,6 +926,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
                       ? () => _toggle(e)
                       : e.inspection == null
                       ? null
+                      : e.kind == _Kind.template
+                      ? () => _openTemplate(e)
                       : () => _edit(e),
                   onLongPress: _sortOpen || _menuFor != null
                       ? null

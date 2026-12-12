@@ -378,6 +378,9 @@ pub enum Op {
         height: Option<i32>,
         duration_ms: Option<i32>,
         size: Option<i64>,
+        /// A video's in and out points on the media's clock (the template editor sets them).
+        in_ms: Option<i32>,
+        out_ms: Option<i32>,
     },
     /// AM's playhead tap: adds a bookmark at `ms` to the scene of the group at `parent` (empty
     /// for the main scene), or removes the bookmarks there.
@@ -1362,7 +1365,7 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
                 g.end = *p;
             }
         }
-        Op::SetMediaFill { path, mode, uri, filename, mime, width, height, duration_ms, size } => {
+        Op::SetMediaFill { path, mode, uri, filename, mime, width, height, duration_ms, size, in_ms, out_ms } => {
             let mode = match mode.as_deref() {
                 None => None,
                 Some("fill") => Some(MediaFillMode::Fill),
@@ -1394,6 +1397,11 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             if let Some(m) = mode {
                 let (list, i) = find(scene, path)?;
                 list[i].media_fill_mode = m;
+            }
+            if in_ms.is_some() || out_ms.is_some() {
+                let (list, i) = find(scene, path)?;
+                list[i].in_time = in_ms.unwrap_or(list[i].in_time).max(0);
+                list[i].out_time = out_ms.unwrap_or(list[i].out_time).max(0);
             }
         }
         Op::ToggleBookmark { parent, ms } => {
@@ -2535,6 +2543,9 @@ mod tests {
         let e = p.scene.elements.last().unwrap();
         assert_eq!((e.fill_image.as_deref(), e.fill_video.as_deref()), (None, Some("amproj:b.mp4")), "one or the other");
         assert_eq!(e.media_fill_mode, MediaFillMode::Fit);
+        p.apply(&op(r#"{"op":"set_media_fill","path":[8],"in_ms":200,"out_ms":700}"#)).unwrap();
+        let e = p.scene.elements.last().unwrap();
+        assert_eq!((e.in_time, e.out_time), (200, 700), "the template editor's trim");
         assert!(p.scene.media.iter().any(|m| m.uri == "amproj:a.png"));
         assert!(p.apply(&op(r#"{"op":"set_media_fill","path":[8],"uri":"x","mime":"audio/mp3","width":1,"height":1}"#)).is_err());
     }

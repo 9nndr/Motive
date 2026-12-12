@@ -103,6 +103,10 @@ Future<void> chooseFile(WidgetTester t) async {
   await t.pump();
 }
 
+/// Tests have no GPU: opening a project for the template editor fails, as it says.
+Future<Viewer> noGpu(Uint8List _, String? _) async =>
+    throw RenderFailure('no GPU in tests');
+
 Future<void> pump(
   WidgetTester t,
   ProjectSource source,
@@ -114,6 +118,7 @@ Future<void> pump(
         source: source,
         inspector: inspector,
         store: Future.value(store ?? MemoryStore()),
+        opener: noGpu,
       ),
     )
     .then((_) => t.pump());
@@ -130,8 +135,11 @@ void main() {
     expect(find.text('No projects... yet!'), findsOneWidget);
     await chooseFile(t);
     await t.pumpAndSettle();
+    // An import is a template; one opens in the template editor, here refused for want of a GPU.
+    expect(find.text('Your templates'), findsOneWidget);
+    expect(find.text('Could not open demo: no GPU in tests'), findsOneWidget);
     // AM's project card: title, ratio, resolution, file size, frame rate, duration.
-    for (final text in ['demo', '9:16', '1080p', '8b', '60fps', '00:00:02']) {
+    for (final text in ['demo', '9:16', '1080p', '33b', '60fps', '00:00:02']) {
       expect(find.text(text), findsOneWidget, reason: text);
     }
     expect(find.byType(RawImage), findsNothing);
@@ -142,22 +150,21 @@ void main() {
     final second = Uint8List.fromList('<scene title="two"/>'.codeUnits);
     await pump(
       t,
-      FakeSource(
-        () async => PickedProject('p.amproj', bytes, more: [second]),
-      ),
+      FakeSource(() async => PickedProject('p.amproj', bytes, more: [second])),
       (b) async => sample(b),
       store: store,
     );
     await chooseFile(t);
     await t.pumpAndSettle();
-    // Each project as AM imports it: a template original and a copy to edit.
+    // Each project as a template; none goes to Projects before the template editor.
     final xmls = store.projects.values.map(String.fromCharCodes).toList();
-    expect(xmls, hasLength(4));
-    expect(xmls.where((x) => x.contains('title="two"')), hasLength(2));
+    expect(xmls, hasLength(2));
+    expect(xmls.where((x) => x.contains('title="two"')), hasLength(1));
     expect(
       xmls.where((x) => x.contains('templateLink="package:p.amproj"')),
       hasLength(2),
     );
+    expect(find.text('Your templates'), findsOneWidget);
   });
 
   testWidgets('cancel keeps the empty state', (t) async {
@@ -219,6 +226,7 @@ void main() {
         source: FakeSource(() async => PickedProject('a.xml', bytes)),
         inspector: (b) async => sample(b),
         thumbnailer: (_, _) async => image!.clone(),
+        opener: noGpu,
       ),
     );
     await chooseFile(t);
@@ -230,15 +238,16 @@ void main() {
     'editor slides in once the project is open, or shows the failure',
     (t) async {
       final opened = Completer<Viewer>();
+      final store = MemoryStore();
+      await store.add(PickedProject('a.xml', bytes));
       await t.pumpWidget(
         MotiveApp(
-          store: Future.value(MemoryStore()),
-          source: FakeSource(() async => PickedProject('a.xml', bytes)),
+          store: Future.value(store),
+          source: FakeSource(() async => null),
           inspector: (b) async => sample(b),
           opener: (_, _) => opened.future,
         ),
       );
-      await chooseFile(t);
       await t.pumpAndSettle();
       await t.tap(find.text('demo'));
       await t.pump(const Duration(milliseconds: 300));
@@ -349,10 +358,9 @@ void main() {
     );
     await chooseFile(t);
     await t.pumpAndSettle();
-    // AM's import: the original under Your Templates, an editable copy under Projects.
+    // Only the template is kept; Continue to Timeline makes the project.
     expect(store.projects.values.map(String.fromCharCodes), [
       '<scene templateLink="xml:a.xml"/>',
-      '<scene/>',
     ]);
     expect(find.text('demo'), findsOneWidget);
     await t.tap(find.text('Templates'));
@@ -465,7 +473,7 @@ void main() {
     await t.pump();
     await t.tap(find.widgetWithText(FilledButton, 'Import'));
     await t.pumpAndSettle();
-    expect(store.projects, hasLength(2), reason: 'the original and its copy');
+    expect(store.projects, hasLength(1), reason: 'the template only');
   });
 
   test('turns share pages into download links and refuses AM share links', () {
