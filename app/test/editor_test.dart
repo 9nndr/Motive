@@ -58,9 +58,10 @@ void main() {
     );
   }
 
-  // Lets FFI calls on background isolates finish, then rebuilds, until `done` holds.
+  // Lets FFI calls on background isolates finish, then rebuilds, until `done` holds. Up to
+  // 5 s: a first render compiles shaders, which on a busy machine took over 2 s.
   Future<void> settle(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 100 && !done(); i++) {
+    for (var i = 0; i < 250 && !done(); i++) {
       await t.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
@@ -111,12 +112,14 @@ void main() {
 
   testWidgets('adds, edits, keyframes, undoes and saves a layer', (t) async {
     String? saved;
+    final kept = <String>[];
     await open(
       t,
       scene(
         '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect">'
         '<transform><location value="20.0,10.0,0.0" /></transform></shape>',
       ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
       saver: (name, bytes) async {
         saved = utf8.decode(bytes);
         return true;
@@ -171,19 +174,14 @@ void main() {
     await t.tap(find.byTooltip('Easing'));
     await t.pumpAndSettle();
     await t.tap(find.text('Ease out').last);
-    await settle(t, () => tip('Undo'));
-    await t.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 200)),
-    );
-    await t.pump();
-
+    // Each step waits for its edit to be kept: an Undo before the easing lands would undo the
+    // keyframe instead.
+    bool eased() => kept.isNotEmpty && kept.last.contains('cubicBezier');
+    await settle(t, eased);
     await t.tap(find.byTooltip('Undo'));
-    await settle(t, () => tip('Redo'));
+    await settle(t, () => !eased());
     await t.tap(find.byTooltip('Redo'));
-    await t.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 200)),
-    );
-    await t.pump();
+    await settle(t, eased);
 
     await t.tap(find.byTooltip('Back').first);
     await t.pump();
@@ -288,12 +286,14 @@ void main() {
     await open(
       t,
       scene(
-        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect" />',
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect" />'
+        '<bookmark t="100" />',
       ),
       onChanged: (xml) async => kept.add(utf8.decode(xml)),
     );
     await settle(t, () => tip('Next frame'));
-    // Trimming and splitting need the playhead inside the layer, not on its start.
+    // Trimming and splitting need the playhead inside the layer, not on its start; the skip
+    // button goes to the next bookmark, as AM's does.
     await t.tap(find.byTooltip('Next frame'));
     await settle(t, () => shows('00:00:01'));
     await tapFirstBar(t);
@@ -543,7 +543,11 @@ void main() {
     // The X box comes first and is lit, so one tap asks for its number.
     await t.tap(find.text('100').first);
     await answer(t, '150');
-    await settle(t, () => kept.isNotEmpty);
+    // Each key edits, so "15" may be kept first; the save after it holds 150.
+    await settle(
+      t,
+      () => kept.any((x) => x.contains('value="150.000000,100.000000"')),
+    );
     expect(kept.last, contains('value="150.000000,100.000000"'));
 
     await t.pumpWidget(const SizedBox());

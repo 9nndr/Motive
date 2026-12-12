@@ -779,17 +779,31 @@ class Viewer {
     );
   }
 
+  /// The edits so far: each runs on its own isolate, and two at once would take the
+  /// project's lock in either order, so an older value could land last. Null until the first,
+  /// as a Viewer built on a background isolate cannot carry a Future back.
+  Future<void>? _edits;
+
+  /// Runs [f] after every edit asked for before it.
+  Future<T> _inOrder<T>(Future<T> Function() f) {
+    final r = (_edits ?? Future<void>.value()).then((_) => f());
+    _edits = r.then<void>((_) {}, onError: (Object _) {});
+    return r;
+  }
+
   /// Applies one edit (the JSON form of `am_core::model::ops::Op`) as one undo step.
   Future<EditState> apply(Map<String, Object?> op) async {
     final address = _address, text = jsonEncode(op);
-    final s = await Isolate.run(() {
-      final p = text.toNativeUtf8();
-      try {
-        return EditState(_take(_apply(Pointer.fromAddress(address), p)));
-      } finally {
-        malloc.free(p);
-      }
-    });
+    final s = await _inOrder(
+      () => Isolate.run(() {
+        final p = text.toNativeUtf8();
+        try {
+          return EditState(_take(_apply(Pointer.fromAddress(address), p)));
+        } finally {
+          malloc.free(p);
+        }
+      }),
+    );
     durationMs = s.durationMs;
     width = s.width ?? width;
     height = s.height ?? height;
@@ -801,13 +815,18 @@ class Viewer {
   /// Opens or closes an undo batch: the edits between are one undo step.
   Future<void> batch(bool open) {
     final address = _address;
-    return Isolate.run(() => _take(_batch(Pointer.fromAddress(address), open)));
+    return _inOrder(
+      () =>
+          Isolate.run(() => _take(_batch(Pointer.fromAddress(address), open))),
+    );
   }
 
   Future<EditState> undo({bool redo = false}) async {
     final address = _address;
-    final s = await Isolate.run(
-      () => EditState(_take(_undo(Pointer.fromAddress(address), redo))),
+    final s = await _inOrder(
+      () => Isolate.run(
+        () => EditState(_take(_undo(Pointer.fromAddress(address), redo))),
+      ),
     );
     durationMs = s.durationMs;
     width = s.width ?? width;

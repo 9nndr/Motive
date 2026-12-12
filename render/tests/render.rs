@@ -1224,7 +1224,9 @@ fn live_shape_handles_come_from_the_script() {
     let (p, a) = (&s["pos"], &s["axis"]);
     let dot = p[0].as_f64().unwrap() * a[0].as_f64().unwrap() + p[1].as_f64().unwrap() * a[1].as_f64().unwrap();
     assert!(dot.abs() < 1e-3, "{p} {a}");
-    assert!(r.handles(&scene, &assets, &[3], 0).unwrap().is_null());
+    // A drawn path gets only its transform, for Edit Points.
+    let drawn = r.handles(&scene, &assets, &[3], 0).unwrap();
+    assert_eq!(drawn["handles"], serde_json::json!([]), "{drawn}");
 }
 
 #[test]
