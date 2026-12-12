@@ -13,7 +13,7 @@ void main() {
       MaterialApp(
         home: ExportResultPage(
           file: file,
-          video: false,
+          mime: 'image/png',
           onSave: () async {
             saves++;
             return 'Pictures/Motive';
@@ -22,10 +22,10 @@ void main() {
         ),
       ),
     );
-    expect(find.text('Share Image'), findsOneWidget);
+    expect(find.text('Share'), findsNWidgets(2));
     expect(saves, 0);
 
-    await t.tap(find.text('Share'));
+    await t.tap(find.text('Share').last);
     await t.pump();
     expect(shares, 1);
 

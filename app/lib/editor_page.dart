@@ -2769,14 +2769,20 @@ class _EditorPageState extends State<EditorPage>
     }
   }
 
-  /// AM's Export & Share: the project as video or XML, or the frame at the playhead as PNG.
+  /// The part of the scene the export page last chose (its export preview); null for all.
+  ExportRange? _exportRange;
+
+  /// AM's Export & Share: the project as video, GIF, image sequence or XML, or the frame at the
+  /// playhead as PNG.
   Future<void> _share() async {
     if (_playing) _stopPlay();
     final v = _viewer!;
     final int xmlBytes;
+    final Map<String, Object?> saved;
     int? free;
     try {
       xmlBytes = utf8.encode(await _call((v) => v.save())).length;
+      saved = await loadExportSettings();
       if (Platform.isAndroid) {
         free = await _media.invokeMethod<int>('freeSpace');
       }
@@ -2785,27 +2791,55 @@ class _EditorPageState extends State<EditorPage>
       return;
     }
     if (!mounted) return;
+    // A range past a shortened scene is kept to it.
+    if (_exportRange case final r?) {
+      final end = math.min(r.endMs, v.durationMs);
+      _exportRange = r.startMs < end ? (startMs: r.startMs, endMs: end) : null;
+    }
     final choice = await Navigator.of(context).push<ExportChoice>(
       MaterialPageRoute(
         builder: (_) => ExportPage(
           canVideo: Platform.isAndroid,
-          sceneShort: math.min(v.width, v.height),
-          fps: v.fphs / 100,
-          videoEstimate: v.exportEstimate,
+          width: v.width,
+          height: v.height,
+          fphs: v.fphs,
+          durationMs: v.durationMs,
+          estimate: v.exportEstimate,
           xmlBytes: xmlBytes,
           freeSpace: free,
+          saved: saved,
+          range: _exportRange,
+          onRange: (r) => _exportRange = r,
+          frameAt: (ms) async {
+            final (w, h) = _fit(v.width, v.height, 240);
+            return (await _call((v) => v.render(ms, w: w, h: h))).toImage();
+          },
+          hevcEncoder: Platform.isAndroid
+              ? (w, h) async =>
+                    await _media.invokeMethod<bool>('hevcEncoder', {
+                      'width': w,
+                      'height': h,
+                    }) ??
+                    false
+              : null,
         ),
       ),
     );
     switch (choice) {
-      case ExportVideo(:final short):
-        await _exportVideo(short);
+      case ExportRender(:final kind, :final options):
+        await _exportRender(kind, options);
       case ExportXml():
         await _save();
       case ExportFrame():
         await _exportFrame();
       case null:
     }
+  }
+
+  /// [w] x [h] scaled to fit [max] on its longer side.
+  static (int, int) _fit(int w, int h, int max) {
+    final k = max / math.max(w, h);
+    return (math.max(1, (w * k).round()), math.max(1, (h * k).round()));
   }
 
   static const _media = MethodChannel('motive/media');
@@ -2830,12 +2864,12 @@ class _EditorPageState extends State<EditorPage>
     '${(await _exportDir('frame')).path}/${_baseName.replaceAll('/', '_')}.$ext',
   );
 
-  /// AM's re-export cache (SkI.Db, re/notes/export-progress-spec.md 1): a video export is kept
-  /// in `cache/export/video-<name>` with `meta`, the project XML and size it came from; the
+  /// AM's re-export cache (SkI.Db, re/notes/export-progress-spec.md 1): an export is kept in
+  /// `cache/export/<kind>-<name>` with `meta`, the options and project XML it came from; the
   /// same again reopens it without rendering. Folders unused for 6 days go.
   // shortcut: AM keeps a folder 5 days plus one per share (up to 14) and drops it once the
   // project is deleted; this keeps each for 6 days after its last use.
-  Future<File?> _cachedVideo(String key) async {
+  Future<File?> _cachedExport(String key, String dirName, String ext) async {
     final root = Directory('${(await getTemporaryDirectory()).path}/export');
     final now = DateTime.now();
     if (root.existsSync()) {
@@ -2843,15 +2877,15 @@ class _EditorPageState extends State<EditorPage>
         final meta = File('${e.path}/meta');
         final used = meta.existsSync() ? meta.lastModifiedSync() : null;
         if (e is File ||
-            (e.path.contains('/video-') &&
+            (RegExp(r'/(video|gif|images)-[^/]*$').hasMatch(e.path) &&
                 (used == null || now.difference(used).inDays >= 6))) {
           e.deleteSync(recursive: true);
         }
       }
     }
     final name = _baseName.replaceAll('/', '_');
-    final meta = File('${root.path}/video-$name/meta');
-    final file = File('${root.path}/video-$name/$name.mp4');
+    final meta = File('${root.path}/$dirName/meta');
+    final file = File('${root.path}/$dirName/$name.$ext');
     if (!meta.existsSync() ||
         !file.existsSync() ||
         await meta.readAsString() != key) {
@@ -2861,22 +2895,26 @@ class _EditorPageState extends State<EditorPage>
     return file;
   }
 
-  /// AM's preview of the exported file; it reaches the gallery only through Save.
-  Future<void> _showResult(File file, {required bool video}) async {
-    final mime = video ? 'video/mp4' : 'image/png';
+  /// AM's preview of the exported file; it reaches the gallery (or Download, for an image
+  /// sequence) only through Save.
+  Future<void> _showResult(File file, {required String mime}) async {
     final name = file.uri.pathSegments.last;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => ExportResultPage(
           file: file,
-          video: video,
+          mime: mime,
           onSave: () async {
             await _media.invokeMethod<String>('saveMedia', {
               'path': file.path,
               'name': name,
               'mime': mime,
             });
-            return video ? 'Movies/Motive' : 'Pictures/Motive';
+            return switch (mime) {
+              'video/mp4' => 'Movies/Motive',
+              'application/zip' => 'Download/Motive',
+              _ => 'Pictures/Motive',
+            };
           },
           onShare: () => _media.invokeMethod<void>('share', {
             'path': file.path,
@@ -2885,8 +2923,8 @@ class _EditorPageState extends State<EditorPage>
         ),
       ),
     );
-    // A video stays for the re-export cache (_cachedVideo).
-    if (!video && file.existsSync()) file.deleteSync();
+    // Renders stay for the re-export cache (_cachedExport).
+    if (mime == 'image/png' && file.existsSync()) file.deleteSync();
   }
 
   /// The frame at the playhead, at the scene's size, as PNG.
@@ -2903,18 +2941,32 @@ class _EditorPageState extends State<EditorPage>
       _message('Could not export the frame: $e');
       return;
     }
-    if (mounted) await _showResult(file, video: false);
+    if (mounted) await _showResult(file, mime: 'image/png');
   }
 
-  Future<void> _exportVideo(int short) async {
+  /// A video, GIF or ZIP of frames, as [options] ask (`Viewer.export`).
+  Future<void> _exportRender(
+    ExportKind kind,
+    Map<String, Object?> options,
+  ) async {
     if (_playing) _stopPlay();
     final viewer = _viewer!;
-    final key = '$short\n${await _call((v) => v.save())}';
-    final cached = await _cachedVideo(key);
-    if (!mounted) return;
-    if (cached != null) return _showResult(cached, video: true);
+    final (ext, mime, title) = switch (kind) {
+      ExportKind.video => ('mp4', 'video/mp4', 'Exporting Video'),
+      ExportKind.gif => ('gif', 'image/gif', 'Exporting GIF'),
+      ExportKind.images => (
+        'zip',
+        'application/zip',
+        'Exporting Image Sequence',
+      ),
+    };
+    final key = '${jsonEncode(options)}\n${await _call((v) => v.save())}';
     final name = _baseName.replaceAll('/', '_');
-    final file = File('${(await _exportDir('video-$name')).path}/$name.mp4');
+    final dirName = '${kind.name}-$name';
+    final cached = await _cachedExport(key, dirName, ext);
+    if (!mounted) return;
+    if (cached != null) return _showResult(cached, mime: mime);
+    final file = File('${(await _exportDir(dirName)).path}/$name.$ext');
     if (!mounted) return;
     final progress = ValueNotifier<(int, int)>((0, 0));
     final left = ValueNotifier('');
@@ -2960,6 +3012,7 @@ class _EditorPageState extends State<EditorPage>
       builder: (_) => PopScope(
         canPop: false,
         child: AmExportProgress(
+          title: title,
           frame: cover,
           left: left,
           progress: progress,
@@ -2977,7 +3030,7 @@ class _EditorPageState extends State<EditorPage>
     });
     String? failure;
     try {
-      await _call((v) => v.export(file.path, short: short));
+      await _call((v) => v.export(file.path, options));
     } catch (e) {
       failure = e.toString() == 'cancelled'
           ? 'Export cancelled'
@@ -2995,7 +3048,7 @@ class _EditorPageState extends State<EditorPage>
     }
     // Written only once the file is whole, so a cancelled export is never reused.
     await File('${file.parent.path}/meta').writeAsString(key);
-    await _showResult(file, video: true);
+    await _showResult(file, mime: mime);
   }
 
   Future<void> _openAdd() async {

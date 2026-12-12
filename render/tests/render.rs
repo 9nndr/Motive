@@ -1182,3 +1182,36 @@ fn hits_follow_the_transformed_outline_and_the_time() {
     assert!(hit(20.0, 20.0, 0).is_empty(), "before the start");
     assert_eq!(hit(20.0, 20.0, 600), [3]);
 }
+
+#[test]
+fn gif_and_frame_zip_exports_cover_the_range() {
+    use am_render::export::{Kind, Options, Progress, Rate, export};
+    let Some(assets) = assets() else { return };
+    let src = br##"<scene width="100" height="200" fps="30" bgcolor="#ff0000ff">
+      <shape id="1" startTime="0" endTime="2000" fillType="color" s=".rect"><fillColor value="#ff00ff00" /></shape>
+    </scene>"##;
+    let scene = read_project(&Document::parse(src).unwrap()).unwrap().0;
+    let r = Renderer::new().unwrap();
+    let dir = std::env::temp_dir().join(format!("motive-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // 0.5 s to 1 s at 30 fps, Reduced: 15 fps, so frames 7..15 (8 frames).
+    let opts = Options { kind: Kind::Gif, short: 50, rate: Rate::Reduced, hevc: false, quality: 50, jpeg: false, start_ms: Some(500), end_ms: Some(1000) };
+    let gif = dir.join("a.gif");
+    let p = Progress::default();
+    export(&r, &scene, &assets, &Default::default(), &gif, &opts, &p).unwrap();
+    use image::AnimationDecoder;
+    let frames = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(std::fs::File::open(&gif).unwrap())).unwrap().into_frames().collect_frames().unwrap();
+    assert_eq!(frames.len(), 8);
+    assert_eq!(frames[0].buffer().dimensions(), (50, 100));
+    // AM writes 0 for the first frame, then 1/15 s as 6, 7, 7 hundredths (the rest carried).
+    let delays: Vec<u32> = frames.iter().map(|f| f.delay().numer_denom_ms().0 / 10).collect();
+    assert_eq!(&delays[..4], &[0, 6, 7, 7]);
+    let zip = dir.join("a.zip");
+    export(&r, &scene, &assets, &Default::default(), &zip, &Options { kind: Kind::Images, jpeg: true, ..opts }, &p).unwrap();
+    let list = std::process::Command::new("unzip").arg("-Z1").arg(&zip).output().unwrap();
+    let names = String::from_utf8(list.stdout).unwrap();
+    assert_eq!(names.lines().take(3).collect::<Vec<_>>(), ["0001_0.jpeg", "0002_6.jpeg", "0003_7.jpeg"]);
+    assert_eq!(names.lines().count(), 8);
+    assert!(std::process::Command::new("unzip").arg("-tq").arg(&zip).status().unwrap().success());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

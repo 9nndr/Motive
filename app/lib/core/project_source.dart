@@ -11,11 +11,14 @@ import 'am_render.dart';
 const maxProjectBytes = 20 * 1024 * 1024;
 
 class PickedProject {
-  PickedProject(this.name, this.bytes, {this.mediaDir});
+  PickedProject(this.name, this.bytes, {this.mediaDir, this.more = const []});
   final String name;
 
   /// The project XML.
   final Uint8List bytes;
+
+  /// A package's other projects, which share its media (AM imports them all).
+  final List<Uint8List> more;
 
   /// The folder a package's media were unpacked to; null for a plain XML export.
   final String? mediaDir;
@@ -33,8 +36,12 @@ abstract interface class ProjectSource {
   /// The source file is only read, never written.
   Future<PickedProject?> pick();
 
-  /// Downloads the XML export or project package [url] leads to.
-  Future<PickedProject> link(String url);
+  /// Downloads the XML export or project package [url] leads to, telling [onProgress] the
+  /// bytes received and the size, null when the server does not say.
+  Future<PickedProject> link(
+    String url, {
+    void Function(int received, int? total)? onProgress,
+  });
 }
 
 /// Why a link cannot be imported, in words for the user.
@@ -118,7 +125,10 @@ class FilePickerSource implements ProjectSource {
       _unpackStream(file.name, file.readAsByteStream());
 
   @override
-  Future<PickedProject> link(String url) async {
+  Future<PickedProject> link(
+    String url, {
+    void Function(int received, int? total)? onProgress,
+  }) async {
     var uri = directLink(url);
     final c = HttpClient();
     try {
@@ -148,9 +158,12 @@ class FilePickerSource implements ProjectSource {
       try {
         final sink = tmp.openWrite();
         var got = 0;
+        final total = r.contentLength < 0 ? null : r.contentLength;
+        onProgress?.call(0, total);
         try {
           await for (final chunk in r) {
             got += chunk.length;
+            onProgress?.call(got, total);
             if (got > maxPackageBytes) {
               throw LinkFailure('The file is larger than 2 GB.');
             }
@@ -216,9 +229,14 @@ class FilePickerSource implements ProjectSource {
     await sink.addStream(data);
     await sink.close();
     final media = '${dir.path}/media';
-    final xml = await unpackPackage(copy.path, media);
+    final xmls = await unpackPackage(copy.path, media);
     await copy.delete();
-    return PickedProject(name, xml, mediaDir: media);
+    return PickedProject(
+      name,
+      xmls.first,
+      mediaDir: media,
+      more: xmls.sublist(1),
+    );
   }
 }
 

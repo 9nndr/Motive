@@ -19,7 +19,10 @@ class FakeSource implements ProjectSource {
   Future<PickedProject?> pick() => next();
 
   @override
-  Future<PickedProject> link(String url) async =>
+  Future<PickedProject> link(
+    String url, {
+    void Function(int received, int? total)? onProgress,
+  }) async =>
       PickedProject('linked.xml', Uint8List.fromList('<scene/>'.codeUnits));
 }
 
@@ -132,6 +135,29 @@ void main() {
       expect(find.text(text), findsOneWidget, reason: text);
     }
     expect(find.byType(RawImage), findsNothing);
+  });
+
+  testWidgets('a package with two projects imports both', (t) async {
+    final store = MemoryStore();
+    final second = Uint8List.fromList('<scene title="two"/>'.codeUnits);
+    await pump(
+      t,
+      FakeSource(
+        () async => PickedProject('p.amproj', bytes, more: [second]),
+      ),
+      (b) async => sample(b),
+      store: store,
+    );
+    await chooseFile(t);
+    await t.pumpAndSettle();
+    // Each project as AM imports it: a template original and a copy to edit.
+    final xmls = store.projects.values.map(String.fromCharCodes).toList();
+    expect(xmls, hasLength(4));
+    expect(xmls.where((x) => x.contains('title="two"')), hasLength(2));
+    expect(
+      xmls.where((x) => x.contains('templateLink="package:p.amproj"')),
+      hasLength(2),
+    );
   });
 
   testWidgets('cancel keeps the empty state', (t) async {

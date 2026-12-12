@@ -138,6 +138,10 @@ class _ProjectsPageState extends State<ProjectsPage> {
   List<_Entry>? _entries;
   String? _busy, _failure;
 
+  /// Bytes received and the size (null if unknown) of the link being downloaded.
+  (int, int?)? _download;
+  DateTime _downloadShown = DateTime(0);
+
   // Saves run one after another, so an older one never lands last.
   Future<void> _writes = Future.value();
 
@@ -264,8 +268,25 @@ class _ProjectsPageState extends State<ProjectsPage> {
     setState(() {
       _busy = 'Downloading…';
       _failure = null;
+      _download = (0, null);
     });
-    await _import(() => widget.source.link(choice), asTemplate: true);
+    await _import(
+      () => widget.source.link(
+        choice,
+        onProgress: (got, total) {
+          _download = (got, total);
+          // A frame's worth of updates is enough for the bar.
+          final now = DateTime.now();
+          if (got != total &&
+              now.difference(_downloadShown).inMilliseconds < 50) {
+            return;
+          }
+          _downloadShown = now;
+          if (mounted) setState(() {});
+        },
+      ),
+      asTemplate: true,
+    );
   }
 
   /// AM's create-project sheet: an empty project, opened in the editor at once as AM does.
@@ -284,12 +305,16 @@ class _ProjectsPageState extends State<ProjectsPage> {
   }) async {
     try {
       final picked = await pick();
+      setState(() => _download = null);
       if (picked == null) return null; // Cancelled: keep what was shown.
       setState(() {
         _busy = 'Reading ${picked.name}…';
         _failure = null;
       });
-      await widget.inspector(picked.bytes); // Refuses what AM could not read.
+      // Refuses what AM could not read.
+      for (final x in [picked.bytes, ...picked.more]) {
+        await widget.inspector(x);
+      }
       final store = await widget.store;
       final copy = setSceneAttr(picked.bytes, 'templateLink', null);
       final link = picked.name.toLowerCase().endsWith('.xml')
@@ -306,6 +331,19 @@ class _ProjectsPageState extends State<ProjectsPage> {
         if (asTemplate)
           _Entry(await store.duplicate(first, copy))..bytes = copy,
       ];
+      // A package's other projects, each with its own copy of the package's media.
+      for (final x in picked.more) {
+        final xCopy = setSceneAttr(x, 'templateLink', null);
+        final xOriginal = asTemplate
+            ? setSceneAttr(x, 'templateLink', link)
+            : x;
+        added.add(
+          _Entry(await store.duplicate(first, xOriginal))..bytes = xOriginal,
+        );
+        if (asTemplate) {
+          added.add(_Entry(await store.duplicate(first, xCopy))..bytes = xCopy);
+        }
+      }
       for (final e in added) {
         await _inspect(e);
       }
@@ -324,6 +362,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
       _fail(e.toString());
     } catch (e) {
       _fail('Could not open the file: $e');
+    } finally {
+      if (mounted && _download != null) setState(() => _download = null);
     }
     return null;
   }
@@ -682,14 +722,24 @@ class _ProjectsPageState extends State<ProjectsPage> {
                       ? _Card(
                           child: Row(
                             children: [
-                              const SizedBox.square(
-                                dimension: 24,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 3,
+                              if (_download == null) ...[
+                                const SizedBox.square(
+                                  dimension: 24,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 3,
+                                  ),
                                 ),
+                                const SizedBox(width: 16),
+                              ],
+                              Expanded(
+                                child: switch (_download) {
+                                  null => _BodyText(_busy!),
+                                  (final got, final total) => _DownloadBar(
+                                    got: got,
+                                    total: total,
+                                  ),
+                                },
                               ),
-                              const SizedBox(width: 16),
-                              Expanded(child: _BodyText(_busy!)),
                             ],
                           ),
                         )
@@ -2269,4 +2319,39 @@ class _ImportDialogState extends State<_ImportDialog> {
       ),
     ],
   );
+}
+
+/// How far a link's download is: the bytes so far against the size, and a bar (moving on its
+/// own when the server gives no size).
+class _DownloadBar extends StatelessWidget {
+  const _DownloadBar({required this.got, required this.total});
+
+  final int got;
+  final int? total;
+
+  @override
+  Widget build(BuildContext context) {
+    final total = this.total;
+    final value = total == null || total == 0 ? null : got / total;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _BodyText(
+          total == null
+              ? 'Downloading… ${sizeLabel(got)}'
+              : 'Downloading… ${sizeLabel(got)} / ${sizeLabel(total)}',
+        ),
+        const SizedBox(height: 8),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(3),
+          child: LinearProgressIndicator(
+            value: value,
+            minHeight: 6,
+            semanticsLabel: 'Download progress',
+          ),
+        ),
+      ],
+    );
+  }
 }

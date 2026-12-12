@@ -79,17 +79,24 @@ fn safe_name(name: &str) -> Option<&str> {
     ok.then_some(name)
 }
 
-/// Unpacks `package`: writes its media into `media` and returns its project XML. AM imports every
-/// project of a package; this takes the first.
-pub fn unpack(package: &Path, media: &Path) -> Result<Vec<u8>, String> {
+/// Unpacks `package`: writes its media into `media` and returns each project XML with its entry
+/// name, in the package's order. AM imports every project of a package (`uZ.M`), as a package
+/// shared from several projects holds one XML each.
+pub fn unpack(package: &Path, media: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut f = File::open(package).map_err(|e| format!("{}: {e}", package.display()))?;
     let entries = entries(&mut f)?;
-    let xml = entries.iter().find(|e| e.name.ends_with(".xml")).ok_or("the package holds no project XML")?;
-    if xml.size > am_core::MAX_BYTES as u64 {
-        return Err(format!("the project XML is {} bytes, limit is {}", xml.size, am_core::MAX_BYTES));
+    let mut projects = Vec::new();
+    for xml in entries.iter().filter(|e| e.name.ends_with(".xml")) {
+        if xml.size > am_core::MAX_BYTES as u64 {
+            return Err(format!("{}: the project XML is {} bytes, limit is {}", xml.name, xml.size, am_core::MAX_BYTES));
+        }
+        let mut bytes = Vec::new();
+        open(&mut f, xml)?.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        projects.push((xml.name.clone(), bytes));
     }
-    let mut bytes = Vec::new();
-    open(&mut f, xml)?.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if projects.is_empty() {
+        return Err("the package holds no project XML".into());
+    }
     std::fs::create_dir_all(media).map_err(|e| e.to_string())?;
     for e in &entries {
         if e.name.ends_with(".xml") || e.name == "manifest.txt" {
@@ -99,7 +106,7 @@ pub fn unpack(package: &Path, media: &Path) -> Result<Vec<u8>, String> {
         let mut out = File::create(media.join(name)).map_err(|err| err.to_string())?;
         io::copy(&mut open(&mut f, e)?, &mut out).map_err(|err| format!("{}: {err}", e.name))?;
     }
-    Ok(bytes)
+    Ok(projects)
 }
 
 #[cfg(test)]
@@ -163,12 +170,14 @@ mod tests {
         std::fs::write(&pkg, zip(&[
             ("clip.mp4", &clip, true),
             ("../escape.png", b"x", false),
-            ("project.xml", b"<scene/>", true),
+            ("b.xml", b"<scene/>", true),
             ("manifest.txt", b"ABC:clip.mp4", false),
+            ("a.xml", b"<scene title=\"2\"/>", false),
         ]))
         .unwrap();
         let media = dir.join("media");
-        assert_eq!(unpack(&pkg, &media).unwrap(), b"<scene/>");
+        // Every project, in the package's order.
+        assert_eq!(unpack(&pkg, &media).unwrap(), [("b.xml".to_string(), b"<scene/>".to_vec()), ("a.xml".to_string(), b"<scene title=\"2\"/>".to_vec())]);
         assert_eq!(std::fs::read(media.join("clip.mp4")).unwrap(), clip);
         assert!(!dir.join("escape.png").exists() && !media.join("manifest.txt").exists());
         std::fs::write(&pkg, b"<scene/>").unwrap();

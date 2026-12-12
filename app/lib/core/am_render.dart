@@ -202,8 +202,8 @@ final _stop = _lib
     );
 final _export = _lib
     .lookupFunction<
-      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Uint32),
-      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int)
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>)
     >('am_viewer_export');
 final _exportProgress = _lib
     .lookupFunction<
@@ -217,8 +217,8 @@ final _exportFrame = _lib
     >('am_viewer_export_frame');
 final _exportEstimate = _lib
     .lookupFunction<
-      Pointer<Utf8> Function(Pointer<Void>, Uint32),
-      Pointer<Utf8> Function(Pointer<Void>, int)
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>)
     >('am_viewer_export_estimate');
 final _exportCancel = _lib
     .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
@@ -908,24 +908,34 @@ class Viewer {
 
   void stop() => _stop(Pointer.fromAddress(_address));
 
-  /// Writes the project to [path] as MP4 with AM's export settings, the shorter side [short] px,
-  /// on a background isolate. Throws [RenderFailure] (`cancelled` after [cancelExport]).
-  Future<void> export(String path, {int short = 1080}) {
+  /// Writes the project to [path] as [options] ask (render/src/export.rs `Options`: `kind`
+  /// video, gif or images, `short`, `rate`, `hevc`, `quality`, `jpeg`, `start_ms`, `end_ms`), on a
+  /// background isolate. Throws [RenderFailure] (`cancelled` after [cancelExport]).
+  Future<void> export(String path, Map<String, Object?> options) {
     final address = _address;
+    final json = jsonEncode(options);
     return Isolate.run(() {
       final p = path.toNativeUtf8();
+      final o = json.toNativeUtf8();
       try {
-        _take(_export(Pointer.fromAddress(address), p, short));
+        _take(_export(Pointer.fromAddress(address), p, o));
       } finally {
         malloc.free(p);
+        malloc.free(o);
       }
     });
   }
 
-  /// The size in bytes of the MP4 [export] would write at [short].
-  int exportEstimate(int short) =>
-      _take(_exportEstimate(Pointer.fromAddress(_address), short))['bytes']
-          as int;
+  /// AM's size estimate for [export] with [options], and what it would use: `bytes`,
+  /// `video_bitrate`, `width`, `height` and `fphs`.
+  Map<String, dynamic> exportEstimate(Map<String, Object?> options) {
+    final o = jsonEncode(options).toNativeUtf8();
+    try {
+      return _take(_exportEstimate(Pointer.fromAddress(_address), o));
+    } finally {
+      malloc.free(o);
+    }
+  }
 
   /// Frames written and frames in all, of the running export.
   (int, int) get exportProgress {
@@ -959,13 +969,16 @@ class Viewer {
 }
 
 /// Unpacks the AM project package [package] on a background isolate: its media go into
-/// [mediaDir], and its project XML is returned.
-Future<Uint8List> unpackPackage(String package, String mediaDir) =>
+/// [mediaDir], and each of its project XMLs is returned, in the package's order.
+Future<List<Uint8List>> unpackPackage(String package, String mediaDir) =>
     Isolate.run(() {
       final p = package.toNativeUtf8();
       final m = mediaDir.toNativeUtf8();
       try {
-        return utf8.encode(_take(_unpack(p, m))['xml'] as String);
+        return [
+          for (final j in _take(_unpack(p, m))['projects'] as List)
+            utf8.encode((j as Map)['xml'] as String),
+        ];
       } finally {
         malloc.free(p);
         malloc.free(m);

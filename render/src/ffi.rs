@@ -216,7 +216,8 @@ pub unsafe extern "C" fn am_viewer_open(
 }
 
 /// Unpacks the AM project package at `package`: writes its media into the folder `media`, to pass
-/// to `am_viewer_open`, and returns its project XML as the JSON's `xml`.
+/// to `am_viewer_open`, and returns its projects as the JSON's `projects`: `name` (the entry) and
+/// `xml` each, in the package's order.
 ///
 /// # Safety
 /// `package` and `media` are null or NUL-terminated.
@@ -227,7 +228,10 @@ pub unsafe extern "C" fn am_package_unpack(package: *const c_char, media: *const
         return to_c(error("null argument"));
     };
     let value = match catch_unwind(|| crate::package::unpack(&package, &media)) {
-        Ok(Ok(xml)) => json!({ "ok": true, "xml": String::from_utf8_lossy(&xml) }),
+        Ok(Ok(projects)) => json!({
+            "ok": true,
+            "projects": projects.iter().map(|(name, xml)| json!({ "name": name, "xml": String::from_utf8_lossy(xml) })).collect::<Vec<_>>(),
+        }),
         Ok(Err(e)) => error(e),
         Err(_) => error("internal error"),
     };
@@ -625,26 +629,31 @@ fn sound_files(v: &Inner) -> std::collections::HashMap<String, PathBuf> {
     uris.filter_map(|u| Some((u.to_owned(), v.renderer.media_file(u)?))).collect()
 }
 
-/// Writes the project to `path` as MP4 with AM's export settings, the shorter side `short` px
-/// (1080 for AM's "1080p"). Blocks until done; other calls on the viewer wait. Follow it with
-/// `am_viewer_export_progress` and stop it with `am_viewer_export_cancel`.
+/// Writes the project to `path` as `options` asks (JSON, see `export::Options`: an MP4, GIF or
+/// ZIP of frames, all or part of the scene). Blocks until done; other calls on the viewer wait.
+/// Follow it with `am_viewer_export_progress` and stop it with `am_viewer_export_cancel`.
 ///
 /// # Safety
-/// `viewer` comes from `am_viewer_open` and is not closed; `path` is null or NUL-terminated.
+/// `viewer` comes from `am_viewer_open` and is not closed; `path` and `options` are null or
+/// NUL-terminated.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn am_viewer_export(viewer: *mut Viewer, path: *const c_char, short: u32) -> *mut c_char {
+pub unsafe extern "C" fn am_viewer_export(viewer: *mut Viewer, path: *const c_char, options: *const c_char) -> *mut c_char {
     // SAFETY: guaranteed by the caller.
-    let Some(path) = (unsafe { self::path(path) }) else { return to_c(error("null argument")) };
+    let (Some(path), Some(options)) = (unsafe { self::path(path) }, unsafe { self::path(options) }) else { return to_c(error("null argument")) };
     if viewer.is_null() {
         return to_c(error("null argument"));
     }
+    let opts = match crate::export::Options::parse(&options.to_string_lossy()) {
+        Ok(o) => o,
+        Err(e) => return to_c(error(e)),
+    };
     // SAFETY: guaranteed by the caller.
     let progress = &unsafe { &*viewer }.2;
     progress.cancel.store(false, std::sync::atomic::Ordering::Relaxed);
     // SAFETY: guaranteed by the caller.
     let v = unsafe { lock(viewer) };
     let files = sound_files(&v);
-    let run = || crate::export::export(&v.renderer, &v.project.scene, &v.assets, &files, &path, short, progress);
+    let run = || crate::export::export(&v.renderer, &v.project.scene, &v.assets, &files, &path, &opts, progress);
     to_c(match catch_unwind(AssertUnwindSafe(run)) {
         Ok(Ok(())) => json!({ "ok": true }),
         Ok(Err(e)) => error(e),
@@ -652,18 +661,36 @@ pub unsafe extern "C" fn am_viewer_export(viewer: *mut Viewer, path: *const c_ch
     })
 }
 
-/// The MP4 `am_viewer_export` would write at `short`, in bytes: `{"ok": true, "bytes": n}`.
+/// AM's size estimate for an export with `options` (JSON, as `am_viewer_export`), and the
+/// bitrate and size it would use: `{"ok": true, "bytes", "video_bitrate", "width", "height",
+/// "fphs"}`.
 ///
 /// # Safety
-/// `viewer` comes from `am_viewer_open` and is not closed.
+/// `viewer` comes from `am_viewer_open` and is not closed; `options` is null or NUL-terminated.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn am_viewer_export_estimate(viewer: *mut Viewer, short: u32) -> *mut c_char {
+pub unsafe extern "C" fn am_viewer_export_estimate(viewer: *mut Viewer, options: *const c_char) -> *mut c_char {
+    // SAFETY: guaranteed by the caller.
+    let Some(options) = (unsafe { self::path(options) }) else { return to_c(error("null argument")) };
     if viewer.is_null() {
         return to_c(error("null argument"));
     }
+    let opts = match crate::export::Options::parse(&options.to_string_lossy()) {
+        Ok(o) => o,
+        Err(e) => return to_c(error(e)),
+    };
     // SAFETY: guaranteed by the caller.
     let v = unsafe { lock(viewer) };
-    to_c(json!({ "ok": true, "bytes": crate::export::estimate(&v.project.scene, short) }))
+    let scene = &v.project.scene;
+    let (width, height) = crate::export::size(scene, &opts);
+    let fphs = crate::export::rate_fphs(scene.fphs.max(1), opts.rate);
+    to_c(json!({
+        "ok": true,
+        "bytes": crate::export::estimate(scene, &opts),
+        "video_bitrate": crate::export::scene_bitrate(scene, &opts),
+        "width": width,
+        "height": height,
+        "fphs": fphs,
+    }))
 }
 
 /// How far the running export is: `{"ok": true, "done": frames, "total": frames}`.

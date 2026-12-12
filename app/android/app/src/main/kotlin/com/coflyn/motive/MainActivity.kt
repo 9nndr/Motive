@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.app.ActivityManager
 import android.graphics.Bitmap
+import android.media.MediaCodecList
+import android.media.MediaFormat
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Handler
@@ -99,6 +101,13 @@ class MainActivity : FlutterActivity() {
                     .onSuccess { result.success(it) }
                     .onFailure { result.error("save", it.message, null) }
                 "freeSpace" -> result.success(StatFs(filesDir.path).availableBytes)
+                // AM's SceneExporterKt.isEncoderSupported: an H.265 encoder takes this frame size.
+                "hevcEncoder" -> result.success(
+                    runCatching {
+                        val f = MediaFormat.createVideoFormat("video/hevc", call.argument<Int>("width")!!, call.argument<Int>("height")!!)
+                        !MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(f).isNullOrBlank()
+                    }.getOrDefault(false)
+                )
                 "about" -> result.success(about())
                 "listMedia" -> {
                     val audio = call.argument<Boolean>("audio") == true
@@ -157,14 +166,18 @@ class MainActivity : FlutterActivity() {
     // shortcut: needs Android 10 (RELATIVE_PATH); older phones would need WRITE_EXTERNAL_STORAGE.
     private fun saveMedia(path: String, name: String, mime: String): String {
         check(Build.VERSION.SDK_INT >= 29) { "saving to the gallery needs Android 10" }
-        val image = mime.startsWith("image/")
+        // Images and video go to the gallery; anything else (an image sequence ZIP) to Download.
+        val (folder, collection) = when {
+            mime.startsWith("image/") -> "Pictures/Motive" to MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            mime.startsWith("video/") -> "Movies/Motive" to MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            else -> "Download/Motive" to MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, if (image) "Pictures/Motive" else "Movies/Motive")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val collection = if (image) MediaStore.Images.Media.EXTERNAL_CONTENT_URI else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         val uri = contentResolver.insert(collection, values) ?: error("the gallery refused the file")
         try {
             contentResolver.openOutputStream(uri)!!.use { out -> File(path).inputStream().use { it.copyTo(out) } }

@@ -44,7 +44,8 @@ fn run() -> Result<(), String> {
     let (input, assets, out) = (input.ok_or(usage)?, assets.ok_or(usage)?, out.ok_or(usage)?);
     let bytes = if input.extension().is_some_and(|e| e.eq_ignore_ascii_case("amproj")) {
         let dir = media.get_or_insert_with(|| std::env::temp_dir().join(format!("am-render-{}", std::process::id())));
-        am_render::package::unpack(&input, dir)?
+        // The first project of the package.
+        am_render::package::unpack(&input, dir)?.swap_remove(0).1
     } else {
         std::fs::read(&input).map_err(|e| format!("{}: {e}", input.display()))?
     };

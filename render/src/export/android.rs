@@ -71,6 +71,7 @@ impl Encoder {
         if muxer.is_null() {
             return Err("could not start the MP4 writer".into());
         }
+        let mime = if s.hevc { c"video/hevc" } else { c"video/avc" };
         // MediaFormat keys: color-standard 1 BT.709, color-range 2 limited, color-transfer 3 SDR video.
         let video = |color| {
             let f = format(
@@ -84,14 +85,14 @@ impl Encoder {
                     (c"color-range", 2),
                     (c"color-transfer", 3),
                 ],
-                c"video/avc",
+                mime,
             );
             unsafe { n::AMediaFormat_setFloat(f.0, c"frame-rate".as_ptr(), s.fphs as f32 / 100.0) };
-            encoder(c"video/avc", &f)
+            encoder(mime, &f)
         };
         let (video, interleaved) = match video(21) {
             Some(c) => (c, true),
-            None => (video(19).ok_or("no H.264 encoder takes this frame size")?, false),
+            None => (video(19).ok_or(if s.hevc { "no H.265 encoder takes this frame size" } else { "no H.264 encoder takes this frame size" })?, false),
         };
         // aac-profile 2 is AAC-LC.
         let af = format(&[(c"sample-rate", RATE as i32), (c"channel-count", 2), (c"bitrate", s.audio_bitrate), (c"aac-profile", 2)], c"audio/mp4a-latm");

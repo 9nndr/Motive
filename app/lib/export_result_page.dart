@@ -20,15 +20,18 @@ class ExportResultPage extends StatefulWidget {
   const ExportResultPage({
     super.key,
     required this.file,
-    required this.video,
+    required this.mime,
     required this.onSave,
     required this.onShare,
   });
 
   final File file;
 
-  /// A video plays; otherwise the file is shown as an image.
-  final bool video;
+  /// video/mp4 plays, application/zip (an image sequence) shows its frames one at a time,
+  /// and anything else is shown as an image (a GIF animates).
+  final String mime;
+
+  bool get video => mime == 'video/mp4';
 
   /// Stores the file in the gallery and returns where, for the message.
   final Future<String> Function() onSave;
@@ -107,7 +110,12 @@ class _ExportResultPageState extends State<ExportResultPage> {
                 height: 42,
                 child: Center(
                   child: Text(
-                    widget.video ? 'Share Video' : 'Share Image',
+                    switch (widget.mime) {
+                      'video/mp4' => 'Share Video',
+                      'image/gif' => 'Share Gif',
+                      'application/zip' => 'Share Image Sequence',
+                      _ => 'Share',
+                    },
                     style: const TextStyle(
                       fontSize: 17,
                       fontWeight: FontWeight.w700,
@@ -119,7 +127,11 @@ class _ExportResultPageState extends State<ExportResultPage> {
               Expanded(
                 child: ColoredBox(
                   color: AmColors.a11,
-                  child: widget.video ? _videoPreview() : _imagePreview(),
+                  child: switch (widget.mime) {
+                    'video/mp4' => _videoPreview(),
+                    'application/zip' => _ZipFrames(widget.file),
+                    _ => _imagePreview(),
+                  },
                 ),
               ),
               // AM gives this 30% of the height; its own height keeps short screens from clipping.
@@ -304,7 +316,11 @@ class AmExportProgress extends StatelessWidget {
     required this.progress,
     required this.left,
     required this.onCancel,
+    this.title = 'Exporting Video',
   });
+
+  /// "Exporting Video", "Exporting GIF" or "Exporting Image Sequence".
+  final String title;
 
   /// AM's time left under the bar's right end; empty until the first estimate.
   final ValueListenable<String> left;
@@ -345,9 +361,9 @@ class AmExportProgress extends StatelessWidget {
                     ),
             ),
             const SizedBox(height: 30),
-            const Text(
-              'Exporting Video',
-              style: TextStyle(fontSize: 18, color: AmColors.w1),
+            Text(
+              title,
+              style: const TextStyle(fontSize: 18, color: AmColors.w1),
             ),
             const SizedBox(height: 15),
             ValueListenableBuilder<(int, int)>(
@@ -453,4 +469,118 @@ class AmTimeLeft {
         ? '1 minute left'
         : '$m minutes left';
   }
+}
+
+/// AM's image sequence preview (`xhU`): one frame of the ZIP at a time, with previous and next
+/// buttons around an "n/N" count in a 62 dp bar.
+class _ZipFrames extends StatefulWidget {
+  const _ZipFrames(this.file);
+
+  final File file;
+
+  @override
+  State<_ZipFrames> createState() => _ZipFramesState();
+}
+
+class _ZipFramesState extends State<_ZipFrames> {
+  List<Uint8List>? _frames;
+  String? _error;
+  var _at = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.file.readAsBytes().then(
+      (b) {
+        if (mounted) setState(() => _frames = zipEntries(b));
+      },
+      onError: (Object e) {
+        if (mounted) setState(() => _error = 'Cannot open the frames: $e');
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final frames = _frames;
+    if (_error case final e?) {
+      return Center(
+        child: Text(e, style: const TextStyle(color: AmColors.w1)),
+      );
+    }
+    if (frames == null) {
+      return const Center(child: CircularProgressIndicator(color: AmColors.y1));
+    }
+    if (frames.isEmpty) {
+      return const Center(
+        child: Text('No frames', style: TextStyle(color: AmColors.w1)),
+      );
+    }
+    Widget step(String icon, String tip, int to) => SizedBox(
+      width: 62,
+      child: IconButton(
+        tooltip: tip,
+        onPressed: to >= 0 && to < frames.length
+            ? () => setState(() => _at = to)
+            : null,
+        icon: AmIcon(
+          icon,
+          width: 11,
+          height: 19,
+          color: to >= 0 && to < frames.length ? AmColors.w1 : AmColors.s1,
+        ),
+      ),
+    );
+    return Column(
+      children: [
+        Expanded(
+          child: Image.memory(
+            frames[_at],
+            fit: BoxFit.contain,
+            gaplessPlayback: true,
+          ),
+        ),
+        SizedBox(
+          height: 62,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              step('ic_exportpreview_prev', 'Previous frame', _at - 1),
+              Text(
+                '${_at + 1}/${frames.length}',
+                style: const TextStyle(fontSize: 13, color: AmColors.w1),
+              ),
+              step('ic_exportpreview_next', 'Next frame', _at + 1),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The files of a ZIP as Motive writes it (sizes in each local header, stored or deflated),
+/// in order.
+List<Uint8List> zipEntries(Uint8List zip) {
+  final d = ByteData.sublistView(zip);
+  final out = <Uint8List>[];
+  var at = 0;
+  while (at + 30 <= zip.length &&
+      d.getUint32(at, Endian.little) == 0x04034b50) {
+    final method = d.getUint16(at + 8, Endian.little);
+    final size = d.getUint32(at + 18, Endian.little);
+    final start =
+        at +
+        30 +
+        d.getUint16(at + 26, Endian.little) +
+        d.getUint16(at + 28, Endian.little);
+    final data = Uint8List.sublistView(zip, start, start + size);
+    out.add(
+      method == 8
+          ? Uint8List.fromList(ZLibCodec(raw: true).decode(data))
+          : data,
+    );
+    at = start + size;
+  }
+  return out;
 }
