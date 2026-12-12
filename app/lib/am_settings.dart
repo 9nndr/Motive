@@ -627,3 +627,361 @@ String? amTurnsText(double v) => v > 360
     : v < -360
     ? '-${(-v / 360).floor()}×'
     : null;
+
+/// UPP's spinner step when the XML gives none: 1 for integers, else the power of ten below a
+/// hundredth of the range, and not above the power of ten below a positive minimum.
+double amAutoStep(double min, double max, {bool integer = false}) {
+  if (integer) return 1;
+  double p10(double x) =>
+      math.pow(10, (math.log(x) / math.ln10).floor()).toDouble();
+  final s = p10((max - min) / 100);
+  return min > 0 ? math.min(s, p10(min)) : s;
+}
+
+/// RS.Rs: an effect spinner's value text by its `type`, from the value and step times the
+/// param's `multiplier`.
+String amSpinnerText(
+  double v,
+  double step,
+  String? type, [
+  double multiplier = 1,
+]) {
+  final m = v * multiplier, s = step * multiplier;
+  switch (type) {
+    case 'angle':
+      return amParamText(m, s, angle: true);
+    case 'angle-range':
+      final t = amParamText(m, s, angle: true);
+      return m.abs() <= 360 ? '±$t' : t;
+    case 'integer' || 'rpm':
+      return '${m.round()}';
+    case 'hz':
+      return '${m.toStringAsFixed(2)}Hz';
+    case 'seconds':
+      return '${m.toStringAsFixed(2)}s';
+    case 'kelvin':
+      return '${(m * 1000).round()}K';
+    case 'percent' || 'relative-percent':
+      final t = s < 0.009
+          ? '${(m * 100).toStringAsFixed(1)}%'
+          : s < 0.09
+          ? '${(m * 100).round()}%'
+          : s < 9.9
+          ? '${(m * 10).round()}%'
+          : '${m.round()}%';
+      return type == 'relative-percent' && v >= 0 ? '+$t' : t;
+  }
+  return amParamText(m, s);
+}
+
+/// UPK.format: an effect slider's value text by its `type`.
+String amSliderText(double v, String? type) => switch (type) {
+  'percent' => '${(v * 100).round()}%',
+  'relative-percent' => '${v >= 0 ? '+' : ''}${(v * 100).round()}%',
+  'kelvin' => '${(v * 1000).round()}K',
+  'angle' => '${v.toStringAsFixed(2)}º',
+  'angle-range' => '±${v.toStringAsFixed(2)}º',
+  'integer' || 'rpm' => '${v.round()}',
+  'hz' => '${v.toStringAsFixed(2)}Hz',
+  'seconds' => '${v.toStringAsFixed(2)}s',
+  _ => v.toStringAsFixed(2),
+};
+
+/// UPK.calcSliderTypeValueForViewing: what the keypad shows per unit of the value.
+double amViewScale(String? type) => switch (type) {
+  'percent' || 'relative-percent' => 100,
+  'kelvin' => 1000,
+  _ => 1,
+};
+
+/// Quaternion.getPitch, getYaw, getRoll of `[x, y, z, w]`, in degrees.
+List<double> amEuler(List<double> q) {
+  final x = q[0], y = q[1], z = q[2], w = q[3];
+  const r = 180 / math.pi;
+  return [
+    math.atan2(2 * (w * x + z * y), 1 - 2 * (x * x + y * y)) * r,
+    math.asin((-2 * (x * z - w * y)).clamp(-1.0, 1.0)) * r,
+    math.atan2(2 * (x * y + w * z), w * w + x * x - y * y - z * z) * r,
+  ];
+}
+
+/// Quaternion.fromEulerAngles(pitch, yaw, roll) as `[x, y, z, w]`, with AM's degree factor.
+List<double> amQuat(List<double> e) {
+  final a = e[0] * 0.0174533 * 0.5, b = e[1] * 0.0174533 * 0.5;
+  final c = e[2] * 0.0174533 * 0.5;
+  final d6 = math.sin(a) * math.cos(b), d7 = math.cos(a) * math.sin(b);
+  final d8 = math.cos(a) * math.cos(b), d9 = math.sin(a) * math.sin(b);
+  return [
+    d6 * math.cos(c) - d7 * math.sin(c),
+    d7 * math.cos(c) + d6 * math.sin(c),
+    d8 * math.sin(c) - d9 * math.cos(c),
+    d8 * math.cos(c) + d9 * math.sin(c),
+  ];
+}
+
+/// The raw touch AM's hue disc and bias bar handle themselves: a touch that starts on the pad
+/// stays there (requestDisallowInterceptTouchEvent), so the list does not scroll; moves come as
+/// deltas, and a quick tap within 300 ms of the last one is a double tap.
+class _AmPad extends StatefulWidget {
+  const _AmPad({
+    required this.onStart,
+    required this.onMove,
+    required this.onEnd,
+    required this.onDoubleTap,
+    required this.child,
+  });
+
+  final VoidCallback onStart, onEnd, onDoubleTap;
+  final ValueChanged<Offset> onMove;
+  final Widget child;
+
+  @override
+  State<_AmPad> createState() => _AmPadState();
+}
+
+class _AmPadState extends State<_AmPad> {
+  Duration _down = Duration.zero, _lastTap = const Duration(days: -1);
+  Offset _at = Offset.zero, _moved = Offset.zero;
+
+  @override
+  Widget build(BuildContext context) => RawGestureDetector(
+    gestures: {
+      EagerGestureRecognizer:
+          GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(
+            EagerGestureRecognizer.new,
+            (_) {},
+          ),
+    },
+    child: Listener(
+      onPointerDown: (e) {
+        _down = e.timeStamp;
+        _at = e.position;
+        _moved = Offset.zero;
+        widget.onStart();
+      },
+      onPointerMove: (e) {
+        _moved = e.position - _at;
+        widget.onMove(e.delta);
+      },
+      onPointerUp: (e) {
+        widget.onEnd();
+        // ViewConfiguration: a 100 ms tap, 300 ms between taps, 100 dp of slop.
+        if (e.timeStamp - _down <= const Duration(milliseconds: 100)) {
+          if (_down - _lastTap < const Duration(milliseconds: 300) &&
+              _moved.distance <= 100) {
+            widget.onDoubleTap();
+          }
+          _lastTap = e.timeStamp;
+        }
+      },
+      onPointerCancel: (_) => widget.onEnd(),
+      child: widget.child,
+    ),
+  );
+}
+
+/// AM's HueDiscView: a hue wheel washed white toward the middle, the hue as the angle and the
+/// strength (0-1) as the distance out. A drag moves the point 1/16 as far as the finger, kept
+/// inside the disc; a double tap puts it back in the middle ([onReset]).
+class AmHueDisc extends StatefulWidget {
+  const AmHueDisc({
+    super.key,
+    required this.hue,
+    required this.strength,
+    required this.onStart,
+    required this.onChanged,
+    required this.onEnd,
+    required this.onReset,
+  });
+
+  /// Degrees, and 0-1.
+  final double hue, strength;
+  final VoidCallback onStart, onEnd, onReset;
+  final void Function(double hue, double strength) onChanged;
+
+  @override
+  State<AmHueDisc> createState() => _AmHueDiscState();
+}
+
+/// HueDiscView.wgr: the point for [hue] and [strength], in a unit square with (0.5, 0.5) at
+/// the middle.
+Offset amHueDiscPoint(double hue, double strength) {
+  final r = hue / 57.2958;
+  return Offset(
+    math.cos(r) * strength / 2 + 0.5,
+    math.sin(r) * strength / 2 + 0.5,
+  );
+}
+
+/// HueDiscView.onTouchEvent's move: [p] plus [delta] / ([radius] × 16), back on the rim when
+/// it leaves the disc; returns the point with its hue (degrees) and strength.
+(Offset, double, double) amHueDiscDrag(Offset p, Offset delta, double radius) {
+  var q = p + delta / (radius * 16);
+  final d = q - const Offset(0.5, 0.5);
+  if (d.distance > 0.5) q = const Offset(0.5, 0.5) + d / d.distance / 2;
+  final m = q - const Offset(0.5, 0.5);
+  return (q, math.atan2(m.dy, m.dx) * 57.2958, m.distance * 2);
+}
+
+class _AmHueDiscState extends State<AmHueDisc> {
+  Offset? _p;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label:
+        'Hue ${widget.hue.toStringAsFixed(1)}º, '
+        'strength ${(widget.strength * 100).toStringAsFixed(1)}%',
+    child: _AmPad(
+      onStart: () {
+        _p = amHueDiscPoint(widget.hue, widget.strength);
+        widget.onStart();
+      },
+      onMove: (d) {
+        final (p, h, s) = amHueDiscDrag(_p!, d, context.size!.shortestSide / 2);
+        _p = p;
+        widget.onChanged(h, s);
+      },
+      onEnd: widget.onEnd,
+      onDoubleTap: widget.onReset,
+      child: CustomPaint(
+        size: const Size.square(140),
+        painter: _HueDiscPainter(amHueDiscPoint(widget.hue, widget.strength)),
+      ),
+    ),
+  );
+}
+
+class _HueDiscPainter extends CustomPainter {
+  _HueDiscPainter(this.p);
+  final Offset p;
+
+  static const _hues = [
+    Color(0xffff0000),
+    Color(0xffffff00),
+    Color(0xff00ff00),
+    Color(0xff00ffff),
+    Color(0xff0000ff),
+    Color(0xffff00ff),
+    Color(0xffff0000),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = size.shortestSide / 2, c = size.center(Offset.zero);
+    final disc = Rect.fromCircle(center: c, radius: r);
+    final sweep = const SweepGradient(
+      colors: _hues,
+      stops: [0, 1 / 6, 2 / 6, 3 / 6, 4 / 6, 5 / 6, 1],
+    ).createShader(disc);
+    final white = const RadialGradient(
+      colors: [Color(0xffffffff), Color(0x00000000)],
+    ).createShader(disc);
+    final fill = Paint();
+    canvas.drawCircle(c, r, fill..shader = sweep);
+    canvas.drawCircle(c, r, fill..shader = white);
+    final s = math.sin(math.pi / 3) * r, k = math.cos(math.pi / 3) * r;
+    void spokes(Paint line) {
+      canvas.drawLine(c - Offset(r, 0), c + Offset(r, 0), line);
+      canvas.drawLine(c - Offset(k, s), c + Offset(k, s), line);
+      canvas.drawLine(c + Offset(k, -s), c + Offset(-k, s), line);
+    }
+
+    final line = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    spokes(line..shader = sweep);
+    // onDraw lays the white wash three more times over the coloured spokes.
+    for (var n = 0; n < 3; n++) {
+      canvas.drawCircle(c, r, fill..shader = white);
+    }
+    spokes(
+      line
+        ..shader = null
+        ..color = const Color(0x11000000),
+    );
+    final at = c + (p - const Offset(0.5, 0.5)) * r * 2;
+    line.color = const Color(0xff000000);
+    canvas.drawCircle(at, 4, line);
+    canvas.drawLine(c, at, line);
+  }
+
+  @override
+  bool shouldRepaint(_HueDiscPainter old) => old.p != p;
+}
+
+/// AM's YBiasView: a 40 × 140 grey bar; the bias (-1 to 1) is how far the point sits above or
+/// below the middle. A drag moves it 1/16 as far as the finger; a double tap puts it at 0.
+class AmYBias extends StatefulWidget {
+  const AmYBias({
+    super.key,
+    required this.value,
+    required this.onStart,
+    required this.onChanged,
+    required this.onEnd,
+    required this.onReset,
+  });
+
+  final double value;
+  final VoidCallback onStart, onEnd, onReset;
+  final ValueChanged<double> onChanged;
+
+  @override
+  State<AmYBias> createState() => _AmYBiasState();
+}
+
+class _AmYBiasState extends State<AmYBias> {
+  double _v = 0;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'Bias ${widget.value.toStringAsFixed(3)}',
+    child: _AmPad(
+      onStart: () {
+        _v = widget.value;
+        widget.onStart();
+      },
+      onMove: (d) {
+        _v = (_v - d.dy / (context.size!.height / 2 * 16)).clamp(-1, 1);
+        widget.onChanged(_v);
+      },
+      onEnd: widget.onEnd,
+      onDoubleTap: widget.onReset,
+      child: CustomPaint(
+        size: const Size(40, 140),
+        painter: _YBiasPainter(widget.value),
+      ),
+    ),
+  );
+}
+
+class _YBiasPainter extends CustomPainter {
+  _YBiasPainter(this.v);
+  final double v;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final box = Offset.zero & size;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(box, Radius.circular(size.width / 8)),
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xffbbbbbb), Color(0xffeeeeee), Color(0xff444444)],
+        ).createShader(box),
+    );
+    final mid = size.height / 2, x = size.width / 2;
+    final line = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = const Color(0x11000000);
+    canvas.drawLine(Offset(0, mid), Offset(size.width, mid), line);
+    final at = Offset(x, mid - v * 0.5 * size.height);
+    line.color = const Color(0xff000000);
+    canvas.drawLine(Offset(x, mid), at, line);
+    canvas.drawCircle(at, 4, line);
+  }
+
+  @override
+  bool shouldRepaint(_YBiasPainter old) => old.v != v;
+}

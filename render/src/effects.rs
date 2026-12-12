@@ -162,10 +162,12 @@ pub fn catalog(dir: &Path, strings: &Path) -> Result<serde_json::Value, String> 
             let choices: Vec<Value> = p
                 .elements()
                 .filter(|c| c.name() == "choice")
-                .map(|c| json!({ "label": text(c.attr("label")), "value": c.attr("value") }))
+                .map(|c| json!({ "label": text(c.attr("label")), "value": c.attr("value"), "enableTargets": c.attr("enableTargets") }))
                 .collect();
             params.push(json!({
                 "id": p.attr("id"), "tag": p.name(), "label": text(p.attr("label")),
+                // A section's or tip's words (UPP:2693-2725).
+                "text": text(p.attr("text")),
                 "kind": kind, "default": default, "attrs": attrs, "choices": choices,
             }));
         }

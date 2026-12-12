@@ -738,11 +738,16 @@ class AmSettingsFrame extends StatelessWidget {
 /// corners), 40 dp rows with a 1 dp line between, labels W1 14 dp in. It opens under [anchor],
 /// or above it when there is no room, as showAsDropDown does. An item with no action is
 /// disabled: its label at alpha 0.25, a tap does nothing and the menu stays (kxO:549, 982).
+/// [a2] is kxO's other look (popup_menu_bg_a2), used by spinners: A2 rows with the [checked]
+/// one on S9. [leading] puts an icon (40 dp, 14 in) before a label.
 // shortcut: no cue arrows; they show only past 8 rows, which no menu here has.
 Future<void> showAmPopupMenu(
   BuildContext anchor,
   List<(String, VoidCallback?)> items, {
   double width = 250,
+  bool a2 = false,
+  int? checked,
+  List<Widget?>? leading,
 }) async {
   final box = anchor.findRenderObject()! as RenderBox;
   final at = box.localToGlobal(Offset.zero) & box.size;
@@ -761,38 +766,56 @@ Future<void> showAmPopupMenu(
           width: width,
           height: height,
           child: Material(
-            color: AmColors.s9,
+            color: a2 ? _a2 : AmColors.s9,
             borderRadius: BorderRadius.circular(8),
             clipBehavior: Clip.antiAlias,
             child: ListView.separated(
               padding: EdgeInsets.zero,
               itemCount: items.length,
-              separatorBuilder: (_, _) => const ColoredBox(
-                color: _menuLine,
-                child: SizedBox(height: 1),
+              separatorBuilder: (_, _) => ColoredBox(
+                color: a2 ? _a2MenuLine : _menuLine,
+                child: const SizedBox(height: 1),
               ),
               itemBuilder: (context, i) => InkWell(
-                highlightColor: AmColors.a11,
+                highlightColor: a2 ? AmColors.s9 : AmColors.a11,
                 onTap: items[i].$2 == null
                     ? null
                     : () => Navigator.of(context).pop(items[i].$2),
                 child: Container(
                   height: 40,
+                  color: i == checked ? AmColors.s9 : null,
                   alignment: AlignmentDirectional.centerStart,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      items[i].$1,
-                      maxLines: 1,
-                      // Measured: AM's autosize (9-14 sp) lands on 14 dp at any font scale.
-                      style: TextStyle(
-                        color: AmColors.w1.withValues(
-                          alpha: items[i].$2 == null ? 0.25 : 1,
+                  padding: EdgeInsetsDirectional.only(
+                    start: leading?[i] == null ? 14 : 0,
+                    end: 14,
+                  ),
+                  child: Row(
+                    children: [
+                      if (leading?[i] case final icon?)
+                        Padding(
+                          padding: const EdgeInsetsDirectional.only(
+                            start: 14,
+                            end: 14,
+                          ),
+                          child: icon,
                         ),
-                        fontSize: 14,
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            items[i].$1,
+                            maxLines: 1,
+                            // Measured: AM's autosize (9-14 sp) lands on 14 dp at any font scale.
+                            style: TextStyle(
+                              color: AmColors.w1.withValues(
+                                alpha: items[i].$2 == null ? 0.25 : 1,
+                              ),
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ),
               ),
@@ -807,6 +830,11 @@ Future<void> showAmPopupMenu(
 
 /// The menu's list divider, measured on AM.
 const _menuLine = Color(0xff2d3046);
+
+const _a2 = Color(0xff1e2239);
+
+/// The A2 menu's divider (gray_line_1dp), measured on AM's project settings.
+const _a2MenuLine = Color(0xff1a1e32);
 
 /// Easing presets in AM's text form; values come from AM's own exports.
 const amEasings = {

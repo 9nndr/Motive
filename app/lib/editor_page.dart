@@ -194,6 +194,13 @@ class _EditorPageState extends State<EditorPage>
   // (null before one is tapped: X, with AM's C1 needle).
   String? _edgeParam;
   bool? _endPicker;
+
+  /// The open effect's opened sections (by param index) and which effect they belong to; the
+  /// lit X, Y or Z box of each XYZ or orientation row, by prop; the angles a spin started from.
+  final _fxSections = <int>{};
+  String? _fxSectionsOf;
+  final _xyzAxis = <String, int>{};
+  List<double>? _xyzStart;
   bool _endOpen = false, _endShown = false;
   double? _endSize;
 
@@ -288,6 +295,32 @@ class _EditorPageState extends State<EditorPage>
   int? _pending;
   bool _rendering = false;
 
+  /// An edit changed the layers: playback, which keeps the ones it started with, reads them
+  /// again once, so the timeline's eye and names follow.
+  bool _layersStale = false;
+
+  // EditActivity's edit timer: the kept total, plus the time since the first change after the
+  // editor opened or came back (kF); it is kept again when the editor goes away (dA).
+  int _editKept = 0;
+  DateTime? _editStart;
+
+  File? get _editTimeFile => widget.mediaDir == null
+      ? null
+      : File('${Directory(widget.mediaDir!).parent.path}/edit_time');
+
+  int get _editMs =>
+      _editKept +
+      (_editStart == null
+          ? 0
+          : DateTime.now().difference(_editStart!).inMilliseconds);
+
+  void _pauseEditTime() {
+    if (_editStart == null) return;
+    _editKept = _editMs;
+    _editStart = null;
+    _editTimeFile?.writeAsString('$_editKept').ignore();
+  }
+
   /// The preview's size in physical pixels; frames are drawn at it, never above the scene's size.
   Size? _viewPx;
 
@@ -303,6 +336,7 @@ class _EditorPageState extends State<EditorPage>
   // AM pauses in EditActivity.onPause; without this the sound plays on after leaving the app.
   late final _lifecycle = AppLifecycleListener(
     onHide: () {
+      _pauseEditTime();
       if (_playing) setState(_togglePlay);
     },
   );
@@ -311,6 +345,10 @@ class _EditorPageState extends State<EditorPage>
   void initState() {
     super.initState();
     _lifecycle;
+    _editTimeFile
+        ?.readAsString()
+        .then((t) => _editKept += int.tryParse(t.trim()) ?? 0)
+        .ignore();
     defaultLayerDuration.ready
         .ignore(); // Read before the first layer is added.
     Future.wait([_drawTool.ready, _drawColor.ready, _drawWidth.ready]).then((
@@ -357,6 +395,7 @@ class _EditorPageState extends State<EditorPage>
   @override
   void dispose() {
     _disposed = true;
+    _pauseEditTime();
     _barMedia.dispose();
     _lifecycle.dispose();
     _ticker.dispose();
@@ -535,7 +574,11 @@ class _EditorPageState extends State<EditorPage>
           break;
         }
         if (_playing) _adapt(watch.elapsedMilliseconds);
-        final layers = ahead ? _layers : await _call((v) => v.layers(at));
+        final stale = _layersStale;
+        _layersStale = false;
+        final layers = ahead && !stale
+            ? _layers
+            : await _call((v) => v.layers(at));
         if (_disposed) {
           image?.dispose();
           break;
@@ -2538,6 +2581,8 @@ class _EditorPageState extends State<EditorPage>
   int _toastSerial = 0;
 
   void _setUndo(EditState s) {
+    _layersStale = true;
+    _editStart ??= DateTime.now();
     setState(() {
       _canUndo = s.canUndo;
       _canRedo = s.canRedo;
@@ -3690,25 +3735,33 @@ class _EditorPageState extends State<EditorPage>
     final bg = [for (final c in s['background'] as List) (c as num).toDouble()];
     String hex(double c) =>
         (c * 255).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
-    final picked = await showProjectSettingsSheet(context, (
+    ProjectSettings was = (
       title: s['title'] as String,
       width: s['width'] as int,
       height: s['height'] as int,
       fps: (s['fps'] as num).round(),
       background: '${hex(bg[3])}${hex(bg[0])}${hex(bg[1])}${hex(bg[2])}',
-    ));
-    if (picked == null) return;
-    setState(() => _title = picked.title);
-    final n = int.parse(picked.background, radix: 16);
-    double ch(int shift) => ((n >> shift) & 0xff) / 255;
-    await _edit({
-      'op': 'set_scene',
-      'title': picked.title,
-      'width': picked.width,
-      'height': picked.height,
-      if (picked.fps != (s['fps'] as num).round()) 'fps': picked.fps,
-      'background': [ch(16), ch(8), ch(0), ch(24)],
-    });
+    );
+    await showAmProjectSettings(
+      context,
+      current: was,
+      editTime: () => _editMs,
+      onChanged: (p) {
+        final n = int.parse(p.background, radix: 16);
+        double ch(int shift) => ((n >> shift) & 0xff) / 255;
+        _edit({
+          'op': 'set_scene',
+          if (p.width != was.width || p.height != was.height) ...{
+            'width': p.width,
+            'height': p.height,
+          },
+          if (p.fps != was.fps) 'fps': p.fps,
+          if (p.background != was.background)
+            'background': [ch(16), ch(8), ch(0), ch(24)],
+        });
+        was = p;
+      },
+    );
   }
 
   void _dragEnd(Layer l) {
@@ -3988,11 +4041,6 @@ class _EditorPageState extends State<EditorPage>
     }
   }
 
-  Future<void> _askColor(Layer l, String prop) async {
-    final c = await _pickColor(_value(l, prop));
-    if (c != null) _setValue(l, prop, c);
-  }
-
   /// Asks for `#AARRGGBB`; null if cancelled or not a color.
   Future<List<double>?> _pickColor(List<double> current) async {
     final text = await _ask('Color (#AARRGGBB)', _hex(current));
@@ -4164,25 +4212,6 @@ class _EditorPageState extends State<EditorPage>
           },
       ],
     });
-  }
-
-  Future<void> _askValue(
-    Layer l,
-    String prop,
-    String caption, {
-    int index = 0,
-    double scale = 1,
-  }) async {
-    final value = _value(l, prop);
-    if (index >= value.length) return;
-    await _keypad([
-      for (var i = 0; i < value.length; i++)
-        KeypadField(
-          value[i] * scale,
-          label: const ['X', 'Y', 'Z', 'W'][i],
-          focused: i == index,
-        ),
-    ], (v) => _setValue(l, prop, [for (final x in v) x / scale]));
   }
 
   Future<void> _setEdge(Layer l, String edge, Map<String, Object> change) =>
@@ -6262,17 +6291,19 @@ class _EditorPageState extends State<EditorPage>
     String prop,
     Set<String> rows, {
     Color label = amS10,
+    String name = 'color',
+    String caption = 'Color',
   }) => SizedBox(
     height: 38,
     child: Row(
       children: [
         AmSettingLabel(
-          text: 'Color',
+          text: caption,
           height: 32,
           normal: label,
-          selected: _edgeKey(rows) == 'color',
+          selected: _edgeKey(rows) == name,
           keyed: l.props[prop]?.keyed ?? false,
-          onTap: () => _selectEdgeRow('color'),
+          onTap: () => _selectEdgeRow(name),
         ),
         const Spacer(),
         Text(
@@ -6283,9 +6314,9 @@ class _EditorPageState extends State<EditorPage>
         Builder(
           builder: (anchor) => AmColorView(
             color: _color(_value(l, prop)),
-            label: 'Color',
+            label: caption,
             onTap: () {
-              _selectEdgeRow('color');
+              _selectEdgeRow(name);
               _edgeColor(anchor, l, prop);
             },
           ),
@@ -6342,9 +6373,8 @@ class _EditorPageState extends State<EditorPage>
                     needle: needle,
                     snapped: snapped,
                     onStart: () => _selectEdgeRow(name),
-                    onChanged: (i) => setState(
-                      () => _drag = (prop, [(i * step).clamp(min, max)]),
-                    ),
+                    onChanged: (i) =>
+                        _dragTo(l, prop, [(i * step).clamp(min, max)]),
                     onEnd: () => _dragEnd(l),
                   ),
                 ),
@@ -6495,9 +6525,8 @@ class _EditorPageState extends State<EditorPage>
                       true => AmColors.w1,
                     },
                     onStart: () => _selectEdgeRow(name),
-                    onChanged: (n) => setState(
-                      () => _drag = (prop, [...o]..[i] = n.toDouble()),
-                    ),
+                    onChanged: (n) =>
+                        _dragTo(l, prop, [...o]..[i] = n.toDouble()),
                     onEnd: () => _dragEnd(l),
                   ),
                 ),
@@ -6945,52 +6974,66 @@ class _EditorPageState extends State<EditorPage>
       case 'slider':
         return _shapeSlider(l, p, rows);
       case 'switch':
-        final on = (_value(l, prop).firstOrNull ?? 0) != 0;
-        // effect_setting_switch: a plain update, no batch, never the selected row.
-        return SizedBox(
-          height: 38,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    label,
-                    style: const TextStyle(fontSize: 14, color: AmColors.w1),
-                  ),
-                ),
-                // shortcut: AM's row uses the framework Switch under Theme.AppCompat.Light,
-                // not resolved yet; this is the app's AmSwitch.
-                AmSwitch(
-                  value: on,
-                  label: label,
-                  onChanged: (v) => _edit({
-                    'op': 'set_shape',
-                    'path': l.path,
-                    'params': [
-                      _param(p, [v ? 1 : 0]),
-                    ],
-                  }),
-                ),
-              ],
-            ),
-          ),
+        return _switchRow(
+          label,
+          (_value(l, prop).firstOrNull ?? 0) != 0,
+          (v) => _edit({
+            'op': 'set_shape',
+            'path': l.path,
+            'params': [
+              _param(p, [v ? 1 : 0]),
+            ],
+          }),
         );
     }
     return null;
   }
 
+  /// effect_setting_switch: a plain update, no batch, never the selected row.
+  static Widget _switchRow(
+    String label,
+    bool on,
+    ValueChanged<bool> onChanged,
+  ) => SizedBox(
+    height: 38,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 14, color: AmColors.w1),
+            ),
+          ),
+          // shortcut: AM's row uses the framework Switch under Theme.AppCompat.Light,
+          // not resolved yet; this is the app's AmSwitch.
+          AmSwitch(value: on, label: label, onChanged: onChanged),
+        ],
+      ),
+    ),
+  );
+
   /// effect_setting_slider: label, AlightSlider (values x1000 in AM), and the value box.
-  Widget _shapeSlider(Layer l, Map<String, dynamic> p, Set<String> rows) {
+  /// Effects pass their [prefix], their value [format] and the keypad's [scale] (RS.J).
+  Widget _shapeSlider(
+    Layer l,
+    Map<String, dynamic> p,
+    Set<String> rows, {
+    String prefix = 'shape.',
+    String Function(double)? format,
+    double scale = 1,
+  }) {
     final id = p['id'] as String, label = p['label'] as String;
-    final prop = 'shape.$id';
+    final prop = '$prefix$id';
     final a = (p['attrs'] as Map).cast<String, String>();
     final integer = a['type'] == 'integer';
     double attr(String k, double d) => double.tryParse(a[k] ?? '') ?? d;
     final min = attr('min', 0), max = attr('max', integer ? 10 : 1);
     final step = attr('step', integer ? 1 : (max - min) / 100);
     final v = _value(l, prop).firstOrNull ?? 0;
-    final text = integer ? '${v.round()}' : amParamText(v, step);
+    final text =
+        format?.call(v) ?? (integer ? '${v.round()}' : amParamText(v, step));
     return SizedBox(
       height: 51,
       child: Row(
@@ -7030,7 +7073,13 @@ class _EditorPageState extends State<EditorPage>
               text: text,
               onTap: () async {
                 _selectEdgeRow(id);
-                _askIn(label, v, min, max, (x) => _setValue(l, prop, [x]));
+                _askIn(
+                  label,
+                  v * scale,
+                  min * scale,
+                  max * scale,
+                  (x) => _setValue(l, prop, [x / scale]),
+                );
               },
             ),
           ),
@@ -7300,20 +7349,7 @@ class _EditorPageState extends State<EditorPage>
       hidden: [for (final e in l.effects) e.hidden],
       open: open,
       openName: open == null ? '' : _fxTitle(l, open),
-      body: open == null
-          ? const SizedBox()
-          : ListView(
-              padding: EdgeInsets.zero,
-              children: [
-                for (final p in _fxParams(l, open))
-                  ?_paramRow(
-                    l,
-                    'effect.$open.',
-                    p,
-                    (v) => _setChoice(l, open, p, v),
-                  ),
-              ],
-            ),
+      body: open == null ? const SizedBox() : _fxBody(l, open),
       // kW: an unknown effect's row does nothing.
       onOpen: (i) {
         if (_fx?[l.effects[i].id] == null) return;
@@ -7354,178 +7390,652 @@ class _EditorPageState extends State<EditorPage>
     );
   }
 
-  /// One parameter row, after AM's effect_setting_*.xml; null for those AM shows no row for.
-  /// The value is the prop [prefix] + id; [choose] sets a selector or switch.
-  Widget? _paramRow(
+  /// The open effect's rows (RS$Tuh.EPL and onBindViewHolder). A section hides the rows after
+  /// it until it is opened, and takes the switch labelled as itself into its header. Rows under
+  /// a section sit on S10, the others on S9. A row that is off by default and that no switch or
+  /// choice turns on is greyed to 20% and takes no touch (UPK.isEnabledByEffectSetting).
+  Widget _fxBody(Layer l, int i) {
+    final params = _fxParams(l, i);
+    final prefix = 'effect.$i.';
+    const keyable = {'float', 'color', 'vec2', 'vec3', 'quat'};
+    final rows = {
+      for (final p in params)
+        if (keyable.contains(p['kind'])) p['id'] as String,
+    };
+    Map<String, String> attrs(Map<String, dynamic> p) =>
+        (p['attrs'] as Map).cast<String, String>();
+    List<double> now(Map<String, dynamic> p) => _value(l, '$prefix${p['id']}');
+    Set<String> targets(Object? s) => {
+      for (final t in '${s ?? ''}'.split(','))
+        if (t.trim().isNotEmpty) t.trim(),
+    };
+    final memo = <String, bool>{};
+    bool enabled(Map<String, dynamic> p) {
+      final id = p['id'] as String?;
+      if (id == null || attrs(p)['enabled'] != 'false') return true;
+      if (memo[id] case final v?) return v;
+      memo[id] = false;
+      return memo[id] = params.any((o) {
+        if (identical(o, p) || o['id'] == null) return false;
+        final v = now(o).firstOrNull?.round();
+        final on = switch (o['tag']) {
+          'switch' =>
+            v != 0 &&
+                v != null &&
+                targets(attrs(o)['enableTargets']).contains(id),
+          'selector' => targets(
+            (o['choices'] as List)
+                .cast<Map<String, dynamic>>()
+                .where((c) => int.tryParse('${c['value']}') == v)
+                .firstOrNull?['enableTargets'],
+          ).contains(id),
+          _ => false,
+        };
+        return on && enabled(o);
+      });
+    }
+
+    // RS.Su: a new adapter opens the first editFirst section, only while every value is the
+    // default; the same effect reopened keeps its sections.
+    final key = '${l.path}/$i/${l.effects[i].id}';
+    if (_fxSectionsOf != key) {
+      _fxSectionsOf = key;
+      _fxSections.clear();
+      final first = params.indexWhere(
+        (p) => p['tag'] == 'section' && attrs(p)['hintType'] == 'editFirst',
+      );
+      final fresh = params.every((p) {
+        final d = (p['default'] as List).cast<num>(), v = now(p);
+        return v.length != d.length ||
+            [
+              for (var k = 0; k < d.length; k++) (v[k] - d[k]).abs() < 1e-6,
+            ].every((same) => same);
+      });
+      if (first >= 0 && fresh) _fxSections.add(first);
+    }
+
+    final out = <Widget>[];
+    var hidden = false, under = false;
+    for (var k = 0; k < params.length; k++) {
+      final p = params[k];
+      if (p['tag'] == 'section') {
+        final text = p['text'] as String? ?? '';
+        final next = k + 1 < params.length ? params[k + 1] : null;
+        final sw =
+            next != null &&
+                next['tag'] == 'switch' &&
+                next['label'] == text &&
+                now(next).isNotEmpty
+            ? next
+            : null;
+        final open = _fxSections.contains(k);
+        out.add(
+          _fxRowBox(
+            under: false,
+            enabled: enabled(p),
+            child: _fxSection(l, i, k, text, open, sw),
+          ),
+        );
+        if (sw != null) k++;
+        hidden = !open;
+        under = true;
+        continue;
+      }
+      if (hidden) continue;
+      if (p['tag'] == 'hue-disc') {
+        // RS.EPL: up to four hue discs in a row share one row.
+        final group = [p];
+        while (group.length < 4 &&
+            k + 1 < params.length &&
+            params[k + 1]['tag'] == 'hue-disc') {
+          group.add(params[++k]);
+        }
+        final row = _hueDiscRow(l, i, group, rows);
+        if (row != null) {
+          out.add(
+            _fxRowBox(under: under, enabled: group.every(enabled), child: row),
+          );
+        }
+        continue;
+      }
+      final row = _fxRow(l, i, p, rows);
+      if (row != null) {
+        out.add(_fxRowBox(under: under, enabled: enabled(p), child: row));
+      }
+    }
+    return ListView(padding: EdgeInsets.zero, children: out);
+  }
+
+  static Widget _fxRowBox({
+    required bool under,
+    required bool enabled,
+    required Widget child,
+  }) => ColoredBox(
+    color: under ? amS10 : AmColors.s9,
+    child: enabled
+        ? child
+        : IgnorePointer(child: Opacity(opacity: 0.2, child: child)),
+  );
+
+  /// effect_setting_static_section: a 40 dp S10 bar under a 3 dp gap, the arrow turning 90°
+  /// over 300 ms when it opens, the words, and the section's own switch.
+  Widget _fxSection(
     Layer l,
-    String prefix,
-    Map<String, dynamic> p,
-    void Function(num) choose,
-  ) {
-    final label = p['label'] as String;
-    final attrs = (p['attrs'] as Map).cast<String, String>();
-    final prop = '$prefix${p['id']}';
-    final value = _value(l, prop);
-    const small = TextStyle(fontSize: 13, color: AmColors.w1);
-    switch ((p['tag'], p['kind'])) {
-      case ('section', _):
-        return Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: Container(
-            height: 40,
-            color: AmColors.a9w5p,
-            alignment: Alignment.centerLeft,
-            padding: const EdgeInsets.symmetric(horizontal: 13),
-            child: Text(label, style: const TextStyle(color: AmColors.w1)),
-          ),
-        );
-      case ('tip', _):
-        return Padding(
-          padding: const EdgeInsets.all(8),
-          child: Text(
-            label.isNotEmpty ? label : (attrs['text'] ?? ''),
-            style: const TextStyle(fontSize: 12, color: AmColors.s1),
-          ),
-        );
-      case (_, 'float'):
-        if (value.isEmpty) return null;
-        final percent = attrs['type'] == 'percent';
-        final unit = percent ? '%' : (attrs['type'] == 'angle' ? '°' : '');
-        final shown = value[0] * (percent ? 100 : 1);
-        final min = double.tryParse(attrs['min'] ?? '');
-        final max = double.tryParse(attrs['max'] ?? '');
-        return SizedBox(
-          height: 51,
+    int i,
+    int k,
+    String text,
+    bool open,
+    Map<String, dynamic>? sw,
+  ) => Semantics(
+    button: true,
+    expanded: open,
+    label: text,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () =>
+          setState(() => open ? _fxSections.remove(k) : _fxSections.add(k)),
+      child: Container(
+        height: 43,
+        alignment: Alignment.bottomCenter,
+        child: Container(
+          height: 40,
+          color: amS10,
           child: Row(
             children: [
-              SizedBox(width: 90, child: Text(label, style: small)),
+              const SizedBox(width: 15),
+              AnimatedRotation(
+                turns: open ? 0.25 : 0,
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeInOut,
+                child: const AmIcon(
+                  'ac_ic_expandable',
+                  color: AmColors.w1,
+                  width: 20,
+                  height: 20,
+                ),
+              ),
+              const SizedBox(width: 13),
               Expanded(
-                child: min != null && max != null && min < max
-                    ? Slider(
-                        value: value[0].clamp(min, max),
-                        min: min,
-                        max: max,
-                        activeColor: AmColors.y1,
-                        label: label,
-                        onChanged: (v) => setState(() => _drag = (prop, [v])),
-                        onChangeEnd: (_) => _dragEnd(l),
-                      )
-                    : const SizedBox(),
-              ),
-              _ValueBox(
-                text: '${_number(shown, 2)}$unit',
-                tooltip: 'Edit $label',
-                onTap: () => _askIn(
-                  label,
-                  shown,
-                  0,
-                  0,
-                  (x) => _setValue(l, prop, [x / (percent ? 100 : 1)]),
-                ),
-              ),
-            ],
-          ),
-        );
-      case (_, 'int'):
-        if (value.isEmpty) return null;
-        final choices = (p['choices'] as List).cast<Map<String, dynamic>>();
-        final now = value[0].round();
-        final current = choices
-            .where((c) => int.tryParse('${c['value']}') == now)
-            .firstOrNull;
-        return SizedBox(
-          height: 48,
-          child: Row(
-            children: [
-              SizedBox(width: 90, child: Text(label, style: small)),
-              if (choices.length <= 4)
-                for (final c in choices)
-                  Expanded(
-                    child: _Choice(
-                      tooltip: '$label: ${c['label']}',
-                      selected: c == current,
-                      onTap: () => choose(int.tryParse('${c['value']}') ?? 0),
-                      child: Text(
-                        c['label'] as String,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: c == current ? AmColors.y1 : AmColors.w1,
-                        ),
-                      ),
-                    ),
-                  )
-              else
-                Expanded(
-                  child: PopupMenuButton<int>(
-                    tooltip: label,
-                    color: AmColors.s8,
-                    onSelected: choose,
-                    itemBuilder: (_) => [
-                      for (final c in choices)
-                        PopupMenuItem(
-                          value: int.tryParse('${c['value']}') ?? 0,
-                          child: Text(c['label'] as String, style: small),
-                        ),
-                    ],
-                    child: Text(
-                      '${current?['label'] ?? now}  ▾',
-                      style: const TextStyle(color: AmColors.y1),
-                    ),
+                child: Text(
+                  text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  // fontFamily roboto_regular, Android's own Roboto.
+                  style: const TextStyle(
+                    fontSize: 14,
+                    color: AmColors.w1,
+                    fontFamily: 'Roboto',
                   ),
                 ),
-            ],
-          ),
-        );
-      case (_, 'bool'):
-        if (value.isEmpty) return null;
-        return SizedBox(
-          height: 48,
-          child: Row(
-            children: [
-              Expanded(child: Text(label, style: small)),
-              Switch(
-                value: value[0] != 0,
-                activeTrackColor: AmColors.y1,
-                onChanged: (v) => choose(v ? 1 : 0),
               ),
+              if (sw != null) ...[
+                AmSwitch(
+                  value:
+                      (_value(l, 'effect.$i.${sw['id']}').firstOrNull ?? 0) !=
+                      0,
+                  label: text,
+                  onChanged: (v) => _setChoice(l, i, sw, v ? 1 : 0),
+                ),
+                const SizedBox(width: 20),
+              ] else
+                const SizedBox(width: 10),
             ],
           ),
+        ),
+      ),
+    ),
+  );
+
+  /// One parameter row after AM's effect_setting_*.xml; null for a value the layer lacks.
+  Widget? _fxRow(Layer l, int i, Map<String, dynamic> p, Set<String> rows) {
+    final prefix = 'effect.$i.';
+    final label = p['label'] as String;
+    final a = (p['attrs'] as Map).cast<String, String>();
+    double attr(String k, double d) => double.tryParse(a[k] ?? '') ?? d;
+    if (p['tag'] == 'tip') return _fxTip(p['text'] as String? ?? '');
+    final id = p['id'] as String?;
+    final prop = '$prefix$id';
+    if (id == null || !l.props.containsKey(prop)) return null;
+    final v = _value(l, prop);
+    final type = a['type'];
+    switch (p['tag']) {
+      case 'spinner':
+        final integer = type == 'integer';
+        final min = attr('min', 0), max = attr('max', integer ? 10 : 1);
+        final step = attr('step', amAutoStep(min, max, integer: integer));
+        final mul = attr('multiplier', 1);
+        final now = v.firstOrNull ?? 0;
+        final turns = type == 'angle' || type == 'angle-range'
+            ? amTurnsText(now * mul)
+            : null;
+        return _spinnerRow(
+          l,
+          name: id,
+          caption: label,
+          prop: prop,
+          rows: rows,
+          step: step,
+          min: min,
+          max: max,
+          label: _p11a30,
+          needle: amC1,
+          bright: {
+            for (final t in (a['ticks'] ?? '').split(','))
+              if (double.tryParse(t) case final t?) (t / step).round(),
+          },
+          aux: turns == null || type == 'angle' ? turns : '±$turns',
+          keypadScale: amViewScale(type) * mul,
+          text: (x) => amSpinnerText(x, step, type, mul),
         );
-      case (_, 'color'):
-        if (value.isEmpty) return null;
-        return Row(
-          children: [
-            Expanded(child: Text(label, style: small)),
-            _Swatch(
-              color: _color(value),
-              tooltip: '$label color',
-              onTap: () => _askColor(l, prop),
-            ),
-          ],
+      case 'slider':
+        return _shapeSlider(
+          l,
+          p,
+          rows,
+          prefix: prefix,
+          format: (x) => amSliderText(x, type),
+          scale: amViewScale(type),
         );
-      case (_, 'vec2' || 'vec3' || 'quat'):
-        if (value.isEmpty) return null;
-        return SizedBox(
-          height: 48,
-          child: Row(
-            children: [
-              Expanded(child: Text(label, style: small)),
-              for (final (n, axis) in ['X', 'Y', 'Z', 'W'].indexed)
-                if (n < value.length)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 4),
-                    child: _ValueBox(
-                      text: '$axis ${_number(value[n], 2)}',
-                      tooltip: 'Edit $label $axis',
-                      onTap: () => _askValue(l, prop, '$label $axis', index: n),
-                    ),
-                  ),
-            ],
-          ),
+      case 'point':
+        double? first(String k) =>
+            double.tryParse((a[k] ?? '').split(',').first);
+        return _posRow(
+          l,
+          prop,
+          rows,
+          name: id,
+          caption: label,
+          label: _p11a30,
+          min: first('min') ?? -9999,
+          max: first('max') ?? 9999,
+        );
+      case 'switch':
+        return _switchRow(
+          label,
+          (v.firstOrNull ?? 0) != 0,
+          (on) => _setChoice(l, i, p, on ? 1 : 0),
+        );
+      case 'color':
+        return _colorRow(
+          l,
+          prop,
+          rows,
+          name: id,
+          caption: label,
+          label: _p11a30,
+        );
+      case 'selector':
+        return _fxSelector(l, i, p, v.firstOrNull?.round());
+      case 'xyz' || 'orient':
+        double? at(String k, int n) {
+          final parts = (a[k] ?? '').split(',');
+          return n < parts.length ? double.tryParse(parts[n]) : null;
+        }
+        return _xyzRow(
+          l,
+          prop,
+          rows,
+          name: id,
+          caption: label,
+          quat: p['tag'] == 'orient',
+          min: [for (var n = 0; n < 3; n++) at('min', n) ?? -9999],
+          max: [for (var n = 0; n < 3; n++) at('max', n) ?? 9999],
         );
     }
     return null;
+  }
+
+  /// effect_setting_hue_disc (RS.Ik): a 150 dp row of up to four hue discs, labels down the
+  /// start and their values beside them, and one HueDiscView (with YBiasView for bias) for the
+  /// selected one; a value or label tap picks which.
+  Widget? _hueDiscRow(
+    Layer l,
+    int i,
+    List<Map<String, dynamic>> group,
+    Set<String> rows,
+  ) {
+    final ids = [
+      for (final p in group)
+        if (_value(l, 'effect.$i.${p['id']}').length >= 3) p['id'] as String,
+    ];
+    if (ids.isEmpty) return null;
+    final ps = [
+      for (final p in group)
+        if (ids.contains(p['id'])) p,
+    ];
+    final key = _edgeKey(rows);
+    final armed = ids.contains(key) ? key : ids.first;
+    final prop = 'effect.$i.$armed';
+    final v = _value(l, prop);
+    final bias =
+        ((ps[ids.indexOf(armed)]['attrs'] as Map)['bias'] as String?) == 'true';
+    void set(List<double> x) => _dragTo(l, prop, x);
+    void start() => _selectEdgeRow(armed);
+    void end() => _dragEnd(l);
+    final h = 150 / ids.length;
+    return SizedBox(
+      height: 150,
+      child: Row(
+        children: [
+          Column(
+            children: [
+              for (final p in ps)
+                AmSettingLabel(
+                  text: p['label'] as String,
+                  normal: _p11a30,
+                  height: h - 6,
+                  selected: key == p['id'],
+                  keyed: l.props['effect.$i.${p['id']}']?.keyed ?? false,
+                  onTap: () => _selectEdgeRow(p['id'] as String),
+                ),
+            ],
+          ),
+          Expanded(
+            child: Column(
+              children: [
+                for (final p in ps)
+                  SizedBox(
+                    height: h,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _selectEdgeRow(p['id'] as String),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              _hueDiscText(
+                                _value(l, 'effect.$i.${p['id']}'),
+                                (p['attrs'] as Map)['bias'] == 'true',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 14,
+                                color: AmColors.w1,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          AmHueDisc(
+            hue: v[0],
+            strength: v[1],
+            onStart: start,
+            onChanged: (hue, s) => set([hue, s, v[2]]),
+            onEnd: end,
+            onReset: () => _setValue(l, prop, [0, 0, v[2]]),
+          ),
+          const SizedBox(width: 8),
+          if (bias)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 8, end: 8),
+              child: AmYBias(
+                value: v[2],
+                onStart: start,
+                onChanged: (b) => set([v[0], v[1], b]),
+                onEnd: end,
+                onReset: () => _setValue(l, prop, [v[0], v[1], 0]),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// RS.c0M: the hue in degrees, then the strength as a percent, or with bias y and z.
+  static String _hueDiscText(List<double> v, bool bias) => bias
+      ? '${v[0].toStringAsFixed(1)}º\n${v[1].toStringAsFixed(3)}\n${v[2].toStringAsFixed(3)}'
+      : '${v[0].toStringAsFixed(1)}º\n${(v[1] * 100).toStringAsFixed(1)}%';
+
+  /// effect_setting_static_tip: the info icon and the words in 12 dp S2.
+  static Widget _fxTip(String text) => Padding(
+    padding: const EdgeInsets.all(8),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(top: 3, right: 8),
+          child: AmIcon('ac_ic_appbar_info'),
+        ),
+        Expanded(
+          child: Text(
+            text,
+            style: const TextStyle(fontSize: 12, color: Color(0xff767a88)),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  /// effect_setting_selector: the label (gone when blank), then the radio buttons or, with
+  /// four choices or more unless the XML says, the Y1 dropdown on A11.
+  Widget _fxSelector(Layer l, int i, Map<String, dynamic> p, int? now) {
+    final label = p['label'] as String;
+    final a = (p['attrs'] as Map).cast<String, String>();
+    final choices = (p['choices'] as List).cast<Map<String, dynamic>>();
+    int value(Map<String, dynamic> c) => int.tryParse('${c['value']}') ?? 0;
+    final sel = choices.indexWhere((c) => value(c) == now);
+    final radio =
+        (a['style'] ?? (choices.length <= 3 ? 'radio' : 'dropdown')) == 'radio';
+    return Builder(
+      builder: (row) => SizedBox(
+        height: 38,
+        child: Row(
+          children: [
+            if (label.isNotEmpty)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(start: 8, end: 15),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 67),
+                  child: Text(
+                    label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, color: AmColors.w1),
+                  ),
+                ),
+              ),
+            Expanded(
+              child: radio
+                  ? AmSelector(
+                      options: [for (final c in choices) c['label'] as String],
+                      selected: sel,
+                      onSelect: (k) {
+                        if (k != sel) _setChoice(l, i, p, value(choices[k]));
+                      },
+                    )
+                  : Semantics(
+                      button: true,
+                      label: label,
+                      value: sel < 0 ? null : choices[sel]['label'] as String,
+                      child: GestureDetector(
+                        onTap: () => showAmPopupMenu(row, [
+                          for (final c in choices)
+                            (
+                              c['label'] as String,
+                              () => _setChoice(l, i, p, value(c)),
+                            ),
+                        ]),
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 8),
+                          padding: const EdgeInsetsDirectional.only(
+                            start: 8,
+                            end: 8,
+                            top: 4,
+                            bottom: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AmColors.a11,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  sel < 0
+                                      ? ''
+                                      : choices[sel]['label'] as String,
+                                  textAlign: TextAlign.end,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    color: AmColors.y1,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              const AmIcon(
+                                'ac_dropdown_indicator',
+                                color: AmColors.y1,
+                                width: 13,
+                                height: 7,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// effect_setting_xyz and _orientaton (RS:1865-2284): the spinner turns the lit box's
+  /// value, X/α, Y/β or Z/γ; a lit box tapped again asks for all three, a long press sets its
+  /// value to 0. An orientation is shown and spun as Euler angles from where the spin began.
+  Widget _xyzRow(
+    Layer l,
+    String prop,
+    Set<String> rows, {
+    required String name,
+    required String caption,
+    required bool quat,
+    required List<double> min,
+    required List<double> max,
+  }) {
+    final raw = _value(l, prop);
+    if (raw.length < (quat ? 4 : 3)) return const SizedBox.shrink();
+    final v = quat ? amEuler(raw) : raw.sublist(0, 3);
+    List<double> stored(List<double> e) => quat ? amQuat(e) : e;
+    final axis = _xyzAxis[prop] ?? 0;
+    const needles = [AmColors.y1, AmColors.w1, Color(0xff5ce5ff)];
+    const colors = [amC1, AmColors.w1, Color(0xff48c3f5)];
+    final captions = quat ? const ['α', 'β', 'γ'] : const ['X', 'Y', 'Z'];
+    Widget box(int k) {
+      final lit = axis == k;
+      return Semantics(
+        button: true,
+        selected: lit,
+        label: '$caption ${captions[k]}',
+        child: GestureDetector(
+          onTap: () {
+            if (!lit) {
+              setState(() => _xyzAxis[prop] = k);
+              return _selectEdgeRow(name);
+            }
+            _selectEdgeRow(name);
+            _keypad([
+              for (var n = 0; n < 3; n++)
+                KeypadField(
+                  v[n],
+                  min: quat ? 0 : min[n],
+                  max: quat ? 0 : max[n],
+                  label: captions[n],
+                  focused: n == k,
+                ),
+            ], (e) => _setValue(l, prop, stored(e)));
+          },
+          onLongPress: () => _setValue(l, prop, stored([...v]..[k] = 0)),
+          child: Container(
+            width: 36,
+            height: quat ? 42 : 45,
+            margin: const EdgeInsets.symmetric(horizontal: 2),
+            decoration: BoxDecoration(
+              color: lit ? AmColors.a11 : amS10,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Stack(
+              children: [
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(
+                    start: 2,
+                    end: 5.5,
+                    bottom: 8,
+                  ),
+                  child: Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '${v[k].round()}',
+                        maxLines: 1,
+                        style: TextStyle(fontSize: 14, color: colors[k]),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 1,
+                  child: Text(
+                    captions[k],
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 10, color: amP3),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: 57,
+      child: Row(
+        children: [
+          AmSettingLabel(
+            text: caption,
+            normal: _p11a30,
+            height: quat ? 42 : 45,
+            selected: _edgeKey(rows) == name,
+            keyed: l.props[prop]?.keyed ?? false,
+            onTap: () => _selectEdgeRow(name),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 0.5),
+              child: AmValueSpinner(
+                value: v[axis].round(),
+                zeroLine: !quat,
+                needle: needles[axis],
+                onStart: () {
+                  _selectEdgeRow(name);
+                  _xyzStart = v;
+                },
+                onChanged: (n) => _dragTo(
+                  l,
+                  prop,
+                  stored([...(_xyzStart ?? v)]..[axis] = n.toDouble()),
+                ),
+                onEnd: () => _dragEnd(l),
+              ),
+            ),
+          ),
+          for (var k = 0; k < 3; k++) box(k),
+          const SizedBox(width: 2),
+        ],
+      ),
+    );
   }
 
   Widget _colorTab(Layer l) {
@@ -7629,106 +8139,6 @@ class _AskDialogState extends State<_AskDialog> {
         child: Text(widget.ok, style: const TextStyle(color: AmColors.y1)),
       ),
     ],
-  );
-}
-
-class _Choice extends StatelessWidget {
-  const _Choice({
-    required this.tooltip,
-    required this.selected,
-    required this.onTap,
-    required this.child,
-  });
-
-  final String tooltip;
-  final bool selected;
-  final VoidCallback onTap;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(right: 1),
-    child: Tooltip(
-      message: tooltip,
-      child: Semantics(
-        selected: selected,
-        button: true,
-        child: Material(
-          color: selected ? AmColors.s9 : AmColors.s8,
-          child: InkWell(
-            onTap: onTap,
-            child: Center(child: child),
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
-/// border_list_item.xml: a rounded S9 row.
-/// A value in AM's small dark box; tapping asks for a new one.
-class _ValueBox extends StatelessWidget {
-  const _ValueBox({
-    required this.text,
-    required this.tooltip,
-    required this.onTap,
-  });
-
-  final String text, tooltip;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Tooltip(
-    message: tooltip,
-    child: Material(
-      color: AmColors.a11,
-      borderRadius: BorderRadius.circular(4),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(4),
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minWidth: 56, minHeight: 44),
-          alignment: Alignment.centerRight,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Text(text, style: const TextStyle(color: AmColors.w1)),
-        ),
-      ),
-    ),
-  );
-}
-
-class _Swatch extends StatelessWidget {
-  const _Swatch({
-    required this.color,
-    required this.tooltip,
-    required this.onTap,
-  });
-
-  final Color color;
-  final String tooltip;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Tooltip(
-    message: tooltip,
-    child: InkWell(
-      onTap: onTap,
-      child: SizedBox(
-        width: 44,
-        height: 44,
-        child: Center(
-          child: Container(
-            width: 26,
-            height: 26,
-            decoration: BoxDecoration(
-              color: color,
-              borderRadius: BorderRadius.circular(5),
-              border: Border.all(color: AmColors.w1),
-            ),
-          ),
-        ),
-      ),
-    ),
   );
 }
 

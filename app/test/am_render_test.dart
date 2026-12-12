@@ -66,6 +66,12 @@ void main() {
     v.close();
   }, skip: skip);
 
+  test('the edit time reads as AM writes it', () {
+    expect(amEditTimeText(0), 'Total Edit Time: 00:00');
+    expect(amEditTimeText(59999), 'Total Edit Time: 00:59');
+    expect(amEditTimeText(4339000), 'Total Edit Time: 01:12:19');
+  });
+
   test('a new project opens, takes a shape and saves its settings', () async {
     expect(newProjectSize((9, 16), 1080), (1080, 1920));
     expect(newProjectSize((4, 3), 270), (360, 270));

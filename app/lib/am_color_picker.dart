@@ -212,7 +212,7 @@ void _pickerChecker(Canvas canvas, Rect r, double tile) => _Checker(
   dark: const Color(0xff888888),
 ).paint(canvas, r.size);
 
-Widget _swatch(int c, double size, double radius) => ClipRRect(
+Widget amSwatch(int c, double size, double radius) => ClipRRect(
   borderRadius: BorderRadius.circular(radius),
   child: SizedBox.square(
     dimension: size,
@@ -742,7 +742,7 @@ class _AmColorPickerState extends State<AmColorPicker> {
           label: amColorText(colors[i]),
           child: GestureDetector(
             onTap: () => _set(colors[i]),
-            child: _swatch(colors[i], 27, 5),
+            child: amSwatch(colors[i], 27, 5),
           ),
         ),
       ),
@@ -1373,7 +1373,7 @@ class _AmColorPickerPageState extends State<AmColorPickerPage> {
       ),
       itemCount: colors.length,
       itemBuilder: (context, i) {
-        final cell = _swatch(colors[i], 30, 5);
+        final cell = amSwatch(colors[i], 30, 5);
         // shortcut: AM's list lifts the dragged swatch and slides the rest; here the slot it
         // would land in dims while the copy under the finger moves.
         return DragTarget<int>(

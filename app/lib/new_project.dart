@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import 'am_color_picker.dart';
+import 'am_panels.dart';
 import 'am_ui.dart';
 import 'core/project_source.dart';
 
@@ -65,6 +69,8 @@ abstract final class _C {
   static const p5 = Color(0xff8c8e93);
   // AM's P5 captions reach only 3:1 on W4; this grey reaches WCAG AA.
   static const caption = Color(0xff6b6d76);
+  // AM's P5 timer reaches only 3.6:1 on S9; this grey reaches WCAG AA.
+  static const timer = Color(0xffa3a5aa);
 }
 
 /// A project's title, size, frame rate and `AARRGGBB` background.
@@ -76,40 +82,22 @@ typedef ProjectSettings = ({
   String background,
 });
 
-/// AM's New Project sheet (create_project_fragment.xml), or with [current] its Project
-/// Settings. Pops with the chosen settings, or null.
+/// AM's New Project sheet (create_project_fragment.xml). Pops with the chosen settings, or null.
 /// shortcut: AM's Element type, custom size, precompose and retiming are left out; add them
 /// when a project needs them.
 class NewProjectSheet extends StatefulWidget {
-  const NewProjectSheet({super.key, this.current});
-
-  final ProjectSettings? current;
+  const NewProjectSheet({super.key});
 
   @override
   State<NewProjectSheet> createState() => _NewProjectSheetState();
 }
 
 class _NewProjectSheetState extends State<NewProjectSheet> {
-  late final ProjectSettings? _now = widget.current;
-  late final _title = TextEditingController(text: _now?.title ?? 'New Project');
-
-  // Null while a project's own size matches no preset: it is kept until a ratio is picked.
-  late (int, int)? _ratio = _now == null
-      ? newProjectRatios.first
-      : newProjectRatios
-            .where((r) => r.$1 * _now.height == r.$2 * _now.width)
-            .firstOrNull;
-  late var _resolution = _now == null
-      ? 1080
-      : math.min(_now.width, _now.height);
-  late var _fps = _now?.fps ?? 30;
-  late var _background = _now == null
-      ? 'Black'
-      : newProjectBackgrounds.entries
-                .where((e) => e.value == _now.background)
-                .firstOrNull
-                ?.key ??
-            '#${_now.background.toUpperCase()}';
+  final _title = TextEditingController(text: 'New Project');
+  var _ratio = newProjectRatios.first;
+  var _resolution = 1080;
+  var _fps = 30;
+  var _background = 'Black';
 
   @override
   void dispose() {
@@ -117,22 +105,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
     super.dispose();
   }
 
-  Map<String, String> get _backgrounds => {
-    ...newProjectBackgrounds,
-    if (!newProjectBackgrounds.containsKey(_background))
-      _background: _background.substring(1).toLowerCase(),
-  };
-
-  (int, int) get _size {
-    final r = _ratio, now = _now;
-    if (r != null || now == null) return newProjectSize(r!, _resolution);
-    // The project's own shape, with the short side at the resolution.
-    final short = math.min(now.width, now.height);
-    return (
-      (now.width * _resolution / short).round(),
-      (now.height * _resolution / short).round(),
-    );
-  }
+  (int, int) get _size => newProjectSize(_ratio, _resolution);
 
   void _create() {
     final title = _title.text.trim().isEmpty
@@ -144,7 +117,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
       width: w,
       height: h,
       fps: _fps,
-      background: _backgrounds[_background]!,
+      background: newProjectBackgrounds[_background]!,
     ));
   }
 
@@ -230,11 +203,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                     _Dropdown<int>(
                       label: 'Resolution',
                       value: _resolution,
-                      items: {
-                        ...newProjectResolutions,
-                        if (!newProjectResolutions.containsKey(_resolution))
-                          _resolution: '${_resolution}p',
-                      },
+                      items: newProjectResolutions,
                       onSelected: (v) => setState(() => _resolution = v),
                     ),
                   ),
@@ -243,9 +212,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                     _Dropdown<int>(
                       label: 'Frame Rate',
                       value: _fps,
-                      items: {
-                        for (final f in {...newProjectFps, _fps}) f: '$f fps',
-                      },
+                      items: {for (final f in newProjectFps) f: '$f fps'},
                       onSelected: (v) => setState(() => _fps = v),
                     ),
                   ),
@@ -254,9 +221,10 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                     _Dropdown<String>(
                       label: 'Background',
                       value: _background,
-                      items: {for (final b in _backgrounds.keys) b: b},
-                      swatch: (b) =>
-                          Color(int.parse(_backgrounds[b]!, radix: 16)),
+                      items: {for (final b in newProjectBackgrounds.keys) b: b},
+                      swatch: (b) => Color(
+                        int.parse(newProjectBackgrounds[b]!, radix: 16),
+                      ),
                       onSelected: (v) => setState(() => _background = v),
                     ),
                   ),
@@ -272,7 +240,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                           fontSize: 17,
                         ),
                       ),
-                      child: Text(_now == null ? 'CREATE PROJECT' : 'APPLY'),
+                      child: const Text('CREATE PROJECT'),
                     ),
                   ),
                   const SizedBox(height: 36),
@@ -295,7 +263,8 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
   }
 }
 
-/// One of AM's ratio presets: a frame of the ratio's shape around its name, Y1 when chosen.
+/// One of AM's ratio presets (Es.QR): a frame of the ratio's shape around its name, Y1 when
+/// chosen. A null [ratio] is the custom-size button, a square with a pencil.
 class _RatioButton extends StatelessWidget {
   const _RatioButton({
     required this.ratio,
@@ -303,13 +272,13 @@ class _RatioButton extends StatelessWidget {
     required this.onTap,
   });
 
-  final (int, int) ratio;
+  final (int, int)? ratio;
   final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final (a, b) = ratio;
+    final (a, b) = ratio ?? (1, 1);
     // project_preset_base_dimension: the short side is 31 dp.
     const base = 31.0;
     final w = a >= b ? base * a / b : base;
@@ -317,13 +286,13 @@ class _RatioButton extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
-      label: 'Aspect ratio $a:$b',
+      label: ratio == null ? 'Custom size' : 'Aspect ratio $a:$b',
       excludeSemantics: true,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(4),
         child: SizedBox(
-          width: 48,
+          width: w,
           height: 56,
           child: Center(
             child: Container(
@@ -335,10 +304,20 @@ class _RatioButton extends StatelessWidget {
                 borderRadius: BorderRadius.circular(2),
               ),
               alignment: Alignment.center,
-              child: Text(
-                '$a:$b',
-                style: const TextStyle(fontSize: 9, color: _C.a2),
-              ),
+              // The icon at half alpha until chosen; the name at a third of the short side, in dp.
+              child: ratio == null
+                  ? Opacity(
+                      opacity: selected ? 1 : 0.5,
+                      child: const AmIcon(
+                        'ac_ic_custom_aspect_icononly',
+                        width: 14,
+                      ),
+                    )
+                  : Text(
+                      '$a:$b',
+                      textScaler: TextScaler.noScaling,
+                      style: const TextStyle(fontSize: base / 3, color: _C.a2),
+                    ),
             ),
           ),
         ),
@@ -422,7 +401,15 @@ Future<PickedProject?> showNewProjectSheet(
   BuildContext context, {
   Set<String> taken = const {},
 }) async {
-  final s = await showProjectSettingsSheet(context);
+  final s = await showModalBottomSheet<ProjectSettings>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: _C.w4,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (_) => const NewProjectSheet(),
+  );
   if (s == null) return null;
   final title = newTitle(s.title, taken);
   final xml = newProjectXml(
@@ -443,16 +430,435 @@ String newTitle(String title, Set<String> taken) {
   }
 }
 
-/// The New Project sheet, or AM's Project Settings with [current].
-Future<ProjectSettings?> showProjectSettingsSheet(
-  BuildContext context, [
-  ProjectSettings? current,
-]) => showModalBottomSheet<ProjectSettings>(
+/// Kj4.resolutionIntList: the editor's resolutions, with 180p.
+const _settingsResolutions = {...newProjectResolutions, 180: '180p'};
+
+/// Db.newProjectCustomSizeLink: whether the custom width and height keep their ratio.
+final _sizeLink = AmPref('new_project_custom_size_link', true);
+
+/// Kj4.WK's line: formatTimeMillis "hh:mm:ss", which drops the hours under one.
+String amEditTimeText(int ms) {
+  final s = ms ~/ 1000;
+  String two(int n) => n.toString().padLeft(2, '0');
+  final hours = s >= 3600 ? '${two(s ~/ 3600)}:' : '';
+  return 'Total Edit Time: $hours${two(s ~/ 60 % 60)}:${two(s % 60)}';
+}
+
+/// AM's Project Settings in the editor (project_settings_fragment.xml, wGw/Kj4): a 330 dp S9
+/// panel on the Bl1_a30 shade. Every pick changes the project at once through [onChanged].
+Future<void> showAmProjectSettings(
+  BuildContext context, {
+  required ProjectSettings current,
+  required ValueChanged<ProjectSettings> onChanged,
+  required int Function() editTime,
+}) => showModalBottomSheet<void>(
   context: context,
   isScrollControlled: true,
-  backgroundColor: _C.w4,
+  barrierColor: const Color(0x4c000000),
+  backgroundColor: AmColors.s9,
   shape: const RoundedRectangleBorder(
     borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
   ),
-  builder: (_) => NewProjectSheet(current: current),
+  builder: (_) => AmProjectSettings(
+    current: current,
+    onChanged: onChanged,
+    editTime: editTime,
+  ),
 );
+
+/// The panel [showAmProjectSettings] opens.
+/// shortcut: AM's Element and group settings (precompose, retiming) are left out; add them with
+/// element projects.
+class AmProjectSettings extends StatefulWidget {
+  const AmProjectSettings({
+    super.key,
+    required this.current,
+    required this.onChanged,
+    required this.editTime,
+  });
+
+  final ProjectSettings current;
+  final ValueChanged<ProjectSettings> onChanged;
+
+  /// The project's total edit time in ms; the panel reads it every second, as Kj4.WK does.
+  final int Function() editTime;
+
+  @override
+  State<AmProjectSettings> createState() => _AmProjectSettingsState();
+}
+
+class _AmProjectSettingsState extends State<AmProjectSettings> {
+  late var _s = widget.current;
+  // Null is AM's "-1:-1": the custom size, with width and height fields.
+  late (int, int)? _aspect = _aspectOf(_s.width, _s.height);
+  late final _width = TextEditingController(text: '${_s.width}');
+  late final _height = TextEditingController(text: '${_s.height}');
+  late final Timer _clock;
+
+  /// Kj4.onViewCreated: a preset only at a listed resolution, matched in AM's order.
+  static (int, int)? _aspectOf(int w, int h) {
+    if (!_settingsResolutions.containsKey(math.min(w, h))) return null;
+    if (h * 16 ~/ 9 == w) return (16, 9);
+    if (h * 9 ~/ 16 == w) return (9, 16);
+    if (h * 4 ~/ 3 == w) return (4, 3);
+    if (w == h) return (1, 1);
+    if (h * 4 ~/ 5 == w) return (4, 5);
+    return null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    _sizeLink.ready.then((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _clock.cancel();
+    _width.dispose();
+    _height.dispose();
+    super.dispose();
+  }
+
+  void _set({int? width, int? height, int? fps, String? background}) {
+    final s = (
+      title: _s.title,
+      width: width ?? _s.width,
+      height: height ?? _s.height,
+      fps: fps ?? _s.fps,
+      background: background ?? _s.background,
+    );
+    setState(() => _s = s);
+    _width.text = '${s.width}';
+    _height.text = '${s.height}';
+    widget.onChanged(s);
+  }
+
+  /// Kj4.mC: the short side at [res], the other from the ratio; the custom one makes a square.
+  void _resolution(int res) {
+    final (a, b) = _aspect ?? (1, 1);
+    final (w, h) = a < b ? (res, b * res ~/ a) : (a * res ~/ b, res);
+    _set(width: w, height: h);
+  }
+
+  /// Kj4.B7 and vS: a new ratio keeps the short side, or 1080 when a custom size had none listed.
+  void _pickRatio((int, int)? r) {
+    if (r == _aspect) return;
+    final was = _aspect;
+    setState(() => _aspect = r);
+    final short = math.min(_s.width, _s.height);
+    _resolution(
+      was == null && !_settingsResolutions.containsKey(short) ? 1080 : short,
+    );
+  }
+
+  /// Kj4.FRI: a custom size between 32 and 4096 applies, anything else is put back with a note.
+  void _customSize() {
+    final w = int.tryParse(_width.text) ?? 0,
+        h = int.tryParse(_height.text) ?? 0;
+    if (w >= 32 && h >= 32 && w <= 4096 && h <= 4096) {
+      if (w != _s.width || h != _s.height) _set(width: w, height: h);
+      return;
+    }
+    _width.text = '${_s.width}';
+    _height.text = '${_s.height}';
+    showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Project Resolution'),
+        content: const Text('Please enter a value between 32 and 4096.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(c).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Kj4.cv and nfj: with the link on, typing one side sets the other at the scene's ratio.
+  void _linked(TextEditingController other, String v, double ratio) {
+    final n = int.tryParse(v);
+    if (n == null || n <= 0 || !_sizeLink.value) return;
+    other.text = '${(n * ratio).round()}';
+  }
+
+  static const _label = TextStyle(fontSize: 15, color: AmColors.w1);
+
+  Widget _row(String label, Widget field) => Padding(
+    padding: const EdgeInsets.only(top: 10),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(label, textScaler: TextScaler.noScaling, style: _label),
+        ),
+        SizedBox(width: 180, height: 37, child: field),
+      ],
+    ),
+  );
+
+  /// One of AM's white spinners (spinner_bg_white) and its A2 menu.
+  Widget _spinner(
+    String label,
+    String text,
+    List<(String, VoidCallback?)> items,
+    int? checked, {
+    List<Widget>? swatches,
+    Widget? swatch,
+  }) => Builder(
+    builder: (c) => Semantics(
+      button: true,
+      label: label,
+      value: text,
+      excludeSemantics: true,
+      child: Material(
+        color: AmColors.w1,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => showAmPopupMenu(
+            c,
+            items,
+            width: 180,
+            a2: true,
+            checked: checked,
+            leading: swatches,
+          ),
+          child: Padding(
+            padding: EdgeInsetsDirectional.only(
+              start: swatch == null ? 10 : 6,
+              end: 10,
+            ),
+            child: Row(
+              children: [
+                if (swatch != null) ...[swatch, const SizedBox(width: 5)],
+                Expanded(
+                  child: Text(
+                    text,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textScaler: TextScaler.noScaling,
+                    style: const TextStyle(fontSize: 15, color: _C.a2),
+                  ),
+                ),
+                const AmIcon(
+                  'ac_dropdown_indicator',
+                  width: 13,
+                  height: 7,
+                  color: _C.a2,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  /// ColorKt.makeSwatch: 8/60 corners and a 3/60 #44000000 ring around the color.
+  static Widget _swatch(String argb, double size) => Container(
+    decoration: BoxDecoration(
+      border: Border.all(color: const Color(0x44000000), width: size / 20),
+      borderRadius: BorderRadius.circular(size * 8 / 60),
+    ),
+    child: amSwatch(
+      int.parse(argb, radix: 16),
+      size * 0.9,
+      size * 8 / 60 - size / 20,
+    ),
+  );
+
+  Widget _sizeField(
+    String label,
+    TextEditingController c,
+    TextEditingController other,
+    double ratio,
+  ) => SizedBox(
+    width: 68,
+    child: TextField(
+      controller: c,
+      keyboardType: TextInputType.number,
+      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+      textInputAction: TextInputAction.done,
+      textAlign: TextAlign.center,
+      style: const TextStyle(fontSize: 18, color: _C.a2),
+      onChanged: (v) => _linked(other, v, ratio),
+      onSubmitted: (_) => _customSize(),
+      onTapOutside: (_) {
+        FocusScope.of(context).unfocus();
+        _customSize();
+      },
+      decoration: InputDecoration(
+        semanticCounterText: label,
+        hintText: label,
+        hintStyle: const TextStyle(fontSize: 0),
+        filled: true,
+        fillColor: AmColors.w1,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: BorderSide.none,
+        ),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final s = _s;
+    final short = math.min(s.width, s.height);
+    final resolutions = _settingsResolutions.keys.toList();
+    final backgrounds = newProjectBackgrounds.entries.toList();
+    final bgIndex = backgrounds.indexWhere((e) => e.value == s.background);
+    final linked = _sizeLink.value;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 330,
+          child: Stack(
+            children: [
+              Positioned(
+                left: 0,
+                top: 0,
+                child: IconButton(
+                  tooltip: 'Close',
+                  onPressed: () => Navigator.of(context).pop(),
+                  // A 20 dp button 10 dp in; centerInside keeps the 16 dp icon at its size.
+                  padding: const EdgeInsets.all(12),
+                  constraints: const BoxConstraints(),
+                  icon: const AmIcon(
+                    'ac_ic_cancel',
+                    width: 16,
+                    color: AmColors.w1,
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 30,
+                right: 30,
+                top: 40,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 320),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          height: 56,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              for (final r in [...newProjectRatios, null])
+                                _RatioButton(
+                                  ratio: r,
+                                  selected: r == _aspect,
+                                  onTap: () => _pickRatio(r),
+                                ),
+                            ],
+                          ),
+                        ),
+                        _row(
+                          'Resolution',
+                          _aspect == null
+                              ? Row(
+                                  children: [
+                                    _sizeField(
+                                      'Width',
+                                      _width,
+                                      _height,
+                                      s.height / s.width,
+                                    ),
+                                    Expanded(
+                                      child: Semantics(
+                                        button: true,
+                                        toggled: linked,
+                                        label: 'Link width and height',
+                                        excludeSemantics: true,
+                                        child: InkResponse(
+                                          onTap: () => setState(
+                                            () => _sizeLink.set(!linked),
+                                          ),
+                                          child: AmIcon(
+                                            linked
+                                                ? 'ic_projectsetup_link'
+                                                : 'ic_projectsetup_unlink',
+                                            width: 28,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    _sizeField(
+                                      'Height',
+                                      _height,
+                                      _width,
+                                      s.width / s.height,
+                                    ),
+                                  ],
+                                )
+                              : _spinner('Resolution', '${short}p', [
+                                  for (final r in resolutions)
+                                    (
+                                      _settingsResolutions[r]!,
+                                      () => _resolution(r),
+                                    ),
+                                ], resolutions.indexOf(short)),
+                        ),
+                        _row(
+                          'Frame Rate',
+                          _spinner(
+                            'Frame Rate',
+                            '${s.fps} fps',
+                            [
+                              for (final f in newProjectFps)
+                                ('$f fps', () => _set(fps: f)),
+                            ],
+                            newProjectFps.indexOf(s.fps),
+                          ),
+                        ),
+                        _row(
+                          'Background',
+                          _spinner(
+                            'Background',
+                            bgIndex < 0
+                                ? '#${s.background.toUpperCase()}'
+                                : backgrounds[bgIndex].key,
+                            [
+                              for (final e in backgrounds)
+                                (e.key, () => _set(background: e.value)),
+                            ],
+                            bgIndex,
+                            swatch: _swatch(s.background, 24),
+                            swatches: [
+                              for (final e in backgrounds) _swatch(e.value, 26),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 15,
+                right: 15,
+                bottom: 15,
+                child: Text(
+                  amEditTimeText(widget.editTime()),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 12, color: _C.timer),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -417,12 +417,21 @@ void main() {
     await t.tap(find.byTooltip('Back to layers'));
     await t.pump();
     await t.tap(find.byTooltip('Project settings'));
-    await settle(t, () => shows('APPLY'));
+    await settle(t, () => shows('Frame Rate'));
     await t.pumpAndSettle();
-    await t.tap(find.text('APPLY'));
+    // Edits started the clock; AM drops the hours under one.
+    expect(
+      find.textContaining(RegExp(r'^Total Edit Time: \d\d:\d\d$')),
+      findsOneWidget,
+    );
+    // The 40 × 20 scene matches no preset: AM's custom size, and a ratio puts 20p (unlisted)
+    // back at 1080.
+    expect(find.text('40'), findsOneWidget);
+    await t.tap(find.bySemanticsLabel('Aspect ratio 16:9'));
     await settle(t, () => kept.length == 4);
-    // The 40 × 20 scene matches no preset, so Apply keeps its own size.
-    expect(kept.last, contains('width="40" height="20"'));
+    expect(kept.last, contains('width="1920" height="1080"'));
+    await t.tap(find.byTooltip('Close'));
+    await t.pumpAndSettle();
 
     await t.tap(find.byTooltip('Preview modes'));
     await t.pump();
@@ -470,14 +479,15 @@ void main() {
     );
     expect(kept.last, contains('name="originType" type="int" value="3"'));
     // A layer's first effect opens by itself, growing out of its row.
-    await settle(t, () => tip('effect param origin: effect param right'));
+    // AM's radio buttons are textAllCaps.
+    await settle(t, () => shows('EFFECT PARAM RIGHT'));
     await t.pumpAndSettle();
-    await t.tap(find.byTooltip('effect param origin: effect param right'));
+    await t.tap(find.text('EFFECT PARAM RIGHT'));
     await settle(t, () => kept.length == 2);
     expect(kept.last, contains('name="originType" type="int" value="1"'));
 
-    // One drag of a slider is one edit.
-    await t.drag(find.byType(Slider).first, const Offset(40, 0));
+    // One drag of a spinner is one edit.
+    await t.drag(find.byType(AmValueSpinner).first, const Offset(-40, 0));
     await settle(t, () => kept.length >= 3);
     // Lets the dragged value's 300 ms hold run out.
     await t.pump(const Duration(milliseconds: 400));
