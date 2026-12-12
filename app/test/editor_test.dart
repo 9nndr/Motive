@@ -409,11 +409,6 @@ void main() {
     await answer(t, '2');
     await settle(t, () => kept.length == 3);
     expect(kept.last, contains('speed'));
-    // The "Layer copied" note covers the bottom row.
-    ScaffoldMessenger.of(
-      t.element(find.byType(EditorPage)),
-    ).removeCurrentSnackBar();
-    await t.pump();
     // AM's Speed panel has no More menu (only Move & Transform and Effects do).
     expect(find.byTooltip('More'), findsNothing);
 

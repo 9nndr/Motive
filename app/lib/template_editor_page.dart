@@ -223,9 +223,28 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
   bool get _playing => _ticker.isActive;
   int get _endMs => math.max(0, _v.durationMs - 1);
 
+  // The editor's way to draw (EditorPage): on Android into a native surface, which the
+  // viewer fills itself, else through images.
+  static const _surface = MethodChannel('motive/surface');
+  final bool _direct = Platform.isAndroid;
+  int? _texture;
+  (int, int)? _surfaceSize;
+  Future<void>? _released;
+  bool _presented = false;
+
+  /// While playing, frames are drawn at 1/[_divisor] size when they take too long.
+  int _divisor = 1, _frames = 0;
+  double _avgMs = 0;
+
   @override
   void initState() {
     super.initState();
+    if (_direct) {
+      // The app came back from the background with a new surface.
+      _surface.setMethodCallHandler((call) async {
+        if (call.method == 'redraw' && !_disposed) _show(_ms);
+      });
+    }
     _load();
   }
 
@@ -273,7 +292,16 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
       return await f(_v);
     } finally {
       _inFlight--;
-      if (_disposed && _inFlight == 0) _v.close();
+      if (_disposed && _inFlight == 0) _close();
+    }
+  }
+
+  void _close() {
+    final released = _released;
+    if (released == null) {
+      _v.close();
+    } else {
+      released.whenComplete(_v.close);
     }
   }
 
@@ -282,7 +310,11 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
     _disposed = true;
     _ticker.dispose();
     _v.stop();
-    if (_inFlight == 0) _v.close();
+    if (_direct) {
+      _surface.setMethodCallHandler(null);
+      if (_texture != null) _released = _surface.invokeMethod<void>('release');
+    }
+    if (_inFlight == 0) _close();
     _frame?.dispose();
     for (final i in _thumbs.values) {
       i?.dispose();
@@ -334,39 +366,48 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
     _renderLoop(ms);
   }
 
-  // shortcut: draws through images, slower than the editor's window path; move to it if
-  // templates play too slowly here.
+  /// EditorPage._renderLoop: seeks that come while a frame is drawn are drawn ahead, as play
+  /// is, and the last one again plainly.
   Future<void> _renderLoop(int ms) async {
     _rendering = true;
     int? next = ms;
+    var streamed = false;
     while (next != null && !_disposed) {
       _pending = null;
       final at = next;
+      final ahead = _playing || streamed;
       try {
-        final scale = _previewPx.isEmpty
-            ? 1.0
-            : math.min(
-                1.0,
-                math.min(
-                  _previewPx.width / _v.width,
-                  _previewPx.height / _v.height,
-                ),
-              );
-        final frame = await _call(
-          (v) => v.render(
-            at,
-            w: math.max(1, (_v.width * scale).round()),
-            h: math.max(1, (_v.height * scale).round()),
-          ),
-        );
-        final image = await frame.toImage();
+        final (w, h) = _frameSize();
+        final watch = Stopwatch()..start();
+        ui.Image? image;
+        if (_direct) {
+          _texture ??= await _surface.invokeMethod<int>('create');
+          if (_disposed) break;
+          if (_surfaceSize != (w, h)) {
+            final ok = await _surface.invokeMethod<bool>('size', {
+              'viewer': _v.address,
+              'width': w,
+              'height': h,
+            });
+            if (ok == true) _surfaceSize = (w, h);
+          }
+          if (_disposed) break;
+          await _call((v) => v.present(at, ahead: ahead));
+        } else {
+          final frame = await _call((v) => v.render(at, w: w, h: h));
+          image = await frame.toImage();
+        }
         if (_disposed) {
-          image.dispose();
+          image?.dispose();
           break;
         }
+        if (_playing) _adapt(watch.elapsedMilliseconds);
         setState(() {
-          _frame?.dispose();
-          _frame = image;
+          if (image != null) {
+            _frame?.dispose();
+            _frame = image;
+          }
+          _presented = true;
           _error = null;
         });
       } catch (e) {
@@ -374,8 +415,42 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
         setState(() => _error = 'Could not render: $e');
       }
       next = _pending;
+      streamed = next != null && _direct;
+      if (next == null && ahead && !_playing) next = at;
     }
     _rendering = false;
+  }
+
+  (int, int) _frameSize() {
+    var scale = _previewPx.isEmpty
+        ? 1.0
+        : math.min(
+            1.0,
+            math.min(
+              _previewPx.width / _v.width,
+              _previewPx.height / _v.height,
+            ),
+          );
+    if (_playing) scale /= _divisor;
+    return (
+      math.max(1, (_v.width * scale).round()),
+      math.max(1, (_v.height * scale).round()),
+    );
+  }
+
+  void _adapt(int ms) {
+    _frames++;
+    _avgMs += (ms - _avgMs) / _frames;
+    if (_frames <= 3) return;
+    if (_avgMs > 45 && _divisor < 3) {
+      _divisor++;
+      _avgMs /= 2;
+      _frames = 0;
+    } else if (_avgMs < 25 && _divisor > 1) {
+      _divisor--;
+      _avgMs *= 2;
+      _frames = 0;
+    }
   }
 
   // ---- Cards (3.1 to 3.4)
@@ -500,10 +575,7 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
   }
 
   void _say(String message) {
-    if (_disposed) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
+    if (!_disposed) showAmToast(context, message);
   }
 
   // ---- Dialogs (sections 4 and 5): Android's light alert, as AM shows them.
@@ -722,7 +794,17 @@ Replace with a longer video for best results.''',
             return Stack(
               fit: StackFit.expand,
               children: [
-                if (_frame != null)
+                if (_texture != null && _presented)
+                  Center(
+                    child: AspectRatio(
+                      aspectRatio: _v.width / _v.height,
+                      child: Texture(
+                        textureId: _texture!,
+                        filterQuality: FilterQuality.medium,
+                      ),
+                    ),
+                  )
+                else if (_frame != null)
                   RawImage(image: _frame, fit: BoxFit.contain),
                 if (_error != null)
                   Center(
@@ -735,7 +817,7 @@ Replace with a longer video for best results.''',
                       ),
                     ),
                   )
-                else if (_frame == null)
+                else if (!_presented)
                   const Center(child: CircularProgressIndicator(color: _white)),
                 Semantics(
                   button: true,

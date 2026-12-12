@@ -2524,12 +2524,18 @@ class _EditorPageState extends State<EditorPage>
     );
   }
 
+  /// AM's previewToast over the top of the preview; with no preview yet, the plain toast.
   void _message(String text) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(text)));
+    if (_viewer == null) return showAmToast(context, text);
+    setState(() {
+      _toast = text;
+      _toastSerial++;
+    });
   }
+
+  String? _toast;
+  int _toastSerial = 0;
 
   void _setUndo(EditState s) {
     setState(() {
@@ -4791,157 +4797,168 @@ class _EditorPageState extends State<EditorPage>
 
   Widget _previewStack(Viewer v) => Stack(
     children: [
-      LayoutBuilder(
-        builder: (context, box) {
-          final dpr = MediaQuery.devicePixelRatioOf(context);
-          final fit = math.min(
-            box.maxWidth / v.width,
-            box.maxHeight / v.height,
-          );
-          final px = Size(v.width * fit * dpr, v.height * fit * dpr);
-          if (px != _viewPx) {
-            final first = _viewPx == null;
-            _viewPx = px;
-            // A new size needs a new frame; the first one is already on its way.
-            if (!first) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (!_disposed) _show(_ms);
-              });
-            }
-          }
-          return const SizedBox.expand();
-        },
-      ),
-      ClipRect(
-        child: Center(
-          child: Transform.translate(
-            offset: _pan,
-            child: Transform.scale(
-              scale: _zoom,
-              child: AspectRatio(
-                aspectRatio: v.width / v.height,
-                child: !_presented
-                    ? const Center(
-                        child: CircularProgressIndicator(color: AmColors.y1),
-                      )
-                    : CustomPaint(
-                        foregroundPainter: _tfOverlay(v),
-                        child: CustomPaint(
-                          foregroundPainter: null,
-                          child: _spoidOn
-                              ? _spoidLayer(_frameView())
-                              : _gradientShown != null
-                              ? _gradientLayer(_frameView(), _gradientShown!, v)
-                              : _shadowDragged != null
-                              ? _shadowDragLayer(_frameView(), _shadowDragged!)
-                              : _drawingShown != null
-                              ? _drawLayer(_frameView(), _drawingShown!, v)
-                              : _pointsShown != null
-                              ? _pointsLayer(_frameView(), _pointsShown!, v)
-                              : _handlesShown != null
-                              ? _touchLayer(
-                                  _handleLayer(_frameView(), _handlesShown!, v),
-                                  v,
-                                )
-                              : _touchLayer(_frameView(), v),
-                        ),
-                      ),
-              ),
-            ),
-          ),
-        ),
-      ),
-      // buttonCanvasZoomMode: with a layer picked, toggles pinch-to-zoom the canvas.
-      if (_selected != null || _multi.isNotEmpty)
+      ..._previewLayers(v),
+      // activity_edit: 5 dp under the nav bar, centered, above everything on the preview.
+      if (_toast != null)
         Positioned(
-          left: 10,
-          top: 10,
-          width: 40,
-          height: 40,
-          child: AmIconButton(
-            icon: _canvasMode
-                ? 'ic_viewmode_canvas_zoom_on'
-                : 'ic_viewmode_canvas_zoom_off',
-            tooltip: _canvasMode
-                ? 'Stop zooming the canvas'
-                : 'Zoom the canvas',
-            onPressed: () => setState(() => _canvasMode = !_canvasMode),
-          ),
-        ),
-      // canvasZoomTextOnPreview: the zoom while a canvas pinch runs, fading after it.
-      if (_zoomTextVisible)
-        Positioned(
-          left: 5,
-          top: 50,
-          width: 50,
-          child: IgnorePointer(
-            child: AnimatedOpacity(
-              opacity: _zoomTextShown ? 1 : 0,
-              duration: Duration(milliseconds: _zoomTextShown ? 0 : 2000),
-              onEnd: () {
-                if (!_zoomTextShown) setState(() => _zoomTextVisible = false);
-              },
-              child: Text(
-                '${(_zoom * 100).toInt()}%',
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontFamily: 'Roboto',
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0x998c8e93),
-                ),
-              ),
-            ),
-          ),
-        ),
-      // RBR/QR + grid.frag: over the whole preview, through the scene's middle.
-      if (_grid)
-        Positioned.fill(
-          child: IgnorePointer(
-            child: LayoutBuilder(
-              builder: (context, box) {
-                final fit = math.min(
-                  box.maxWidth / v.width,
-                  box.maxHeight / v.height,
-                );
-                return CustomPaint(
-                  painter: _AmGrid(
-                    _gridSpacing * fit * _zoom,
-                    MediaQuery.devicePixelRatioOf(context),
-                  ),
-                );
-              },
-            ),
-          ),
-        ),
-      if (_rail)
-        Positioned(
+          top: 5,
+          left: 0,
           right: 0,
-          top: 0,
-          bottom: 0,
-          child: _viewModePanel(v, MediaQuery.sizeOf(context).width / 7),
-        ),
-      if (_error != null || _skipped.isNotEmpty)
-        Positioned(
-          left: 8,
-          right: 8,
-          bottom: 4,
-          child: GestureDetector(
-            onTap: _skipped.isEmpty ? null : _showSkipped,
-            child: Text(
-              _error ?? '${_skipped.length} not drawn',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 11,
-                color: _error != null
-                    ? const Color(0xfff16586)
-                    : AmColors.slateExtraLight,
-              ),
+          child: IgnorePointer(
+            child: Center(
+              child: AmToast(text: _toast!, serial: _toastSerial),
             ),
           ),
         ),
     ],
   );
+
+  List<Widget> _previewLayers(Viewer v) => [
+    LayoutBuilder(
+      builder: (context, box) {
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        final fit = math.min(box.maxWidth / v.width, box.maxHeight / v.height);
+        final px = Size(v.width * fit * dpr, v.height * fit * dpr);
+        if (px != _viewPx) {
+          final first = _viewPx == null;
+          _viewPx = px;
+          // A new size needs a new frame; the first one is already on its way.
+          if (!first) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!_disposed) _show(_ms);
+            });
+          }
+        }
+        return const SizedBox.expand();
+      },
+    ),
+    ClipRect(
+      child: Center(
+        child: Transform.translate(
+          offset: _pan,
+          child: Transform.scale(
+            scale: _zoom,
+            child: AspectRatio(
+              aspectRatio: v.width / v.height,
+              child: !_presented
+                  ? const Center(
+                      child: CircularProgressIndicator(color: AmColors.y1),
+                    )
+                  : CustomPaint(
+                      foregroundPainter: _tfOverlay(v),
+                      child: CustomPaint(
+                        foregroundPainter: null,
+                        child: _spoidOn
+                            ? _spoidLayer(_frameView())
+                            : _gradientShown != null
+                            ? _gradientLayer(_frameView(), _gradientShown!, v)
+                            : _shadowDragged != null
+                            ? _shadowDragLayer(_frameView(), _shadowDragged!)
+                            : _drawingShown != null
+                            ? _drawLayer(_frameView(), _drawingShown!, v)
+                            : _pointsShown != null
+                            ? _pointsLayer(_frameView(), _pointsShown!, v)
+                            : _handlesShown != null
+                            ? _touchLayer(
+                                _handleLayer(_frameView(), _handlesShown!, v),
+                                v,
+                              )
+                            : _touchLayer(_frameView(), v),
+                      ),
+                    ),
+            ),
+          ),
+        ),
+      ),
+    ),
+    // buttonCanvasZoomMode: with a layer picked, toggles pinch-to-zoom the canvas.
+    if (_selected != null || _multi.isNotEmpty)
+      Positioned(
+        left: 10,
+        top: 10,
+        width: 40,
+        height: 40,
+        child: AmIconButton(
+          icon: _canvasMode
+              ? 'ic_viewmode_canvas_zoom_on'
+              : 'ic_viewmode_canvas_zoom_off',
+          tooltip: _canvasMode ? 'Stop zooming the canvas' : 'Zoom the canvas',
+          onPressed: () => setState(() => _canvasMode = !_canvasMode),
+        ),
+      ),
+    // canvasZoomTextOnPreview: the zoom while a canvas pinch runs, fading after it.
+    if (_zoomTextVisible)
+      Positioned(
+        left: 5,
+        top: 50,
+        width: 50,
+        child: IgnorePointer(
+          child: AnimatedOpacity(
+            opacity: _zoomTextShown ? 1 : 0,
+            duration: Duration(milliseconds: _zoomTextShown ? 0 : 2000),
+            onEnd: () {
+              if (!_zoomTextShown) setState(() => _zoomTextVisible = false);
+            },
+            child: Text(
+              '${(_zoom * 100).toInt()}%',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'Roboto',
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: Color(0x998c8e93),
+              ),
+            ),
+          ),
+        ),
+      ),
+    // RBR/QR + grid.frag: over the whole preview, through the scene's middle.
+    if (_grid)
+      Positioned.fill(
+        child: IgnorePointer(
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final fit = math.min(
+                box.maxWidth / v.width,
+                box.maxHeight / v.height,
+              );
+              return CustomPaint(
+                painter: _AmGrid(
+                  _gridSpacing * fit * _zoom,
+                  MediaQuery.devicePixelRatioOf(context),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    if (_rail)
+      Positioned(
+        right: 0,
+        top: 0,
+        bottom: 0,
+        child: _viewModePanel(v, MediaQuery.sizeOf(context).width / 7),
+      ),
+    if (_error != null || _skipped.isNotEmpty)
+      Positioned(
+        left: 8,
+        right: 8,
+        bottom: 4,
+        child: GestureDetector(
+          onTap: _skipped.isEmpty ? null : _showSkipped,
+          child: Text(
+            _error ?? '${_skipped.length} not drawn',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 11,
+              color: _error != null
+                  ? const Color(0xfff16586)
+                  : AmColors.slateExtraLight,
+            ),
+          ),
+        ),
+      ),
+  ];
 
   void _showSkipped() {
     showModalBottomSheet<void>(
@@ -7045,8 +7062,6 @@ class _EditorPageState extends State<EditorPage>
           onTap: live
               ? () {
                   setState(() => pref.set(!pref.value));
-                  // shortcut: AM shows these in its previewToast over the preview, whose look
-                  // was not read; this is the app's snack bar.
                   _message(pref.value ? on : off);
                 }
               : null,

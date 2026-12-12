@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
+import 'am_editor_bars.dart';
 import 'am_ui.dart';
 
 abstract final class _C {
@@ -72,9 +73,7 @@ class _ExportResultPageState extends State<ExportResultPage> {
     super.dispose();
   }
 
-  void _message(String text) => ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text)));
+  void _message(String text) => showAmToast(context, text);
 
   Future<void> _save() async {
     setState(() => _saving = true);
@@ -201,6 +200,17 @@ class _ExportResultPageState extends State<ExportResultPage> {
     child: Center(child: Image.file(widget.file, fit: BoxFit.contain)),
   );
 
+  Future<void> _togglePlay() async {
+    final p = _player!;
+    final v = p.value;
+    if (v.isPlaying) return p.pause();
+    // Play again from the start once it has ended.
+    if (v.isCompleted || v.position >= v.duration) {
+      await p.seekTo(Duration.zero);
+    }
+    await p.play();
+  }
+
   Widget _videoPreview() {
     final p = _player!;
     final v = p.value;
@@ -218,9 +228,16 @@ class _ExportResultPageState extends State<ExportResultPage> {
                       style: const TextStyle(color: AmColors.w1),
                     )
                   : v.isInitialized
-                  ? AspectRatio(
-                      aspectRatio: v.aspectRatio,
-                      child: VideoPlayer(p),
+                  ? Semantics(
+                      button: true,
+                      label: v.isPlaying ? 'Pause' : 'Play',
+                      child: GestureDetector(
+                        onTap: _togglePlay,
+                        child: AspectRatio(
+                          aspectRatio: v.aspectRatio,
+                          child: VideoPlayer(p),
+                        ),
+                      ),
                     )
                   : const CircularProgressIndicator(color: AmColors.y1),
             ),
@@ -232,22 +249,24 @@ class _ExportResultPageState extends State<ExportResultPage> {
             children: [
               SizedBox(
                 width: 62,
-                child: IconButton(
+                // A long press switches loop play, as on the editor's Play.
+                child: AmIconButton(
+                  icon: switch ((v.isPlaying, v.isLooping)) {
+                    (true, true) => 'ic_autoreplay_pause',
+                    (true, false) => 'ic_pause_white_24dp',
+                    (false, true) => 'ac_ic_play_repeat',
+                    (false, false) => 'ac_ic_play',
+                  },
                   tooltip: v.isPlaying ? 'Pause' : 'Play',
-                  onPressed: v.isInitialized
-                      ? () async {
-                          if (v.isPlaying) return p.pause();
-                          // Play again from the start once it has ended.
-                          if (v.isCompleted || v.position >= v.duration) {
-                            await p.seekTo(Duration.zero);
-                          }
-                          await p.play();
+                  color: AmColors.w1,
+                  onPressed: v.isInitialized ? _togglePlay : null,
+                  onLongPress: v.isInitialized
+                      ? () {
+                          HapticFeedback.mediumImpact();
+                          p.setLooping(!v.isLooping);
+                          _message(v.isLooping ? 'Loop off' : 'Loop on');
                         }
                       : null,
-                  icon: AmIcon(
-                    v.isPlaying ? 'ic_pause_white_24dp' : 'ac_ic_play',
-                    color: AmColors.w1,
-                  ),
                 ),
               ),
               Expanded(

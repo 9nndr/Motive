@@ -95,6 +95,11 @@ class MainActivity : FlutterActivity() {
                     val uris = call.arguments as List<*>
                     withPermission { result.success(openAll(uris.filterIsInstance<String>())) }
                 }
+                "toast" -> {
+                    // AM's messages outside the editor are plain Android toasts.
+                    android.widget.Toast.makeText(this, call.arguments as String, android.widget.Toast.LENGTH_SHORT).show()
+                    result.success(null)
+                }
                 "saveMedia" -> runCatching {
                     saveMedia(call.argument<String>("path")!!, call.argument<String>("name")!!, call.argument<String>("mime")!!)
                 }

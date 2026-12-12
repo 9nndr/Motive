@@ -1,6 +1,9 @@
 // Alight Motion's own look: its palette (res/values/colors.xml of AM 5.0.273) and its icons,
 // which tools/am_icons.py converts from the APK into assets/am/icons/.
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 /// AM's color names, as its resources spell them.
@@ -126,4 +129,122 @@ class AmSlidePageTransitionsBuilder extends PageTransitionsBuilder {
       child: child,
     ),
   );
+}
+
+/// AM's `previewToast` (activity_edit): white 15 dp text on a #767a88 box with 5 dp corners. It
+/// shows at once, stays 1 s and fades out over 0.5 s (EditActivity.F); a new [serial] restarts it.
+class AmToast extends StatefulWidget {
+  const AmToast({
+    super.key,
+    required this.text,
+    required this.serial,
+    this.onDone,
+  });
+
+  final String text;
+  final int serial;
+
+  /// Called once the toast has faded out.
+  final VoidCallback? onDone;
+
+  @override
+  State<AmToast> createState() => _AmToastState();
+}
+
+class _AmToastState extends State<AmToast> with SingleTickerProviderStateMixin {
+  late final _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1500),
+  )..forward();
+
+  @override
+  void initState() {
+    super.initState();
+    _c.addStatusListener((s) {
+      if (s == AnimationStatus.completed) widget.onDone?.call();
+    });
+  }
+
+  @override
+  void didUpdateWidget(AmToast old) {
+    super.didUpdateWidget(old);
+    if (old.serial != widget.serial) _c.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _c,
+    builder: (context, child) {
+      final ms = _c.value * 1500;
+      if (_c.isCompleted) return const SizedBox.shrink();
+      return Opacity(
+        opacity: ms <= 1000 ? 1 : 1 - (ms - 1000) / 500,
+        child: child,
+      );
+    },
+    child: Semantics(
+      liveRegion: true,
+      child: Container(
+        constraints: const BoxConstraints(minWidth: 100),
+        padding: const EdgeInsets.fromLTRB(12, 5, 12, 5),
+        decoration: BoxDecoration(
+          color: const Color(0xff767a88),
+          borderRadius: BorderRadius.circular(5),
+        ),
+        child: Text(
+          widget.text,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 15,
+            color: AmColors.w1,
+            decoration: TextDecoration.none,
+            fontWeight: FontWeight.w400,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+const _toastChannel = MethodChannel('motive/media');
+OverlayEntry? _shownToast;
+
+/// A short message outside the editor: Android's own toast, as AM shows them; elsewhere AM's
+/// [AmToast] near the bottom of the screen.
+void showAmToast(BuildContext context, String text) {
+  if (Platform.isAndroid) {
+    _toastChannel.invokeMethod('toast', text).catchError((Object _) {});
+    return;
+  }
+  final overlay = Overlay.maybeOf(context, rootOverlay: true);
+  if (overlay == null) return;
+  _shownToast?.remove();
+  late final OverlayEntry entry;
+  entry = OverlayEntry(
+    builder: (_) => Positioned(
+      left: 16,
+      right: 16,
+      bottom: 64,
+      child: IgnorePointer(
+        child: Center(
+          child: AmToast(
+            text: text,
+            serial: 0,
+            onDone: () {
+              if (_shownToast == entry) _shownToast = null;
+              if (entry.mounted) entry.remove();
+            },
+          ),
+        ),
+      ),
+    ),
+  );
+  _shownToast = entry;
+  overlay.insert(entry);
 }
