@@ -295,7 +295,14 @@ const EXCLUDE: usize = 4;
 struct Compiled {
     prog: effects::Program,
     layouts: [wgpu::BindGroupLayout; 2],
-    pipelines: [wgpu::RenderPipeline; 2],
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    /// The last pass's, with premultiplied blending.
+    blended: wgpu::RenderPipeline,
+    /// Other passes', without blending, made when first drawn: a one-pass effect has none, and
+    /// each pipeline took the phone's driver 7 to 18 ms. Checked as `blended` was: they differ
+    /// only in blending.
+    plain: std::cell::OnceCell<wgpu::RenderPipeline>,
 }
 
 type CompileResult = Result<Rc<Compiled>, String>;
@@ -415,15 +422,33 @@ pub struct Renderer {
     readback: RefCell<Vec<wgpu::Buffer>>,
     /// The frame `present` drew ahead during playback, shown by its next call.
     pending: RefCell<Option<(TexKey, wgpu::Texture)>>,
+    /// The driver's compiled pipelines and the file they are saved to.
+    pipeline_cache: Option<(wgpu::PipelineCache, std::path::PathBuf)>,
 }
 
 impl Renderer {
     pub fn new() -> Result<Renderer, String> {
+        Renderer::with_pipeline_cache(None)
+    }
+
+    /// `new`, keeping the GPU driver's compiled pipelines in `dir` across runs where the GPU
+    /// API allows: each AM effect took 15 to 35 ms to compile on the phone, on every open.
+    pub fn with_pipeline_cache(dir: Option<&std::path::Path>) -> Result<Renderer, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .map_err(|e| format!("no GPU adapter: {e}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        let required_features = adapter.features() & wgpu::Features::PIPELINE_CACHE;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features, ..Default::default() }))
             .map_err(|e| format!("no GPU device: {e}"))?;
+        let saved = dir.filter(|_| !required_features.is_empty()).and_then(|d| Some(d.join(wgpu::util::pipeline_cache_key(&adapter.get_info())?)));
+        let pipeline_cache = saved.map(|file| {
+            let data = std::fs::read(&file).ok();
+            // SAFETY: the file is only written by `save_pipeline_cache` from `get_data`, whole
+            // (renamed into place); wgpu checks its header and starts empty on anything else.
+            let c = unsafe { device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: None, data: data.as_deref(), fallback: true }) };
+            (c, file)
+        });
+        let cache = pipeline_cache.as_ref().map(|c| &c.0);
         let wgsl = |label, src: &str| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
@@ -438,14 +463,14 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &attributes,
         })];
-        let fill = pipeline(&device, None, (&fill_module, "vs", &buffers), (&fill_module, "fs"), PREMUL, SAMPLES);
+        let fill = pipeline(&device, cache, None, (&fill_module, "vs", &buffers), (&fill_module, "fs"), PREMUL, SAMPLES);
         let gl = |src_factor, dst_factor| {
             let c = wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
             Some(wgpu::BlendState { color: c, alpha: c })
         };
         use wgpu::BlendFactor as F;
-        let dots = pipeline(&device, None, (&fill_module, "vs", &buffers), (&fill_module, "fs"), PREMUL, 1);
-        let erase = pipeline(&device, None, (&fill_module, "vs", &buffers), (&fill_module, "fs"), gl(F::Zero, F::OneMinusSrcAlpha), SAMPLES);
+        let dots = pipeline(&device, cache, None, (&fill_module, "vs", &buffers), (&fill_module, "fs"), PREMUL, 1);
+        let erase = pipeline(&device, cache, None, (&fill_module, "vs", &buffers), (&fill_module, "fs"), gl(F::Zero, F::OneMinusSrcAlpha), SAMPLES);
         let composite = [
             gl(F::One, F::OneMinusSrcAlpha),
             gl(F::One, F::OneMinusSrc),
@@ -453,11 +478,11 @@ impl Renderer {
             gl(F::Zero, F::SrcAlpha),
             gl(F::Zero, F::OneMinusSrcAlpha),
         ]
-        .map(|blend| pipeline(&device, None, (&fullscreen, "fullscreen", &[]), (&fullscreen, "composite"), blend, 1));
+        .map(|blend| pipeline(&device, cache, None, (&fullscreen, "fullscreen", &[]), (&fullscreen, "composite"), blend, 1));
         let yuv_module = wgsl("yuv", &format!("{FULLSCREEN_SHADER}{YUV_SHADER}"));
-        let yuv = pipeline(&device, None, (&yuv_module, "fullscreen", &[]), (&yuv_module, "yuv"), None, 1);
+        let yuv = pipeline(&device, cache, None, (&yuv_module, "fullscreen", &[]), (&yuv_module, "yuv"), None, 1);
         let to_yuv_module = wgsl("to_yuv", &format!("{FULLSCREEN_SHADER}{TO_YUV_SHADER}"));
-        let to_yuv = pipeline_format(&device, (&to_yuv_module, "fullscreen", &[]), (&to_yuv_module, "to_yuv"), wgpu::TextureFormat::R8Unorm);
+        let to_yuv = pipeline_format(&device, cache, (&to_yuv_module, "fullscreen", &[]), (&to_yuv_module, "to_yuv"), wgpu::TextureFormat::R8Unorm);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -503,7 +528,24 @@ impl Renderer {
             lent: Default::default(),
             readback: Default::default(),
             pending: Default::default(),
+            pipeline_cache,
         })
+    }
+
+    fn pipeline_cache(&self) -> Option<&wgpu::PipelineCache> {
+        self.pipeline_cache.as_ref().map(|c| &c.0)
+    }
+
+    /// Writes the compiled pipelines for the next run, if they are kept (`with_pipeline_cache`).
+    pub fn save_pipeline_cache(&self) {
+        if let Some((c, file)) = &self.pipeline_cache
+            && let Some(data) = c.get_data()
+        {
+            let temp = file.with_extension("temp");
+            if std::fs::write(&temp, &data).is_ok() {
+                let _ = std::fs::rename(&temp, file);
+            }
+        }
     }
 
     /// Renders the root scene at `time_ms` at its canvas size.
@@ -566,7 +608,7 @@ impl Renderer {
             label: Some("blit"),
             source: wgpu::ShaderSource::Wgsl(format!("{FULLSCREEN_SHADER}{BLIT_SHADER}").into()),
         });
-        let blit = pipeline_format(&self.device, (&module, "fullscreen", &[]), (&module, "blit"), view);
+        let blit = pipeline_format(&self.device, self.pipeline_cache(), (&module, "fullscreen", &[]), (&module, "blit"), view);
         *self.window.borrow_mut() = Some(Window { surface, config, view, blit });
         Ok(())
     }
@@ -1432,7 +1474,11 @@ impl Renderer {
             };
             let blend = last && pass.target.is_none();
             render_pass(enc, &dest.create_view(&Default::default()), None, wgpu::LoadOp::Load, |p| {
-                p.set_pipeline(&c.pipelines[blend as usize]);
+                p.set_pipeline(if blend {
+                    &c.blended
+                } else {
+                    c.plain.get_or_init(|| pipeline(&self.device, self.pipeline_cache(), Some(&c.layout), (&self.fullscreen, "fullscreen", &[]), (&c.module, "main"), None, 1))
+                });
                 p.set_bind_group(0, &bg0, &[]);
                 p.set_bind_group(1, &bg1, &[]);
                 p.draw(0..3, 0..1);
@@ -1605,12 +1651,11 @@ impl Renderer {
             bind_group_layouts: &[Some(&l0), Some(&l1)],
             immediate_size: 0,
         });
-        let make = |blend| pipeline(&self.device, Some(&layout), (&self.fullscreen, "fullscreen", &[]), (&module, "main"), blend, 1);
-        let pipelines = [make(None), make(PREMUL)];
+        let blended = pipeline(&self.device, self.pipeline_cache(), Some(&layout), (&self.fullscreen, "fullscreen", &[]), (&module, "main"), PREMUL, 1);
         if let Some(e) = pollster::block_on(scope.pop()) {
             return Err(e.to_string());
         }
-        Ok(Compiled { prog, layouts: [l0, l1], pipelines })
+        Ok(Compiled { prog, layouts: [l0, l1], module, layout, blended, plain: Default::default() })
     }
 
     fn buffer(&self, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -1749,7 +1794,7 @@ fn new_texture(device: &wgpu::Device, w: u32, h: u32, samples: u32, usage: wgpu:
 }
 
 /// A pipeline with no blending into one target of `format`.
-fn pipeline_format(device: &wgpu::Device, (vm, ve, buffers): VertexStage, (fm, fe): (&wgpu::ShaderModule, &str), format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+fn pipeline_format(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, (vm, ve, buffers): VertexStage, (fm, fe): (&wgpu::ShaderModule, &str), format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: None,
@@ -1764,7 +1809,7 @@ fn pipeline_format(device: &wgpu::Device, (vm, ve, buffers): VertexStage, (fm, f
             targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
@@ -1772,6 +1817,7 @@ type VertexStage<'a> = (&'a wgpu::ShaderModule, &'a str, &'a [Option<wgpu::Verte
 
 fn pipeline(
     device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
     layout: Option<&wgpu::PipelineLayout>,
     (vm, ve, buffers): VertexStage,
     (fm, fe): (&wgpu::ShaderModule, &str),
@@ -1792,7 +1838,7 @@ fn pipeline(
             targets: &[Some(wgpu::ColorTargetState { format: FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 

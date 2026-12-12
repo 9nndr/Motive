@@ -6,11 +6,23 @@ use ndk_sys as n;
 use std::ffi::c_char;
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-/// The first audio track at its own rate and channel count, as 16-bit samples.
-pub fn pcm(file: &Path) -> Option<Pcm> {
+/// The first audio track at its own rate and channel count, as 16-bit samples. `publish` gets
+/// it as soon as its format is known, and it fills while this decodes; never without one.
+pub fn pcm(file: &Path, publish: &mut dyn FnMut(Arc<Pcm>)) {
+    let mut out = None;
+    decode(file, publish, &mut out);
+    if let Some(p) = out {
+        p.finish();
+    }
+}
+
+fn decode(file: &Path, publish: &mut dyn FnMut(Arc<Pcm>), out: &mut Option<Arc<Pcm>>) -> Option<()> {
     let t = open(file, b"audio/")?;
+    let mut duration_us = 0i64;
+    let has_duration = unsafe { n::AMediaFormat_getInt64(t.format.0, c"durationUs".as_ptr(), &mut duration_us) } && duration_us > 0;
     let mut mime: *const c_char = null();
     unsafe { n::AMediaFormat_getString(t.format.0, c"mime".as_ptr(), &mut mime) };
     if mime.is_null() {
@@ -60,6 +72,12 @@ pub fn pcm(file: &Path) -> Option<Pcm> {
         let buf = unsafe { n::AMediaCodec_getOutputBuffer(codec.0, o as usize, &mut cap) };
         if !buf.is_null() && info.size > 0 {
             let data = unsafe { std::slice::from_raw_parts(buf.add(info.offset as usize), info.size as usize) };
+            // Without a stated length the sound goes over whole at the end.
+            if out.is_none() && has_duration && rate > 0 && channels > 0 {
+                let p = Arc::new(Pcm::new(rate as u32, channels as usize, (duration_us as f64 / 1e6 * rate as f64).ceil() as usize));
+                publish(p.clone());
+                *out = Some(p);
+            }
             if float {
                 let f = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
                 samples.extend(data.chunks_exact(4).map(|b| (f(b) * 32767.0).clamp(-32768.0, 32767.0) as i16));
@@ -68,8 +86,15 @@ pub fn pcm(file: &Path) -> Option<Pcm> {
             }
         }
         unsafe { n::AMediaCodec_releaseOutputBuffer(codec.0, o as usize, false) };
+        if let Some(p) = out {
+            p.push(&samples);
+            samples.clear();
+        }
         if info.flags & eos != 0 {
-            return Some(Pcm { rate: rate as u32, channels: channels as usize, samples });
+            if out.is_none() {
+                publish(Arc::new(Pcm::whole(rate as u32, channels as usize, samples)));
+            }
+            return Some(());
         }
     }
     None

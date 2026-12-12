@@ -3,10 +3,18 @@
 
 use super::Pcm;
 use std::path::Path;
+use std::sync::Arc;
 use std::process::Command;
 
-/// The first audio track at its own rate and channel count; None without one.
-pub fn pcm(file: &Path) -> Option<Pcm> {
+/// The first audio track at its own rate and channel count, handed to `publish` whole; never
+/// without one.
+pub fn pcm(file: &Path, publish: &mut dyn FnMut(Arc<Pcm>)) {
+    if let Some(p) = decode(file) {
+        publish(Arc::new(p));
+    }
+}
+
+fn decode(file: &Path) -> Option<Pcm> {
     let probe = Command::new("ffprobe")
         .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate,channels", "-of", "default=nw=1"])
         .arg(file)
@@ -22,7 +30,7 @@ pub fn pcm(file: &Path) -> Option<Pcm> {
         .output()
         .ok()?;
     let samples = out.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
-    Some(Pcm { rate, channels, samples })
+    Some(Pcm::whole(rate, channels, samples))
 }
 
 /// No sound output on desktop yet.

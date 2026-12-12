@@ -117,12 +117,13 @@ unsafe fn lock<'a>(viewer: *mut Viewer) -> MutexGuard<'a, Inner> {
     unsafe { &*viewer }.0.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn open(bytes: &[u8], assets: PathBuf, media: Option<PathBuf>) -> Result<(Viewer, Value), String> {
+fn open(bytes: &[u8], assets_dir: PathBuf, media: Option<PathBuf>) -> Result<(Viewer, Value), String> {
     let doc = Document::parse(bytes).map_err(|e| e.to_string())?;
     let (mut scene, unread) = read_project(&doc).map_err(|e| e.to_string())?;
-    let assets = Assets::load(&assets)?;
+    let assets = Assets::load(&assets_dir)?;
     assets.fill_live_params(&mut scene);
-    let mut renderer = Renderer::new()?;
+    // The renderer keeps compiled pipelines beside the assets, in the app's own folder.
+    let mut renderer = Renderer::with_pipeline_cache(assets_dir.parent())?;
     renderer.media_dir = media;
     renderer.premultiplied = true;
     let info = json!({
@@ -823,7 +824,11 @@ fn svg_path(o: &crate::shapes::Outline) -> String {
 pub unsafe extern "C" fn am_viewer_close(viewer: *mut Viewer) {
     if !viewer.is_null() {
         // SAFETY: created by Box::into_raw in `am_viewer_open`.
-        drop(unsafe { Box::from_raw(viewer) });
+        let viewer = unsafe { Box::from_raw(viewer) };
+        // shortcut: pipelines compiled in a session the app is killed in are compiled again next
+        // time; also save on the app's pause if that shows up in measurements.
+        let _ = catch_unwind(AssertUnwindSafe(|| viewer.0.lock().unwrap_or_else(|e| e.into_inner()).renderer.save_pipeline_cache()));
+        drop(viewer);
     }
 }
 

@@ -6,7 +6,7 @@ use am_core::model::eval::Env;
 use am_core::model::{ElementKind, Scene, SceneElement};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(target_os = "android")]
@@ -20,15 +20,65 @@ mod platform;
 pub const RATE: u32 = 48_000;
 
 /// Decoded sound: interleaved 16-bit samples at the file's own rate and channel count.
+/// Filled from the front by the decoder while others read it: decoding a 41 s song took 6 s on
+/// the phone, and playback only needs the part it plays first.
 pub struct Pcm {
     pub rate: u32,
     pub channels: usize,
-    pub samples: Vec<i16>,
+    samples: Box<[AtomicI16]>,
+    /// Samples decoded so far, all of them once `done`.
+    decoded: AtomicUsize,
+    done: AtomicBool,
+    /// Frames the file says it has, for the length until decoding ends.
+    expected: usize,
 }
 
 impl Pcm {
+    /// Empty, for `push`: room for `frames` frames and a second more.
+    // shortcut: samples past that room are dropped; files whose stated length is wrong by more
+    // than a second lose their end. Grow the buffer in chunks if that turns up.
+    pub fn new(rate: u32, channels: usize, frames: usize) -> Pcm {
+        let room = (frames + rate as usize) * channels;
+        Pcm { rate, channels, samples: (0..room).map(|_| AtomicI16::new(0)).collect(), decoded: 0.into(), done: false.into(), expected: frames }
+    }
+
+    /// Decoded already.
+    pub fn whole(rate: u32, channels: usize, samples: Vec<i16>) -> Pcm {
+        let frames = samples.len() / channels.max(1);
+        let len = samples.len();
+        Pcm { rate, channels, samples: samples.into_iter().map(AtomicI16::new).collect(), decoded: len.into(), done: true.into(), expected: frames }
+    }
+
+    /// Appends decoded samples; one thread only.
+    pub fn push(&self, more: &[i16]) {
+        let at = self.decoded.load(Ordering::Relaxed);
+        let end = (at + more.len()).min(self.samples.len());
+        self.samples[at..end].iter().zip(more).for_each(|(s, v)| s.store(*v, Ordering::Relaxed));
+        self.decoded.store(end, Ordering::Release);
+    }
+
+    /// Decoding ended, whole or not.
+    pub fn finish(&self) {
+        self.done.store(true, Ordering::Release);
+    }
+
+    fn sample(&self, i: usize) -> Option<i16> {
+        (i < self.decoded.load(Ordering::Acquire)).then(|| self.samples[i].load(Ordering::Relaxed))
+    }
+
     fn frames(&self) -> usize {
-        self.samples.len() / self.channels.max(1)
+        if self.done.load(Ordering::Acquire) { self.decoded.load(Ordering::Acquire) / self.channels.max(1) } else { self.expected }
+    }
+
+    /// Whether frame `frame` is decoded, or never will be.
+    fn has(&self, frame: usize) -> bool {
+        self.done.load(Ordering::Acquire) || self.decoded.load(Ordering::Acquire) > frame * self.channels
+    }
+
+    fn wait_done(&self) {
+        while !self.done.load(Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 
@@ -43,10 +93,17 @@ fn pcm(file: &Path) -> Option<Arc<Pcm>> {
     let meta = std::fs::metadata(file).ok()?;
     let key = (file.to_owned(), meta.len(), meta.modified().ok());
     let slot = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().entry(key).or_default().clone();
-    slot.get_or_init(|| platform::pcm(file).filter(|p| p.channels > 0 && p.rate > 0).map(Arc::new)).clone()
+    slot.get_or_init(|| {
+        // The decoder hands the sound over once it knows its format and goes on filling it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let file = file.to_owned();
+        std::thread::spawn(move || platform::pcm(&file, &mut |p| drop(tx.send(p))));
+        rx.recv().ok().filter(|p| p.channels > 0 && p.rate > 0)
+    })
+    .clone()
 }
 
-/// Decodes the sound of `files` on a thread of its own, so pressing play does not wait for it.
+/// Starts decoding the sound of `files`, so pressing play does not wait for it.
 pub fn warm(files: Vec<PathBuf>) {
     std::thread::spawn(move || files.iter().for_each(|f| drop(pcm(f))));
 }
@@ -81,7 +138,7 @@ impl Clip {
     fn gained(&self, j: usize, c: usize) -> i16 {
         let p = &self.pcm;
         let first = (self.in_ms as f64 / 1000.0 * p.rate as f64).round() as usize;
-        let Some(&s) = p.samples.get((first + j) * p.channels + c) else { return 0 };
+        let Some(s) = p.sample((first + j) * p.channels + c) else { return 0 };
         let step_frames = (GAIN_STEP_MS as f64 / 1000.0 * p.rate as f64).round() as usize;
         let (step, i) = (j / step_frames, j % step_frames);
         let (g0, g1) = (self.gain_at(step as i64), self.gain_at(step as i64 + 1));
@@ -128,12 +185,36 @@ pub struct Mixer {
 }
 
 impl Mixer {
-    /// `file` finds the file of a media URI, as the renderer does.
+    /// `file` finds the file of a media URI, as the renderer does. Waits until every sound is
+    /// decoded.
     pub fn new(scene: &Scene, file: impl Fn(&str) -> Option<PathBuf>) -> Mixer {
+        Mixer::streaming(scene, |u| {
+            let f = file(u);
+            if let Some(p) = f.as_deref().and_then(pcm) {
+                p.wait_done();
+            }
+            f
+        })
+    }
+
+    /// `new` without waiting: sound not yet decoded renders as silence (see `ready`).
+    pub fn streaming(scene: &Scene, file: impl Fn(&str) -> Option<PathBuf>) -> Mixer {
         // shortcut: only top-level elements sound; nested scenes need their timing mapped
         // through the parent (`withAbsoluteTimingAndSpeedInScene`), add that with a fixture.
         let clips = scene.elements.iter().filter_map(|e| clip(e, &file)).collect();
         Mixer { clips }
+    }
+
+    /// Whether `ms` of sound from timeline frame `from` is decoded in every clip.
+    pub fn ready(&self, from: i64, ms: i64) -> bool {
+        self.clips.iter().all(|clip| {
+            let s0 = (clip.start_ms as f64 / 1000.0 * RATE as f64).round() as i64;
+            let e0 = (clip.end_ms as f64 / 1000.0 * RATE as f64).round() as i64;
+            let until = (from + ms * RATE as i64 / 1000).min(e0) - s0;
+            let p = &clip.pcm;
+            let first = (clip.in_ms as f64 / 1000.0 * p.rate as f64).round() as usize;
+            until <= 0 || p.has(first + (until as f64 * p.rate as f64 / RATE as f64) as usize)
+        })
     }
 
     /// `frames` stereo frames from frame `from` of the timeline (at 48 kHz), interleaved.
@@ -186,8 +267,12 @@ impl Playback {
         let shared = Arc::new(Shared { stop: AtomicBool::new(false), clock: Mutex::new(Clock::Starting) });
         let s = shared.clone();
         std::thread::spawn(move || {
-            let mixer = Mixer::new(&scene, |u| files.get(u).cloned());
+            let mixer = Mixer::streaming(&scene, |u| files.get(u).cloned());
             let from = (from_ms as f64 / 1000.0 * RATE as f64).round() as i64;
+            // Starts once the first half second is decoded; the decoder runs ahead of the sound.
+            while !mixer.ready(from, 500) && !s.stop.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             if mixer.clips.is_empty() || s.stop.load(Ordering::Relaxed) || !platform::output(&mixer, from, &s) {
                 *s.clock.lock().unwrap_or_else(|e| e.into_inner()) = Clock::Off;
             }
@@ -262,8 +347,26 @@ mod tests {
         );
         let doc = am_core::Document::parse(xml.as_bytes()).unwrap();
         let element = am_core::model::read_project(&doc).unwrap().0.elements.remove(0);
-        let pcm = Arc::new(Pcm { rate, channels, samples });
+        let pcm = Arc::new(Pcm::whole(rate, channels, samples));
         Clip { pcm, element, start_ms, end_ms: 10_000, in_ms, gains: Mutex::default() }
+    }
+
+    #[test]
+    fn plays_what_is_decoded_and_waits_for_the_rest() {
+        let pcm = Arc::new(Pcm::new(48_000, 1, 48_000));
+        let mut c = clip(48_000, 1, vec![], 0, 0, 1.0);
+        c.pcm = pcm.clone();
+        let mixer = Mixer { clips: vec![c] };
+        // Until decoded, the length is the stated one and the sound is silence.
+        assert_eq!(pcm.frames(), 48_000);
+        assert!(!mixer.ready(0, 500));
+        pcm.push(&vec![7; 24_001]);
+        assert!(mixer.ready(0, 500) && !mixer.ready(0, 600));
+        assert_eq!(mixer.render(24_000, 2), [7, 7, 0, 0]);
+        // Ended short: the decoded part is the sound, and nothing more is waited for.
+        pcm.finish();
+        assert_eq!(pcm.frames(), 24_001);
+        assert!(mixer.ready(0, 10_000));
     }
 
     #[test]
