@@ -108,8 +108,8 @@ final _handles = _lib
     >('am_viewer_handles');
 final _present = _lib
     .lookupFunction<
-      Pointer<Utf8> Function(Pointer<Void>, Int64),
-      Pointer<Utf8> Function(Pointer<Void>, int)
+      Pointer<Utf8> Function(Pointer<Void>, Int64, Uint8),
+      Pointer<Utf8> Function(Pointer<Void>, int, int)
     >('am_viewer_present');
 final _apply = _lib
     .lookupFunction<
@@ -549,6 +549,31 @@ class Viewer {
     });
   }
 
+  /// [bounds] of every layer in [paths] on one isolate; null where a layer has none (removed).
+  Future<List<List<double>?>> boundsAll(List<List<int>> paths, int ms) {
+    final address = _address;
+    final texts = [for (final p in paths) jsonEncode(p)];
+    return Isolate.run(() {
+      final v = Pointer<Void>.fromAddress(address);
+      return [
+        for (final text in texts)
+          () {
+            final p = text.toNativeUtf8();
+            try {
+              return [
+                for (final n in _take(_bounds(v, p, ms))['bounds'] as List)
+                  (n as num).toDouble(),
+              ];
+            } catch (_) {
+              return null;
+            } finally {
+              malloc.free(p);
+            }
+          }(),
+      ];
+    });
+  }
+
   /// AM's selection outline of the layer at [path] at [ms] (renderSelection): polygons in the
   /// scene holding it and the location dot; both empty outside its span.
   Future<({List<List<ui.Offset>> polys, ui.Offset? dot})> selection(
@@ -622,12 +647,16 @@ class Viewer {
   int get address => _address;
 
   /// Draws the frame at [ms] straight into the texture `MainActivity` attached, on a background
-  /// isolate; returns what the renderer left out.
-  Future<List<String>> present(int ms) {
+  /// isolate; returns what the renderer left out. With [ahead] (playback) it shows the frame the
+  /// call before drew and keeps this one for the next, so the GPU never waits idle.
+  Future<List<String>> present(int ms, {bool ahead = false}) {
     final address = _address;
     return Isolate.run(
       () => List<String>.from(
-        _take(_present(Pointer.fromAddress(address), ms))['skipped'] as List,
+        _take(
+              _present(Pointer.fromAddress(address), ms, ahead ? 1 : 0),
+            )['skipped']
+            as List,
       ),
     );
   }

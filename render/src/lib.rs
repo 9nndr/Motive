@@ -413,6 +413,8 @@ pub struct Renderer {
     lent: RefCell<Vec<(TexKey, wgpu::Texture)>>,
     /// Readback buffers not in use, kept for later frames of the same size.
     readback: RefCell<Vec<wgpu::Buffer>>,
+    /// The frame `present` drew ahead during playback, shown by its next call.
+    pending: RefCell<Option<(TexKey, wgpu::Texture)>>,
 }
 
 impl Renderer {
@@ -500,6 +502,7 @@ impl Renderer {
             pool: Default::default(),
             lent: Default::default(),
             readback: Default::default(),
+            pending: Default::default(),
         })
     }
 
@@ -575,19 +578,60 @@ impl Renderer {
 
     /// Draws the root scene at `time_ms` into the attached window, at its size. A frame the
     /// window cannot take now (hidden, or changed under it) is skipped: draw again later.
-    pub fn present(&self, scene: &Scene, assets: &Assets, time_ms: i64) -> Result<Vec<String>, String> {
+    ///
+    /// With `ahead` (playback) the frame drawn now is shown by the next call, and this call shows
+    /// the one before it: the GPU draws one frame while the last is handed on, so it stays busy
+    /// and the phone's governor keeps its clock up. Idle between frames, the GPU ran at about a
+    /// third of its clock and Felicia's frames took three times as long.
+    pub fn present(&self, scene: &Scene, assets: &Assets, time_ms: i64, ahead: bool) -> Result<Vec<String>, String> {
         let window = self.window.borrow();
         let win = window.as_ref().ok_or_else(|| self.window_error.borrow().clone().unwrap_or_else(|| "no window to draw into".into()))?;
         let (w, h) = (win.config.width, win.config.height);
-        let (mut enc, canvas, skipped) = self.draw(scene, assets, time_ms, w, h)?;
+        // A frame drawn ahead at another size (the play divisor changed) is dropped.
+        let pending = self.pending.borrow_mut().take().filter(|(_, t)| ahead && (t.width(), t.height()) == (w, h));
+        // Recorded first, so the CPU work overlaps the GPU finishing the frame drawn ahead.
+        let (enc, canvas, skipped) = self.draw(scene, assets, time_ms, w, h)?;
+        if !ahead {
+            self.show(self.blit(win, Some(enc), &canvas)?)?;
+            return Ok(skipped);
+        }
+        // The frame drawn ahead goes out before this one is submitted: Android signals a
+        // presented image's fence in queue order, so it would wait for this frame too.
+        if let Some((key, shown)) = pending {
+            self.show(self.blit(win, None, &shown)?)?;
+            // Free for the next frame; the GPU has copied it out.
+            self.lent.borrow_mut().push((key, shown));
+        }
+        // Kept out of the pool, so the next frame does not draw over it before it is shown.
+        let mut lent = self.lent.borrow_mut();
+        *self.pending.borrow_mut() = lent.iter().position(|(_, t)| *t == canvas).map(|i| lent.swap_remove(i));
+        self.queue.submit([enc.finish()]);
+        Ok(skipped)
+    }
+
+    /// Waits for `shown`'s copy and hands the image to the window. Flutter's ImageReader waits
+    /// for each image's fence on the app's main thread (Android 13+), which held the UI to 30 fps:
+    /// the wait happens here, on the caller's thread, instead.
+    fn show(&self, shown: Option<(wgpu::SurfaceTexture, Option<wgpu::SubmissionIndex>)>) -> Result<(), String> {
+        if let Some((frame, done)) = shown {
+            self.device.poll(wgpu::PollType::Wait { submission_index: done, timeout: None }).map_err(|e| e.to_string())?;
+            self.queue.present(frame);
+        }
+        Ok(())
+    }
+
+    /// Copies `canvas` into the window's next image, after the work in `enc` if given, and submits
+    /// it; None when the window has no image to give now.
+    fn blit(&self, win: &Window, enc: Option<wgpu::CommandEncoder>, canvas: &wgpu::Texture) -> Result<Option<(wgpu::SurfaceTexture, Option<wgpu::SubmissionIndex>)>, String> {
         let frame = match win.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 win.surface.configure(&self.device, &win.config);
-                return Ok(skipped);
+                return Ok(None);
             }
-            _ => return Ok(skipped),
+            _ => return Ok(None),
         };
+        let mut enc = enc.unwrap_or_else(|| self.device.create_command_encoder(&Default::default()));
         let src = canvas.create_view(&Default::default());
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -600,9 +644,7 @@ impl Renderer {
             p.set_bind_group(0, &bind, &[]);
             p.draw(0..3, 0..1);
         });
-        self.queue.submit([enc.finish()]);
-        self.queue.present(frame);
-        Ok(skipped)
+        Ok(Some((frame, self.queue.submit([enc.finish()]))))
     }
 
     /// Renders the root scene at `time_ms` into a `w` x `h` frame, as AM draws its preview at the

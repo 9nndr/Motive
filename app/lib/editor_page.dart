@@ -509,7 +509,7 @@ class _EditorPageState extends State<EditorPage>
             if (ok == true) _surfaceSize = (w, h);
           }
           if (_disposed) break;
-          skipped = await _call((v) => v.present(at));
+          skipped = await _call((v) => v.present(at, ahead: _playing));
         } else {
           final frame = await _call((v) => v.render(at, w: w, h: h));
           skipped = frame.skipped;
@@ -2205,23 +2205,35 @@ class _EditorPageState extends State<EditorPage>
   /// Picked layers' bounds at the playhead, for their outlines; fetched after each change.
   Map<int, List<double>> _multiBoxes = {};
   String _multiBoxesKey = '';
+  bool _multiBoxesBusy = false;
 
   void _refreshMultiBoxes() {
     final key = '${_multi.toList()..sort()} $_ms ${identityHashCode(_layers)}';
-    if (key == _multiBoxesKey) return;
+    // One fetch at a time: during playback _ms changes every frame, and the next build asks again.
+    if (key == _multiBoxesKey || _multiBoxesBusy) return;
     _multiBoxesKey = key;
     if (_multi.isEmpty) {
       _multiBoxes = {};
       return;
     }
     final local = _ms - _base(_scope);
-    () async {
-      final got = await _pickedBounds(_picked(), local);
-      if (!mounted || key != _multiBoxesKey) return;
-      setState(
-        () => _multiBoxes = {for (final p in got) p.layer.path.last: ?p.bounds},
-      );
-    }();
+    final picked = [
+      for (final o in _picked())
+        if (!const {'audio', 'null', 'camera'}.contains(o.kind)) o,
+    ];
+    _multiBoxesBusy = true;
+    _call((v) => v.boundsAll([for (final o in picked) o.path], local))
+        .then((got) {
+          _multiBoxesBusy = false;
+          if (!mounted) return;
+          // This build fetches again if the key moved on meanwhile.
+          setState(
+            () => _multiBoxes = {
+              for (var i = 0; i < picked.length; i++)
+                picked[i].path.last: ?got[i],
+            },
+          );
+        }, onError: (Object _) => _multiBoxesBusy = false);
   }
 
   Offset _touchMoved = Offset.zero;

@@ -89,18 +89,20 @@ pub unsafe extern "system" fn Java_com_coflyn_motive_MainActivity_nativeAttach(
     .unwrap_or(0)
 }
 
-/// Draws the frame at `t_ms` into the window `nativeAttach` gave. The JSON result has `skipped`.
+/// Draws the frame at `t_ms` into the window `nativeAttach` gave; with `ahead` (playback) it shows
+/// the frame the call before drew and keeps this one for the next (`Renderer::present`). The JSON
+/// result has `skipped`.
 ///
 /// # Safety
 /// `viewer` comes from `am_viewer_open` and is not closed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn am_viewer_present(viewer: *mut Viewer, t_ms: i64) -> *mut c_char {
+pub unsafe extern "C" fn am_viewer_present(viewer: *mut Viewer, t_ms: i64, ahead: u8) -> *mut c_char {
     if viewer.is_null() {
         return to_c(error("null argument"));
     }
     // SAFETY: guaranteed by the caller.
     let v = unsafe { lock(viewer) };
-    to_c(match catch_unwind(AssertUnwindSafe(|| v.renderer.present(&preview_scene(&v), &v.assets, t_ms))) {
+    to_c(match catch_unwind(AssertUnwindSafe(|| v.renderer.present(&preview_scene(&v), &v.assets, t_ms, ahead != 0))) {
         Ok(Ok(skipped)) => json!({ "ok": true, "skipped": skipped }),
         Ok(Err(e)) => error(e),
         Err(_) => error("internal error"),
