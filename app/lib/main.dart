@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
@@ -41,8 +42,10 @@ void main() {
 /// there, media picked in a template editor that was left, downloads and unpacked packages.
 /// Exports stay; they keep their own six days (EditorPage._cachedExport).
 Future<void> clearStaleCache() async {
-  await FilePicker.clearTemporaryFiles();
   final cache = await getTemporaryDirectory();
+  // A Mac's Caches/<bundle id> does not exist until something makes it; downloads go there.
+  await cache.create(recursive: true);
+  await FilePicker.clearTemporaryFiles();
   for (final e in cache.listSync()) {
     final name = e.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
     if (name == 'template-media' ||
@@ -104,6 +107,10 @@ class MotiveApp extends StatelessWidget {
     // The editor is AM's dark edit screen; its dialogs and sheets follow this theme.
     return MaterialApp(
       title: 'Motive',
+      // A desk's mouse drags lists the way a finger does, as AM's screens expect.
+      scrollBehavior: const MaterialScrollBehavior().copyWith(
+        dragDevices: PointerDeviceKind.values.toSet(),
+      ),
       theme: ThemeData(
         brightness: Brightness.dark,
         colorScheme: const ColorScheme.dark(

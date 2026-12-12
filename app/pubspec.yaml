@@ -24,6 +24,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  config:
+    enable-swift-package-manager: false
   # Alight Motion's effect and shape XML and text fonts, copied by tools/build_android_core.sh
   # (git-ignored).
   assets:

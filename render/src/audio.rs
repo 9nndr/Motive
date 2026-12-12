@@ -276,8 +276,7 @@ struct Shared {
 enum Clock {
     /// Decoding and opening the output: time stands at the start.
     Starting,
-    /// The output had played `frame` frames at `ns` on CLOCK_MONOTONIC.
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    /// The output had played `frame` frames at `ns` on the platform's `now_ns` clock.
     Played { frame: i64, ns: i64 },
     /// Nothing sounds or no output opened: the preview keeps its own clock.
     Off,

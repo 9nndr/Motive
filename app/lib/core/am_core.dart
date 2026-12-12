@@ -14,7 +14,14 @@ DynamicLibrary _open() {
   final override = Platform.environment['AM_CORE_LIB'];
   if (override != null) return DynamicLibrary.open(override);
   if (Platform.isMacOS) {
-    return DynamicLibrary.open('../core/target/release/libam_core.dylib');
+    // The app bundle's copy (tools/build_macos.sh), else the cargo build for host test runs.
+    final bundled =
+        '${File(Platform.resolvedExecutable).parent.parent.path}/Frameworks/libam_core.dylib';
+    return DynamicLibrary.open(
+      File(bundled).existsSync()
+          ? bundled
+          : '../core/target/release/libam_core.dylib',
+    );
   }
   throw UnsupportedError(
     'am_core is not built for ${Platform.operatingSystem}',

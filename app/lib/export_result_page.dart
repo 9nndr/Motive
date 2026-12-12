@@ -35,7 +35,8 @@ class ExportResultPage extends StatefulWidget {
   bool get video => mime == 'video/mp4';
 
   /// Stores the file in the gallery and returns where, for the message.
-  final Future<String> Function() onSave;
+  /// Where the file went; null when the person cancelled.
+  final Future<String?> Function() onSave;
   final Future<void> Function() onShare;
 
   @override
@@ -79,6 +80,7 @@ class _ExportResultPageState extends State<ExportResultPage> {
     setState(() => _saving = true);
     try {
       final where = await widget.onSave();
+      if (where == null) return;
       if (mounted) setState(() => _saved = true);
       _message('Saved to $where');
     } catch (e) {

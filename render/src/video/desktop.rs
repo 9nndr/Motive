@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 /// The presentation time of every video packet in `file`, in µs, sorted.
 pub fn frame_times(file: &Path) -> Option<Vec<i64>> {
-    let out = Command::new("ffprobe")
+    let out = Command::new(crate::ff_tool("ffprobe"))
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"])
         .arg(file)
         .output()
@@ -39,7 +39,7 @@ fn info(file: &Path) -> Option<Info> {
     if let Some(i) = cache.get_or_insert_default().get(file) {
         return Some(*i);
     }
-    let out = Command::new("ffprobe")
+    let out = Command::new(crate::ff_tool("ffprobe"))
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,color_space,color_range:stream_side_data=rotation"])
         .args(["-of", "default=nw=1"])
         .arg(file)
@@ -83,7 +83,7 @@ fn frame(file: &Path, pts: i64) -> Option<Planes> {
     let i = info(file)?;
     // Half a millisecond early: ffmpeg drops frames before the seek point, and `pts_time` is rounded.
     let seek = format!("{:.6}", (pts - 500).max(0) as f64 / 1e6);
-    let out = Command::new("ffmpeg")
+    let out = Command::new(crate::ff_tool("ffmpeg"))
         .args(["-v", "error", "-noautorotate", "-ss", &seek, "-i"])
         .arg(file)
         .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])

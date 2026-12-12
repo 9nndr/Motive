@@ -1,4 +1,6 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motive/am_timeline.dart';
 import 'package:motive/core/am_render.dart';
@@ -250,5 +252,32 @@ void main() {
     final settled = seeks.length;
     await t.pump(const Duration(seconds: 1));
     expect(seeks.length, settled);
+  });
+
+  testWidgets('a sideways wheel or Shift+wheel scrubs; Cmd+wheel zooms', (
+    t,
+  ) async {
+    final seeks = await host(t);
+    final at = t.getTopLeft(find.byType(AmTimeline)) + const Offset(200, 200);
+    final mouse = TestPointer(1, PointerDeviceKind.mouse);
+    await t.sendEventToBinding(mouse.hover(at));
+    // 100 dp a second at zoom 1: 50 px sideways is half a second.
+    await t.sendEventToBinding(mouse.scroll(const Offset(50, 0)));
+    await t.pump();
+    expect(seeks.last, inInclusiveRange(450, 550));
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await t.sendEventToBinding(mouse.scroll(const Offset(0, 50)));
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await t.pump();
+    expect(seeks.last, inInclusiveRange(950, 1050));
+    // Zoomed in ×1.12, the same 50 px is less time.
+    await t.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await t.sendEventToBinding(mouse.scroll(const Offset(0, -50)));
+    await t.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await t.pump();
+    final before = seeks.last;
+    await t.sendEventToBinding(mouse.scroll(const Offset(50, 0)));
+    await t.pump();
+    expect(seeks.last - before, inInclusiveRange(400, 470));
   });
 }

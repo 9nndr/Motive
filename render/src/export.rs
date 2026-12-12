@@ -15,27 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 #[path = "export/android.rs"]
 mod platform;
 #[cfg(not(target_os = "android"))]
-mod platform {
-    // shortcut: video export only runs on Android; add an ffmpeg pipe here for desktop exports.
-    pub struct Encoder;
-    impl Encoder {
-        pub fn new(_: &std::path::Path, _: &super::Settings) -> Result<Encoder, String> {
-            Err("video export needs Android for now".into())
-        }
-        pub fn interleaved(&self) -> bool {
-            true
-        }
-        pub fn video(&mut self, _: &[u8], _: i64) -> Result<(), String> {
-            Ok(())
-        }
-        pub fn audio(&mut self, _: &[i16], _: i64) -> Result<(), String> {
-            Ok(())
-        }
-        pub fn finish(self) -> Result<(), String> {
-            Ok(())
-        }
-    }
-}
+#[path = "export/desktop.rs"]
+mod platform;
 
 /// How far an export got, for another thread to show, and a way to stop it.
 #[derive(Default)]

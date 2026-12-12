@@ -17,6 +17,18 @@ pub mod shapes;
 pub mod text;
 pub mod video;
 
+/// `ffmpeg` or `ffprobe`: from PATH, else Homebrew's folders. A Mac app opened from the Finder
+/// gets only /usr/bin:/bin:/usr/sbin:/sbin, without Homebrew's.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn ff_tool(name: &str) -> std::path::PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(Into::into))
+        .map(|d| d.join(name))
+        .find(|f| f.is_file())
+        .unwrap_or_else(|| name.into())
+}
+
 use am_core::model::eval::{Affine, Env, TransformValue, frame_middle_ms, frame_number, retime_nested};
 use am_core::model::shape::{Direction, DrawingTool, EdgeDecoration, EdgeKind, GradientType, Stroke};
 use am_core::model::{Align, Color, ElementKind, FillType, Keyable, MediaFillMode, Scene, SceneElement};

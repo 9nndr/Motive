@@ -5,10 +5,11 @@ import 'dart:math' as math;
 import 'dart:typed_data' show Int8List;
 import 'dart:ui' as ui;
 
-import 'package:flutter/gestures.dart' show kMinFlingVelocity, kTouchSlop;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent, kMinFlingVelocity, kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show Ticker;
-import 'package:flutter/services.dart' show HapticFeedback;
+import 'package:flutter/services.dart' show HapticFeedback, HardwareKeyboard;
 
 import 'am_menus.dart' show amTagColor;
 import 'am_ui.dart';
@@ -501,6 +502,27 @@ class _AmTimelineState extends State<AmTimeline>
     if (sim.isDone(t) || ms == 0 || ms == end) _fling?.stop();
   }
 
+  /// A wheel step or trackpad move of [d] px: down and right are later in time and lower rows.
+  void _wheel(Offset d, double height) {
+    final keys = HardwareKeyboard.instance;
+    if (keys.isControlPressed || keys.isMetaPressed) {
+      final zoom = _zoom * (d.dy > 0 ? 1 / 1.12 : 1.12);
+      if (d.dy != 0 && zoom * _basePps >= 1) setState(() => _zoom = zoom);
+      return;
+    }
+    final side = keys.isShiftPressed ? d.dy + d.dx : d.dx;
+    if (side.abs() > d.dy.abs() || keys.isShiftPressed) {
+      final end = math.max(0, widget.durationMs - 1).toDouble();
+      setState(() => _seekTo((_viewMs + side * 1000 / _pps).clamp(0, end)));
+      return;
+    }
+    final max = math.max(
+      0.0,
+      _rows.length * _rowHeight - (height - _rulerHeight) + _addRoom,
+    );
+    setState(() => _scrollY = (_scrollY + d.dy).clamp(0, max));
+  }
+
   void _onScaleUpdate(ScaleUpdateDetails d, double height) {
     // A trim, move or reorder owns this touch.
     if (_drag?.active ?? false) return;
@@ -592,8 +614,29 @@ class _AmTimelineState extends State<AmTimeline>
           onPointerMove: (e) => _onMove(e, w),
           onPointerUp: _onUp,
           onPointerCancel: (_) => _cancelDrag(),
+          // A desk's wheel and trackpad: AbsentMotion's Timeline.kt, Cmd/Ctrl zooms ×1.12 a step,
+          // Shift or a sideways move scrubs, else the rows scroll.
+          onPointerSignal: (e) {
+            if (e is PointerScrollEvent) _wheel(e.scrollDelta, h);
+          },
+          onPointerPanZoomStart: (_) => _startZoom = _zoom,
+          onPointerPanZoomUpdate: (e) {
+            if (e.scale != 1) {
+              final zoom = _startZoom * e.scale;
+              if (zoom * _basePps >= 1) setState(() => _zoom = zoom);
+            } else {
+              _wheel(-e.localPanDelta, h);
+            }
+          },
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
+            // The trackpad is handled above, as scrolling, not as a touch drag.
+            supportedDevices: const {
+              PointerDeviceKind.touch,
+              PointerDeviceKind.mouse,
+              PointerDeviceKind.stylus,
+              PointerDeviceKind.invertedStylus,
+            },
             onScaleStart: _onScaleStart,
             onScaleUpdate: (d) => _onScaleUpdate(d, h),
             onScaleEnd: _onScaleEnd,

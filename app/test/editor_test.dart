@@ -8,7 +8,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motive/am_effects.dart';
+import 'package:motive/am_panels.dart';
 import 'package:motive/am_settings.dart';
+import 'package:motive/am_timeline.dart';
 import 'package:motive/am_transform.dart';
 import 'package:motive/am_ui.dart';
 import 'package:motive/core/am_render.dart';
@@ -36,8 +38,9 @@ void main() {
     Future<void> Function(Uint8List)? onChanged,
     String? mediaDir,
     MediaPicker? mediaPicker,
+    Size size = const Size(400, 860),
   }) async {
-    t.view.physicalSize = const Size(400, 860);
+    t.view.physicalSize = size;
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(
@@ -680,6 +683,47 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 100)),
     );
   }, skip: skip != false);
+
+  testWidgets(
+    'puts the layer panel in a desk inspector beside the preview',
+    (t) async {
+      await open(
+        t,
+        scene(
+          '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect">'
+          '<transform><location value="20.0,10.0,0.0" /></transform>'
+          '<property name="size" type="vec2" value="5.0,5.0" /></shape>',
+        ),
+        size: const Size(1400, 900),
+      );
+      await settle(t, () => tip('Hide'));
+      final view = t.getRect(find.byType(AspectRatio).first);
+      await t.tapAt(view.center);
+      await settle(t, () => shows('Edit Shape'));
+      // The panel sits right of the preview, over the timeline's top, which stays visible.
+      final panel = t.getRect(find.byType(AmElementPanel));
+      final timeline = t.getRect(find.byType(AmTimeline));
+      expect(panel.left, greaterThan(view.right));
+      expect(panel.bottom, lessThanOrEqualTo(timeline.top));
+      expect(panel.width, 400);
+
+      // Dragging the splitter left widens the inspector, up to 560 dp.
+      await t.drag(find.byType(AmSplitter).first, const Offset(-300, 0));
+      await t.pump();
+      expect(t.getRect(find.byType(AmElementPanel)).width, 560);
+
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(t, () => !shows('Edit Shape'));
+
+      await t.pumpWidget(const SizedBox());
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+    },
+    skip:
+        skip != false ||
+        !(Platform.isMacOS || Platform.isWindows || Platform.isLinux),
+  );
 
   testWidgets('selects all layers and groups them', (t) async {
     final kept = <String>[];

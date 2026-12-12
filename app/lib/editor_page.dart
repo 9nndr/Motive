@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -1046,7 +1047,8 @@ class _EditorPageState extends State<EditorPage>
     }();
   }
 
-  Widget _drawingPanel() => AmDrawingPanel(
+  Widget _drawingPanel({double height = 200}) => AmDrawingPanel(
+    height: height,
     tool: amDrawingTools[_drawTool.value.clamp(0, 3)].$1,
     width: _drawWidth.value.toDouble(),
     onTool: (t) => setState(
@@ -2850,7 +2852,7 @@ class _EditorPageState extends State<EditorPage>
     final choice = await Navigator.of(context).push<ExportChoice>(
       MaterialPageRoute(
         builder: (_) => ExportPage(
-          canVideo: Platform.isAndroid,
+          canVideo: Platform.isAndroid || _desktopOs,
           width: v.width,
           height: v.height,
           fphs: v.fphs,
@@ -2956,6 +2958,15 @@ class _EditorPageState extends State<EditorPage>
           file: file,
           mime: mime,
           onSave: () async {
+            // A desk has no gallery: the file goes to a folder the person picks.
+            if (_desktopOs) {
+              final dir = await FilePicker.pickDirectory(
+                dialogTitle: 'Save $name to',
+              );
+              if (dir == null) return null;
+              await file.copy('${dir.toFilePath()}/$name');
+              return dir.toFilePath();
+            }
             await _media.invokeMethod<String>('saveMedia', {
               'path': file.path,
               'name': name,
@@ -2967,10 +2978,24 @@ class _EditorPageState extends State<EditorPage>
               _ => 'Pictures/Motive',
             };
           },
-          onShare: () => _media.invokeMethod<void>('share', {
-            'path': file.path,
-            'mime': mime,
-          }),
+          // A desk shows the file in its file manager, to drag or send from there.
+          onShare: () => _desktopOs
+              ? Process.run(
+                  Platform.isMacOS
+                      ? 'open'
+                      : Platform.isWindows
+                      ? 'explorer'
+                      : 'xdg-open',
+                  Platform.isMacOS
+                      ? ['-R', file.path]
+                      : Platform.isWindows
+                      ? ['/select,', file.path]
+                      : [file.parent.path],
+                )
+              : _media.invokeMethod<void>('share', {
+                  'path': file.path,
+                  'mime': mime,
+                }),
         ),
       ),
     );
@@ -4098,7 +4123,12 @@ class _EditorPageState extends State<EditorPage>
       _message('This project has no media folder');
       return null;
     }
-    if (device == null) picked ??= await widget.mediaPicker(sound);
+    try {
+      if (device == null) picked ??= await widget.mediaPicker(sound);
+    } catch (e) {
+      _message('Could not open the file picker: $e');
+      return null;
+    }
     final fileName = device?.name ?? picked?.name;
     if (fileName == null) return null;
     final mime = mediaMime(fileName);
@@ -4298,6 +4328,7 @@ class _EditorPageState extends State<EditorPage>
                       bindings: {
                         const SingleActivator(LogicalKeyboardKey.space):
                             _togglePlay,
+                        if (_desktopOs) ..._deskKeys(),
                       },
                       child: Focus(autofocus: true, child: _editor(viewer)),
                     ),
@@ -4307,6 +4338,134 @@ class _EditorPageState extends State<EditorPage>
       ),
     );
   }
+
+  // ---- Desk layout (AbsentMotion's DeskWorkspace)
+
+  static final _desktopOs =
+      Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+
+  /// Narrower windows keep the phone layout.
+  static const _deskMinWidth = 900.0;
+
+  // shortcut: the pane sizes reset with each editor; AbsentMotion keeps them in prefs.
+  double _deskInspector = 400, _deskTimeline = 0.34;
+
+  /// DeskShortcuts' defaults that Motive has actions for; Mod is Cmd on a Mac, Ctrl elsewhere.
+  Map<ShortcutActivator, VoidCallback> _deskKeys() {
+    final mac = Platform.isMacOS;
+    SingleActivator mod(LogicalKeyboardKey k, {bool shift = false}) =>
+        SingleActivator(k, meta: mac, control: !mac, shift: shift);
+    void undo() {
+      if (_canUndo) _undo();
+    }
+
+    void redo() {
+      if (_canRedo) _undo(redo: true);
+    }
+
+    void delete() {
+      final l = _selected == null ? null : _find(_selected!);
+      if (l != null) _edit({'op': 'remove', 'path': l.path});
+    }
+
+    return {
+      mod(LogicalKeyboardKey.keyZ): undo,
+      mod(LogicalKeyboardKey.keyZ, shift: true): redo,
+      mod(LogicalKeyboardKey.keyY): redo,
+      const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _skip(-1),
+      const SingleActivator(LogicalKeyboardKey.arrowRight): () => _skip(1),
+      const SingleActivator(LogicalKeyboardKey.delete): delete,
+      const SingleActivator(LogicalKeyboardKey.backspace): delete,
+      const SingleActivator(LogicalKeyboardKey.escape): () =>
+          setState(_deselect),
+    };
+  }
+
+  /// The preview and its play bar beside the inspector, the timeline under both, with
+  /// splitters between: inspector 384-560 dp, timeline 180 dp up to 60% of the height.
+  Widget _deskBody(
+    Widget topBar,
+    Viewer v,
+    Widget playBar,
+    Widget timeline,
+    Widget inspector,
+  ) => LayoutBuilder(
+    builder: (context, c) {
+      final h = c.maxHeight;
+      final timelineH = (h * _deskTimeline).clamp(180.0, h * 0.6);
+      return Column(
+        children: [
+          topBar,
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: Column(
+                    children: [
+                      Expanded(child: _preview(v)),
+                      playBar,
+                    ],
+                  ),
+                ),
+                AmSplitter(
+                  vertical: true,
+                  onDrag: (d) => setState(
+                    () => _deskInspector = (_deskInspector - d).clamp(
+                      384.0,
+                      560.0,
+                    ),
+                  ),
+                ),
+                SizedBox(width: _deskInspector, child: inspector),
+              ],
+            ),
+          ),
+          AmSplitter(
+            vertical: false,
+            onDrag: (d) => setState(
+              () => _deskTimeline = ((timelineH - d) / h).clamp(0.1, 0.6),
+            ),
+          ),
+          SizedBox(height: timelineH, child: timeline),
+        ],
+      );
+    },
+  );
+
+  /// The inspector: the selected layer's panel at full height, the add popup while it is
+  /// open, or a note with an Add layer button.
+  Widget _inspector(Layer? selected, AmTool? tool, Viewer v) => ColoredBox(
+    color: AmColors.a9,
+    child: LayoutBuilder(
+      builder: (context, c) {
+        if (selected != null) {
+          return Align(
+            alignment: Alignment.topCenter,
+            child: _layerPanel(selected, tool, v, height: c.maxHeight),
+          );
+        }
+        if (_addOpen) return _addPopup(height: c.maxHeight);
+        return Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Select a layer to edit it here',
+                style: TextStyle(color: AmColors.s1, fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: _openAdd,
+                style: TextButton.styleFrom(foregroundColor: AmColors.y1),
+                child: const Text('Add layer'),
+              ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
 
   /// The system font size, for the title: actionBarTextSize is AM's one sp text here.
   TextScaler _titleScaler = TextScaler.noScaling;
@@ -4389,107 +4548,101 @@ class _EditorPageState extends State<EditorPage>
               }),
             ),
           };
+    final desk =
+        _desktopOs && MediaQuery.sizeOf(context).width >= _deskMinWidth;
+    final playBar = AmPlayBar(
+      playing: _playing,
+      level: () => _viewer?.level ?? 0,
+      looping: _looping,
+      onToggleLoop: _toggleLoop,
+      onUndo: _canUndo ? _undo : null,
+      onRedo: _canRedo ? () => _undo(redo: true) : null,
+      // AM never dims these; with nothing further they do nothing.
+      onPrevFrame: () => _skip(-1),
+      onPlay: _togglePlay,
+      onNextFrame: () => _skip(1),
+      copyPaste: (anchor) => _copyPasteMenu(anchor, selected),
+      previewOpen: _rail,
+      onPreviewModes: () => setState(() => _rail = !_rail),
+    );
+    final timeline = AmTimeline(
+      layers: _scope.isEmpty ? _layers : _find(_scope)?.children ?? const [],
+      ms: _ms - base,
+      durationMs: math.max(1, v.durationMs - base),
+      fphs: v.fphs,
+      thumbs: _thumbs,
+      media: _barMedia,
+      bookmarks: _marks,
+      onToggleBookmark: _toggleBookmark,
+      onBookmarkMenu: _bookmarkMenu,
+      selected: selected,
+      onSeek: (ms) => _seek(ms + base),
+      onSeekBookmark: (ms) => _seek(ms + base, pastEnd: true),
+      multi: _multi,
+      onMulti: (set) => setState(() {
+        _multi = set;
+        _selected = null;
+        _tool = null;
+      }),
+      onMoveMany: (spans) => _edit({
+        'op': 'batch',
+        'ops': [
+          for (final (l, s, e) in spans)
+            {'op': 'set_timing', 'path': l.path, 'start_ms': s, 'end_ms': e},
+        ],
+      }),
+      onSelect: (l) => setState(() {
+        _multi = {};
+        _selected = l.path;
+        _tool = null;
+        _addOpen = false;
+      }),
+      onToggleHidden: (l) =>
+          _edit({'op': 'set_hidden', 'path': l.path, 'hidden': !l.hidden}),
+      // One drag is one edit, so one undo step (spec 5).
+      onRetime: (l, edit, start, end) => _edit(switch (edit) {
+        TimelineEdit.move => {
+          'op': 'set_timing',
+          'path': l.path,
+          'start_ms': start,
+          'end_ms': end,
+        },
+        TimelineEdit.trimStart => {
+          'op': 'drag_trim',
+          'path': l.path,
+          'end': false,
+          'ms': start,
+        },
+        TimelineEdit.trimEnd => {
+          'op': 'drag_trim',
+          'path': l.path,
+          'end': true,
+          'ms': end,
+        },
+      }),
+      // Rows are drawn top layer first; the move op counts from the bottom.
+      onReorder: (l, row) {
+        final n =
+            (_scope.isEmpty
+                    ? _layers
+                    : _find(_scope)?.children ?? const <Layer>[])
+                .length;
+        _edit({'op': 'move', 'path': l.path, 'index': n - 1 - row});
+      },
+    );
     return Stack(
       children: [
-        Column(
-          children: [
-            topBar,
-            Expanded(child: _preview(v)),
-            AmPlayBar(
-              playing: _playing,
-              level: () => _viewer?.level ?? 0,
-              looping: _looping,
-              onToggleLoop: _toggleLoop,
-              onUndo: _canUndo ? _undo : null,
-              onRedo: _canRedo ? () => _undo(redo: true) : null,
-              // AM never dims these; with nothing further they do nothing.
-              onPrevFrame: () => _skip(-1),
-              onPlay: _togglePlay,
-              onNextFrame: () => _skip(1),
-              copyPaste: (anchor) => _copyPasteMenu(anchor, selected),
-              previewOpen: _rail,
-              onPreviewModes: () => setState(() => _rail = !_rail),
-            ),
-            SizedBox(
-              height: 280,
-              child: AmTimeline(
-                layers: _scope.isEmpty
-                    ? _layers
-                    : _find(_scope)?.children ?? const [],
-                ms: _ms - base,
-                durationMs: math.max(1, v.durationMs - base),
-                fphs: v.fphs,
-                thumbs: _thumbs,
-                media: _barMedia,
-                bookmarks: _marks,
-                onToggleBookmark: _toggleBookmark,
-                onBookmarkMenu: _bookmarkMenu,
-                selected: selected,
-                onSeek: (ms) => _seek(ms + base),
-                onSeekBookmark: (ms) => _seek(ms + base, pastEnd: true),
-                multi: _multi,
-                onMulti: (set) => setState(() {
-                  _multi = set;
-                  _selected = null;
-                  _tool = null;
-                }),
-                onMoveMany: (spans) => _edit({
-                  'op': 'batch',
-                  'ops': [
-                    for (final (l, s, e) in spans)
-                      {
-                        'op': 'set_timing',
-                        'path': l.path,
-                        'start_ms': s,
-                        'end_ms': e,
-                      },
-                  ],
-                }),
-                onSelect: (l) => setState(() {
-                  _multi = {};
-                  _selected = l.path;
-                  _tool = null;
-                  _addOpen = false;
-                }),
-                onToggleHidden: (l) => _edit({
-                  'op': 'set_hidden',
-                  'path': l.path,
-                  'hidden': !l.hidden,
-                }),
-                // One drag is one edit, so one undo step (spec 5).
-                onRetime: (l, edit, start, end) => _edit(switch (edit) {
-                  TimelineEdit.move => {
-                    'op': 'set_timing',
-                    'path': l.path,
-                    'start_ms': start,
-                    'end_ms': end,
-                  },
-                  TimelineEdit.trimStart => {
-                    'op': 'drag_trim',
-                    'path': l.path,
-                    'end': false,
-                    'ms': start,
-                  },
-                  TimelineEdit.trimEnd => {
-                    'op': 'drag_trim',
-                    'path': l.path,
-                    'end': true,
-                    'ms': end,
-                  },
-                }),
-                // Rows are drawn top layer first; the move op counts from the bottom.
-                onReorder: (l, row) {
-                  final n =
-                      (_scope.isEmpty
-                              ? _layers
-                              : _find(_scope)?.children ?? const <Layer>[])
-                          .length;
-                  _edit({'op': 'move', 'path': l.path, 'index': n - 1 - row});
-                },
-              ),
-            ),
-          ],
-        ),
+        if (desk)
+          _deskBody(topBar, v, playBar, timeline, _inspector(selected, tool, v))
+        else
+          Column(
+            children: [
+              topBar,
+              Expanded(child: _preview(v)),
+              playBar,
+              SizedBox(height: 280, child: timeline),
+            ],
+          ),
         if (_multi.isNotEmpty)
           Positioned(
             left: 6,
@@ -4530,122 +4683,15 @@ class _EditorPageState extends State<EditorPage>
             ),
           ),
         ],
-        if (selected != null)
+        if (selected != null && !desk)
           Positioned(
             left: 0,
             right: 0,
             bottom: 0,
-            child: tool == null
-                ? AmElementPanel(
-                    layer: selected,
-                    inRange:
-                        _msIn(selected) > selected.startMs &&
-                        _msIn(selected) < selected.endMs,
-                    place: _msIn(selected) < selected.startMs
-                        ? -1
-                        : _msIn(selected) > selected.endMs
-                        ? 1
-                        : 0,
-                    onMoveToPlayhead: () => _toPlayhead(selected, move: true),
-                    onExpandToPlayhead: () =>
-                        _toPlayhead(selected, move: false),
-                    onTool: (t) => _openTool(selected, t),
-                    onTrimStart: () => _edit({
-                      'op': 'trim_start',
-                      'path': selected.path,
-                      'ms': _msIn(selected),
-                    }),
-                    onTrimEnd: () => _edit({
-                      'op': 'trim_end',
-                      'path': selected.path,
-                      'ms': _msIn(selected),
-                    }),
-                    onSplit: () => _edit({
-                      'op': 'split',
-                      'path': selected.path,
-                      'ms': _msIn(selected),
-                    }),
-                    onNoAudio: () => _message('This layer has no sound'),
-                  )
-                : tool == AmTool.editPoints
-                ? _pointsPanel(selected)
-                : tool == AmTool.editDrawing
-                ? _drawingPanel()
-                : _toolPanel(selected, tool, v),
+            child: _layerPanel(selected, tool, v),
           ),
-        if (_addOpen && selected == null)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: AmAddPopup(
-              shapes: _menuShapes,
-              onClose: () => setState(() => _addOpen = false),
-              onText: () {
-                setState(() => _addOpen = false);
-                _editText(null);
-              },
-              onMedia: () {
-                setState(() => _addOpen = false);
-                _addMedia(sound: false);
-              },
-              onSound: () {
-                setState(() => _addOpen = false);
-                _addMedia(sound: true);
-              },
-              onShape: (s) {
-                setState(() => _addOpen = false);
-                _edit({
-                  'op': 'add_shape',
-                  'parent': _scope,
-                  'shape': s.id,
-                  'label': '',
-                  ..._newSpan(),
-                });
-              },
-              onDeviceMedia: (m, audio) async {
-                setState(() => _addOpen = false);
-                try {
-                  await _addMedia(sound: audio, device: m);
-                } catch (e) {
-                  _message('Could not add ${m.name}: $e');
-                }
-              },
-              onVector: _addVector,
-              onFreehand: _addFreehand,
-              onNull: () {
-                setState(() => _addOpen = false);
-                _edit({'op': 'add_null', 'parent': _scope, ..._newSpan()});
-              },
-              onEmptyGroup: () {
-                setState(() => _addOpen = false);
-                // pT.EPL: 2000 ms whatever the default layer duration is.
-                final span = _newSpan();
-                _edit({
-                  'op': 'add_empty_group',
-                  'parent': _scope,
-                  'start_ms': span['start_ms'],
-                  'end_ms': span['end_ms']! - defaultLayerDuration.value + 2000,
-                });
-              },
-              onCamera: () {
-                setState(() => _addOpen = false);
-                // pT.NLH: from the playhead to the end of the project.
-                final span = _newSpan();
-                final total = _scope.isEmpty
-                    ? _endMs
-                    : _find(_scope)!.endMs - _find(_scope)!.startMs;
-                _edit({
-                  'op': 'add_camera',
-                  'parent': _scope,
-                  'start_ms': total == 0
-                      ? span['start_ms']
-                      : math.min(span['start_ms']!, total - 1),
-                  'end_ms': total == 0 ? span['end_ms'] : total,
-                });
-              },
-            ),
-          ),
+        if (_addOpen && selected == null && !desk)
+          Positioned(left: 0, right: 0, bottom: 0, child: _addPopup()),
       ],
     );
   }
@@ -5008,7 +5054,7 @@ class _EditorPageState extends State<EditorPage>
     );
   }
 
-  Widget _toolPanel(Layer l, AmTool tool, Viewer v) {
+  Widget _toolPanel(Layer l, AmTool tool, Viewer v, {double height = 200}) {
     var tabs = _toolTabs[tool]!;
     if (tool == AmTool.borderShadow && !l.edges.containsKey('stroke')) {
       tabs = tabs.sublist(1);
@@ -5029,6 +5075,7 @@ class _EditorPageState extends State<EditorPage>
     final state = props.isEmpty ? null : l.props[props.first];
     final here = state == null ? -1 : _keyHere(l, state);
     return AmSettingsFrame(
+      height: height,
       tabs: tabs,
       tab: tab,
       onTab: (i) => setState(() {
@@ -7684,6 +7731,121 @@ class _EditorPageState extends State<EditorPage>
     }
     return null;
   }
+
+  /// The selected layer's panel: AM's element panel, or the open tool's. [height] is 200 dp
+  /// under the timeline on a phone and the whole inspector on a desk.
+  Widget _layerPanel(
+    Layer selected,
+    AmTool? tool,
+    Viewer v, {
+    double height = 200,
+  }) => tool == null
+      ? AmElementPanel(
+          height: height,
+          layer: selected,
+          inRange:
+              _msIn(selected) > selected.startMs &&
+              _msIn(selected) < selected.endMs,
+          place: _msIn(selected) < selected.startMs
+              ? -1
+              : _msIn(selected) > selected.endMs
+              ? 1
+              : 0,
+          onMoveToPlayhead: () => _toPlayhead(selected, move: true),
+          onExpandToPlayhead: () => _toPlayhead(selected, move: false),
+          onTool: (t) => _openTool(selected, t),
+          onTrimStart: () => _edit({
+            'op': 'trim_start',
+            'path': selected.path,
+            'ms': _msIn(selected),
+          }),
+          onTrimEnd: () => _edit({
+            'op': 'trim_end',
+            'path': selected.path,
+            'ms': _msIn(selected),
+          }),
+          onSplit: () => _edit({
+            'op': 'split',
+            'path': selected.path,
+            'ms': _msIn(selected),
+          }),
+          onNoAudio: () => _message('This layer has no sound'),
+        )
+      : tool == AmTool.editPoints
+      ? _pointsPanel(selected)
+      : tool == AmTool.editDrawing
+      ? _drawingPanel(height: height)
+      : _toolPanel(selected, tool, v, height: height);
+
+  /// AM's add-layer popup (EditActivity's add menu).
+  Widget _addPopup({double height = 251}) => AmAddPopup(
+    height: height,
+    shapes: _menuShapes,
+    onClose: () => setState(() => _addOpen = false),
+    onText: () {
+      setState(() => _addOpen = false);
+      _editText(null);
+    },
+    onMedia: () {
+      setState(() => _addOpen = false);
+      _addMedia(sound: false);
+    },
+    onSound: () {
+      setState(() => _addOpen = false);
+      _addMedia(sound: true);
+    },
+    onShape: (s) {
+      setState(() => _addOpen = false);
+      _edit({
+        'op': 'add_shape',
+        'parent': _scope,
+        'shape': s.id,
+        'label': '',
+        ..._newSpan(),
+      });
+    },
+    onDeviceMedia: (m, audio) async {
+      setState(() => _addOpen = false);
+      try {
+        await _addMedia(sound: audio, device: m);
+      } catch (e) {
+        _message('Could not add ${m.name}: $e');
+      }
+    },
+    onVector: _addVector,
+    onFreehand: _addFreehand,
+    onNull: () {
+      setState(() => _addOpen = false);
+      _edit({'op': 'add_null', 'parent': _scope, ..._newSpan()});
+    },
+    onEmptyGroup: () {
+      setState(() => _addOpen = false);
+      // pT.EPL: 2000 ms whatever the default layer duration is.
+      final span = _newSpan();
+      _edit({
+        'op': 'add_empty_group',
+        'parent': _scope,
+        'start_ms': span['start_ms'],
+        'end_ms': span['end_ms']! - defaultLayerDuration.value + 2000,
+      });
+    },
+    onCamera: () {
+      setState(() => _addOpen = false);
+      // pT.NLH: from the playhead to the end of the project.
+      final span = _newSpan();
+      final total = _scope.isEmpty
+          ? _endMs
+          : _find(_scope)!.endMs - _find(_scope)!.startMs;
+      _edit({
+        'op': 'add_camera',
+        'parent': _scope,
+        'start_ms': total == 0
+            ? span['start_ms']
+            : math.min(span['start_ms']!, total - 1),
+        'end_ms': total == 0 ? span['end_ms'] : total,
+      });
+    },
+  );
 
   /// effect_setting_hue_disc (RS.Ik): a 150 dp row of up to four hue discs, labels down the
   /// start and their values beside them, and one HueDiscView (with YBiasView for bias) for the

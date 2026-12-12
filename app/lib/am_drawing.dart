@@ -93,12 +93,16 @@ class AmDrawingBar extends StatelessWidget {
 class AmDrawingPanel extends StatelessWidget {
   const AmDrawingPanel({
     super.key,
+    this.height = 200,
     required this.tool,
     required this.width,
     required this.colorPicker,
     required this.onTool,
     required this.onWidth,
   });
+
+  /// 200 dp under a phone's timeline; a desk's inspector gives its whole height.
+  final double height;
 
   final String tool;
   final double width;
@@ -131,7 +135,7 @@ class AmDrawingPanel extends StatelessWidget {
     }
 
     return Container(
-      height: 200,
+      height: height,
       color: AmColors.a9,
       child: Row(
         children: [

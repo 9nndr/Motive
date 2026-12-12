@@ -30,6 +30,9 @@ rquickjs = { version = "0.15.0", features = ["bindgen"] }
 # MediaExtractor and MediaCodec decode video fills.
 ndk-sys = { version = "0.6.0", features = ["audio", "media"] }
 
+[target.'cfg(not(target_os = "android"))'.dependencies]
+cpal = "0.18.2"
+
 # Smaller and faster native libraries for the app.
 [profile.release]
 lto = true

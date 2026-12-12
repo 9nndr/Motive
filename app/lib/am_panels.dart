@@ -208,6 +208,7 @@ class _PanelButton extends StatelessWidget {
 class AmElementPanel extends StatelessWidget {
   const AmElementPanel({
     super.key,
+    this.height = 200,
     required this.layer,
     required this.inRange,
     required this.onTool,
@@ -219,6 +220,9 @@ class AmElementPanel extends StatelessWidget {
     this.onMoveToPlayhead,
     this.onExpandToPlayhead,
   });
+
+  /// 200 dp under a phone's timeline; a desk's inspector gives its whole height.
+  final double height;
 
   /// Where the playhead is: -1 before the layer, 0 on it, 1 after it. Off the layer AM swaps
   /// the three trim buttons for two halves (wGw/Df:1444-1470): before it Move then Expand,
@@ -252,7 +256,7 @@ class AmElementPanel extends StatelessWidget {
     );
     const gap = SizedBox(width: 6);
     return Container(
-      height: 200,
+      height: height,
       color: AmColors.a9,
       padding: const EdgeInsets.fromLTRB(22, 15, 22, 17),
       child: Column(
@@ -532,6 +536,7 @@ class AmSettingTab {
 class AmSettingsFrame extends StatelessWidget {
   const AmSettingsFrame({
     super.key,
+    this.height = 200,
     required this.tabs,
     required this.tab,
     required this.onTab,
@@ -545,6 +550,9 @@ class AmSettingsFrame extends StatelessWidget {
     this.moreWidth = 250,
     required this.child,
   });
+
+  /// 200 dp under a phone's timeline; a desk's inspector gives its whole height.
+  final double height;
 
   final List<AmSettingTab> tabs;
   final int tab;
@@ -577,7 +585,7 @@ class AmSettingsFrame extends StatelessWidget {
       ),
     );
     return Container(
-      height: 200,
+      height: height,
       color: AmColors.a9,
       child: Row(
         children: [
@@ -725,6 +733,8 @@ class AmSettingsFrame extends StatelessWidget {
                         ),
                       ),
                     ),
+                  // A desk's taller inspector keeps the phone's 200 dp of tabs, at its top.
+                  if (height > 200) SizedBox(height: height - 200),
                 ],
               ),
             ),
@@ -1051,27 +1061,35 @@ class AmFillPanel extends StatelessWidget {
             ),
           ),
           Expanded(
-            child: Center(
-              child: switch (type) {
-                'color' => Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: colorPicker,
-                ),
-                'gradient' => _gradient(gradient),
-                'media' => _media(fill),
-                _ => SizedBox(
-                  width: 281,
-                  height: 127,
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: AmIcon(
-                      type == 'intrinsic' ? intrinsic ?? 'ic_none' : 'ic_none',
-                      color: _roundRectBackground,
-                      fit: BoxFit.contain,
+            // Centred in a phone's 200 dp panel; under the tabs in a desk's taller inspector.
+            child: LayoutBuilder(
+              builder: (context, box) => Align(
+                alignment: box.maxHeight > 200
+                    ? const Alignment(0, -0.9)
+                    : Alignment.center,
+                child: switch (type) {
+                  'color' => Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: colorPicker,
+                  ),
+                  'gradient' => _gradient(gradient),
+                  'media' => _media(fill),
+                  _ => SizedBox(
+                    width: 281,
+                    height: 127,
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: AmIcon(
+                        type == 'intrinsic'
+                            ? intrinsic ?? 'ic_none'
+                            : 'ic_none',
+                        color: _roundRectBackground,
+                        fit: BoxFit.contain,
+                      ),
                     ),
                   ),
-                ),
-              },
+                },
+              ),
             ),
           ),
         ],
@@ -1365,4 +1383,60 @@ class _SwatchPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_SwatchPainter old) => old.color != color;
+}
+
+/// AbsentMotion's desk splitter (DeskDivider): a 7 dp strip with a 1 dp line, 2 dp in Y1 while
+/// hovered or dragged, that resizes the panes beside it. [vertical] splits columns.
+class AmSplitter extends StatefulWidget {
+  const AmSplitter({super.key, required this.vertical, required this.onDrag});
+
+  final bool vertical;
+
+  /// The pointer's move along the split, in dp.
+  final ValueChanged<double> onDrag;
+
+  @override
+  State<AmSplitter> createState() => _AmSplitterState();
+}
+
+class _AmSplitterState extends State<AmSplitter> {
+  var _hot = false, _dragging = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final lit = _hot || _dragging;
+    final v = widget.vertical;
+    void start(DragStartDetails _) => setState(() => _dragging = true);
+    void end(DragEndDetails _) => setState(() => _dragging = false);
+    return MouseRegion(
+      cursor: v
+          ? SystemMouseCursors.resizeColumn
+          : SystemMouseCursors.resizeRow,
+      onEnter: (_) => setState(() => _hot = true),
+      onExit: (_) => setState(() => _hot = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragStart: v ? start : null,
+        onHorizontalDragUpdate: v ? (d) => widget.onDrag(d.delta.dx) : null,
+        onHorizontalDragEnd: v ? end : null,
+        onVerticalDragStart: v ? null : start,
+        onVerticalDragUpdate: v ? null : (d) => widget.onDrag(d.delta.dy),
+        onVerticalDragEnd: v ? null : end,
+        child: SizedBox(
+          width: v ? 7 : double.infinity,
+          height: v ? double.infinity : 7,
+          child: ColoredBox(
+            color: AmColors.a11,
+            child: Center(
+              child: SizedBox(
+                width: v ? (lit ? 2 : 1) : double.infinity,
+                height: v ? double.infinity : (lit ? 2 : 1),
+                child: ColoredBox(color: lit ? AmColors.y1 : AmColors.s8),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
