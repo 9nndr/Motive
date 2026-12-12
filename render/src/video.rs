@@ -32,6 +32,19 @@ pub fn pick(times: &[i64], ms: i64) -> i64 {
     times[i.saturating_sub(1)]
 }
 
+/// AM's timeline tile for media time `ms` (`E3Y.D`): the sync frame at or before the middle of
+/// the second `ms` falls in, as straight RGBA fitted inside `max` px. One decoder per file, kept
+/// apart from the preview's so tiles do not make it seek.
+// shortcut: the decoders stay open until the app exits; close them with the editor if the
+// phone runs out of codecs.
+pub fn thumb(file: &std::path::Path, ms: i64, max: usize) -> Option<(usize, usize, Vec<u8>)> {
+    static DECODERS: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, Option<Decoder>>>> = std::sync::Mutex::new(None);
+    let mut all = DECODERS.lock().unwrap_or_else(|e| e.into_inner());
+    let d = all.get_or_insert_default().entry(file.to_owned()).or_insert_with(|| Decoder::open(file)).as_mut()?;
+    let pts = d.key_at((ms.max(0) / 1000 * 1000 + 500) * 1000);
+    Some(d.frame(pts)?.small_rgba(max))
+}
+
 /// One decoded 4:2:0 picture. Chroma samples of a row sit `chroma_step` bytes apart: 1 for planar
 /// (I420), 2 for interleaved (NV12, with `v` one byte after `u`).
 pub struct Yuv<'a> {
@@ -87,6 +100,45 @@ impl Yuv<'_> {
     }
 }
 
+impl Planes {
+    /// Straight RGBA fitted inside `max` px and turned for display, one source pixel per output
+    /// pixel (nearest), with [to_rgba]'s sums.
+    pub fn small_rgba(&self, max: usize) -> (usize, usize, Vec<u8>) {
+        let (w, h) = (self.width, self.height);
+        let turn = self.rotation.rem_euclid(360);
+        let (dw, dh) = if turn % 180 == 90 { (h, w) } else { (w, h) };
+        let k = (max as f32 / dw.max(dh).max(1) as f32).min(1.0);
+        let (tw, th) = (((dw as f32 * k).round() as usize).max(1), ((dh as f32 * k).round() as usize).max(1));
+        let (kr, kb) = if self.bt709 { (0.2126, 0.0722) } else { (0.299, 0.114) };
+        let kg = 1.0 - kr - kb;
+        let (ys, cs, y0) = if self.full_range { (1.0 / 255.0, 1.0 / 255.0, 0.0) } else { (1.0 / 219.0, 1.0 / 224.0, 16.0) };
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let mut out = Vec::with_capacity(tw * th * 4);
+        for oy in 0..th {
+            for ox in 0..tw {
+                let (u, v) = ((ox as f32 + 0.5) / tw as f32, (oy as f32 + 0.5) / th as f32);
+                // Display point back to the source: a clockwise turn by `turn`.
+                let (sx, sy) = match turn {
+                    90 => (v, 1.0 - u),
+                    180 => (1.0 - u, 1.0 - v),
+                    270 => (1.0 - v, u),
+                    _ => (u, v),
+                };
+                let (x, y) = (((sx * w as f32) as usize).min(w - 1), ((sy * h as f32) as usize).min(h - 1));
+                let c = (y / 2).min(ch - 1) * cw + (x / 2).min(cw - 1);
+                let l = (self.y[y * w + x] as f32 - y0) * ys;
+                let (cb, cr) = ((self.u[c] as f32 - 128.0) * cs, (self.v[c] as f32 - 128.0) * cs);
+                let r = l + 2.0 * (1.0 - kr) * cr;
+                let b = l + 2.0 * (1.0 - kb) * cb;
+                let g = (l - kr * r - kb * b) / kg;
+                let px = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                out.extend([px(r), px(g), px(b), 255]);
+            }
+        }
+        (tw, th, out)
+    }
+}
+
 /// RGBA of `p`, turned `rotation` degrees clockwise: the reference for the GPU's conversion.
 /// Chroma is interpolated bilinearly between sample centres, as a GPU samples a half-size chroma
 /// plane; repeating each chroma sample left 3 px wider steps at colour edges (exp-019).
@@ -134,6 +186,16 @@ pub fn to_rgba(p: &Yuv, rotation: i32) -> image::RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_rgba_fits_and_turns() {
+        // 4x2 luma: left half black, right half white; neutral chroma.
+        let p = Planes { width: 4, height: 2, y: vec![16, 16, 235, 235, 16, 16, 235, 235], u: vec![128; 2], v: vec![128; 2], bt709: true, full_range: false, rotation: 90 };
+        let (w, h, px) = p.small_rgba(2);
+        // Turned a quarter clockwise: 2 wide by 4, fitted to 1x2; left of the source goes up.
+        assert_eq!((w, h), (1, 2));
+        assert_eq!((px[0], px[4]), (0, 255));
+    }
 
     #[test]
     fn picks_the_frame_at_or_before() {

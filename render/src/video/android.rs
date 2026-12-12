@@ -141,6 +141,11 @@ impl Decoder {
         Some(Decoder { shared, keys, thread: Some(thread) })
     }
 
+    /// The sync frame at or before `pts` µs, the first frame when there is none.
+    pub fn key_at(&self, pts: i64) -> i64 {
+        self.keys[..self.keys.partition_point(|&k| k <= pts)].last().or(self.keys.first()).copied().unwrap_or(0)
+    }
+
     /// The frame presented at `pts` µs, turned as the file says.
     pub fn frame(&mut self, pts: i64) -> Option<Planes> {
         let (lock, cv) = &*self.shared;

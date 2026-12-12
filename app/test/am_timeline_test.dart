@@ -188,4 +188,67 @@ void main() {
     );
     expect(got, ['many l1 1500..2000, l2 500..1000']);
   });
+
+  /// The timeline with its time fed back from its seeks, as the editor does; returns them.
+  Future<List<int>> host(WidgetTester t) async {
+    final seeks = <int>[];
+    var ms = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 400,
+              height: 280,
+              child: StatefulBuilder(
+                builder: (context, setState) => AmTimeline(
+                  layers: [a],
+                  ms: ms,
+                  durationMs: 20000,
+                  fphs: 3000,
+                  thumbs: const {},
+                  bookmarks: const [],
+                  selected: null,
+                  onSeek: (v) => setState(() => seeks.add(ms = v)),
+                  onSelect: (_) {},
+                  onToggleHidden: (_) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    return seeks;
+  }
+
+  testWidgets('a slow drag scrolls, a pixel at a time', (t) async {
+    final seeks = await host(t);
+    final g = await t.startGesture(
+      t.getTopLeft(find.byType(AmTimeline)) + const Offset(200, 200),
+    );
+    for (var i = 0; i < 60; i++) {
+      await g.moveBy(const Offset(-1, 0));
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    await g.up();
+    await t.pumpAndSettle();
+    // Past the touch slop every pixel is 10 ms.
+    expect(seeks.last, inInclusiveRange(300, 500));
+  });
+
+  testWidgets('a swipe glides on after the finger lifts', (t) async {
+    final seeks = await host(t);
+    await t.flingFrom(
+      t.getTopLeft(find.byType(AmTimeline)) + const Offset(300, 200),
+      const Offset(-100, 0),
+      3000,
+    );
+    await t.pumpAndSettle();
+    // The finger went one second; the glide goes well past it, and stops.
+    expect(seeks.last, greaterThan(3000));
+    final settled = seeks.length;
+    await t.pump(const Duration(seconds: 1));
+    expect(seeks.length, settled);
+  });
 }

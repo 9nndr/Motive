@@ -103,6 +103,28 @@ fn pcm(file: &Path) -> Option<Arc<Pcm>> {
     .clone()
 }
 
+/// `AudioThumbnailView.CjH`'s waveform of `file`: per 1/960 s of the file (50 frames at 48 kHz)
+/// the largest of max(left, right), signed, divided by 256. Covers what is decoded so far; the
+/// flag says whether that is all of it.
+pub fn peaks(file: &Path) -> Option<(Vec<i8>, bool)> {
+    pcm(file).map(|p| peaks_of(&p))
+}
+
+fn peaks_of(p: &Pcm) -> (Vec<i8>, bool) {
+    let done = p.done.load(Ordering::Acquire);
+    let ch = p.channels;
+    let frames = p.decoded.load(Ordering::Acquire) / ch;
+    let n = (frames as u64 * 960 / p.rate as u64) as usize;
+    let out = (0..n)
+        .map(|i| {
+            let (a, b) = (i * p.rate as usize / 960, (i + 1) * p.rate as usize / 960);
+            let top = (a..b.min(frames)).map(|f| (0..ch.min(2)).filter_map(|c| p.sample(f * ch + c)).max().unwrap_or(0)).max().unwrap_or(0);
+            (top / 256) as i8
+        })
+        .collect();
+    (out, done)
+}
+
 /// Starts decoding the sound of `files`, so pressing play does not wait for it.
 pub fn warm(files: Vec<PathBuf>) {
     std::thread::spawn(move || files.iter().for_each(|f| drop(pcm(f))));
@@ -246,6 +268,8 @@ pub struct Playback {
 struct Shared {
     stop: AtomicBool,
     clock: Mutex<Clock>,
+    /// What plays, for the level meter.
+    mixer: OnceLock<Arc<Mixer>>,
 }
 
 #[derive(Clone, Copy)]
@@ -264,16 +288,16 @@ impl Playback {
     // shortcut: the sound is the scene as it was at the start; edits made while playing are heard
     // from the next start.
     pub fn start(scene: Scene, files: HashMap<String, PathBuf>, from_ms: i64) -> Playback {
-        let shared = Arc::new(Shared { stop: AtomicBool::new(false), clock: Mutex::new(Clock::Starting) });
+        let shared = Arc::new(Shared { stop: AtomicBool::new(false), clock: Mutex::new(Clock::Starting), mixer: OnceLock::new() });
         let s = shared.clone();
         std::thread::spawn(move || {
-            let mixer = Mixer::streaming(&scene, |u| files.get(u).cloned());
+            let mixer = s.mixer.get_or_init(|| Arc::new(Mixer::streaming(&scene, |u| files.get(u).cloned())));
             let from = (from_ms as f64 / 1000.0 * RATE as f64).round() as i64;
             // Starts once the first half second is decoded; the decoder runs ahead of the sound.
             while !mixer.ready(from, 500) && !s.stop.load(Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            if mixer.clips.is_empty() || s.stop.load(Ordering::Relaxed) || !platform::output(&mixer, from, &s) {
+            if mixer.clips.is_empty() || s.stop.load(Ordering::Relaxed) || !platform::output(mixer, from, &s) {
                 *s.clock.lock().unwrap_or_else(|e| e.into_inner()) = Clock::Off;
             }
         });
@@ -290,6 +314,20 @@ impl Playback {
             }
             Clock::Off => None,
         }
+    }
+}
+
+impl Playback {
+    /// `QG.h`: the level of the sound heard now, 0 to 1 and over when it clips: the largest
+    /// sample of every 8th frame of the 250-frame block playing, over 32767. 0 before it sounds.
+    pub fn level(&self) -> f32 {
+        let (Some(mixer), Some(ms)) = (self.shared.mixer.get(), self.ms()) else { return 0.0 };
+        if !matches!(*self.shared.clock.lock().unwrap_or_else(|e| e.into_inner()), Clock::Played { .. }) {
+            return 0.0;
+        }
+        let at = ms * RATE as i64 / 1000;
+        let block = mixer.render(at - at % 250, 250);
+        block.chunks(2).step_by(8).flatten().map(|s| s.unsigned_abs()).max().unwrap_or(0) as f32 / 32767.0
     }
 }
 
@@ -349,6 +387,22 @@ mod tests {
         let element = am_core::model::read_project(&doc).unwrap().0.elements.remove(0);
         let pcm = Arc::new(Pcm::whole(rate, channels, samples));
         Clip { pcm, element, start_ms, end_ms: 10_000, in_ms, gains: Mutex::default() }
+    }
+
+    #[test]
+    fn peaks_take_the_signed_top_of_each_window() {
+        // Stereo at 48 kHz: 50 frames a value. The first window peaks at 1000 on the right, the
+        // second stays below zero, and only half the third is decoded.
+        let mut s = vec![0i16; 100 * 2];
+        s[2 * 10 + 1] = 1000;
+        s[100..200].fill(-512);
+        let p = Pcm::new(48_000, 2, 150);
+        p.push(&s);
+        p.push(&[300; 50]);
+        assert_eq!(peaks_of(&p), (vec![3, -2], false));
+        p.push(&[300; 50]);
+        p.finish();
+        assert_eq!(peaks_of(&p), (vec![3, -2, 1], true));
     }
 
     #[test]

@@ -2,10 +2,12 @@
 // drawn in Flutter. The playhead stays in the middle and the tracks scroll under it.
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data' show Int8List;
 import 'dart:ui' as ui;
 
-import 'package:flutter/gestures.dart' show kTouchSlop;
+import 'package:flutter/gestures.dart' show kMinFlingVelocity, kTouchSlop;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart' show HapticFeedback;
 
 import 'am_menus.dart' show amTagColor;
@@ -98,6 +100,7 @@ class AmTimeline extends StatefulWidget {
     required this.durationMs,
     required this.fphs,
     this.thumbs = const {},
+    this.media,
     this.bookmarks = const [],
     this.onToggleBookmark,
     this.onSeekBookmark,
@@ -118,6 +121,9 @@ class AmTimeline extends StatefulWidget {
 
   /// Header pictures by layer path joined with '/'.
   final Map<String, ui.Image> thumbs;
+
+  /// The pictures and waveforms drawn in the bars; none without it.
+  final TimelineMedia? media;
 
   /// The scene's bookmark times, ascending, on this timeline's clock.
   final List<int> bookmarks;
@@ -153,7 +159,8 @@ class AmTimeline extends StatefulWidget {
   State<AmTimeline> createState() => _AmTimelineState();
 }
 
-class _AmTimelineState extends State<AmTimeline> {
+class _AmTimelineState extends State<AmTimeline>
+    with SingleTickerProviderStateMixin {
   double _zoom = 1;
   double _scrollY = 0;
 
@@ -163,8 +170,27 @@ class _AmTimelineState extends State<AmTimeline> {
   // One gesture: pans lock to the first direction moved, two fingers zoom.
   Axis? _lock;
   double _startZoom = 1;
-  Offset _lastFocal = Offset.zero;
+  Offset _lastFocal = Offset.zero, _startFocal = Offset.zero;
+
+  /// AM's scrollX as a time: it moves smoothly, and the time shown is it rounded to a frame.
   double _scrubMs = 0;
+
+  /// The tracks' time under the playhead: the scroll while it is what set the current time,
+  /// else that time (playback, a seek from elsewhere).
+  double get _viewMs =>
+      _roundToFrame(_scrubMs) == widget.ms ? _scrubMs : widget.ms.toDouble();
+
+  /// The glide after a horizontal swipe, as AM's RecyclerView flings.
+  Ticker? _fling;
+  ClampingScrollSimulation? _flingSim;
+
+  /// The last time this timeline's own scroll asked for.
+  int? _sent;
+
+  void _seekTo(double ms) {
+    _scrubMs = ms;
+    widget.onSeek(_sent = _roundToFrame(ms));
+  }
 
   double get _pps => _basePps * _zoom;
 
@@ -177,6 +203,7 @@ class _AmTimelineState extends State<AmTimeline> {
 
   @override
   void dispose() {
+    _fling?.dispose();
     _hold?.cancel();
     _autoScroll?.cancel();
     super.dispose();
@@ -185,6 +212,7 @@ class _AmTimelineState extends State<AmTimeline> {
   /// AM's touch zones: on the selected bar the 30 dp gutters trim and the body moves; on any
   /// other bar (gutters included) a hold moves it; elsewhere in a row a long press reorders.
   void _onDown(PointerDownEvent e, double width) {
+    _fling?.stop();
     _cancelDrag();
     if (widget.onRetime == null) return;
     final p = e.localPosition;
@@ -421,6 +449,8 @@ class _AmTimelineState extends State<AmTimeline> {
   @override
   void didUpdateWidget(AmTimeline old) {
     super.didUpdateWidget(old);
+    // A seek from elsewhere (play, a button) ends a glide.
+    if (widget.ms != old.ms && widget.ms != _sent) _fling?.stop();
     if (old.selected?.id == widget.selected?.id) return;
     if (old.selected == null) _listScrollY = _scrollY;
     final back = widget.selected == null && old.selected != null;
@@ -444,8 +474,31 @@ class _AmTimelineState extends State<AmTimeline> {
   void _onScaleStart(ScaleStartDetails d) {
     _lock = null;
     _startZoom = _zoom;
-    _lastFocal = d.localFocalPoint;
-    _scrubMs = widget.ms.toDouble();
+    _lastFocal = _startFocal = d.localFocalPoint;
+    _scrubMs = _viewMs;
+  }
+
+  void _onScaleEnd(ScaleEndDetails d) {
+    if (_lock != Axis.horizontal || (_drag?.active ?? false)) return;
+    final v = -d.velocity.pixelsPerSecond.dx;
+    if (v.abs() < kMinFlingVelocity) return;
+    _flingSim = ClampingScrollSimulation(
+      position: _scrubMs * _pps / 1000,
+      velocity: v,
+    );
+    (_fling ??= createTicker(_onFling))
+      ..stop()
+      ..start();
+  }
+
+  void _onFling(Duration elapsed) {
+    final sim = _flingSim;
+    if (sim == null) return;
+    final t = elapsed.inMicroseconds / 1e6;
+    final end = math.max(0, widget.durationMs - 1).toDouble();
+    final ms = (sim.x(t) * 1000 / _pps).clamp(0.0, end);
+    setState(() => _seekTo(ms));
+    if (sim.isDone(t) || ms == 0 || ms == end) _fling?.stop();
   }
 
   void _onScaleUpdate(ScaleUpdateDetails d, double height) {
@@ -458,15 +511,19 @@ class _AmTimelineState extends State<AmTimeline> {
       if (zoom * _basePps >= 1) setState(() => _zoom = zoom);
       return;
     }
-    _lock ??= delta.distance < 2
+    // Locked by the way the finger went since the gesture began (past the recognizer's own
+    // slop): per event a slow drag moves under a pixel, which never locked.
+    final moved = d.localFocalPoint - _startFocal;
+    _lock ??= moved.distance < 1
         ? null
-        : delta.dx.abs() >= delta.dy.abs()
+        : moved.dx.abs() >= moved.dy.abs()
         ? Axis.horizontal
         : Axis.vertical;
     if (_lock == Axis.horizontal) {
       final end = math.max(0, widget.durationMs - 1).toDouble();
-      _scrubMs = (_scrubMs - delta.dx * 1000 / _pps).clamp(0, end);
-      widget.onSeek(_roundToFrame(_scrubMs));
+      setState(
+        () => _seekTo((_scrubMs - delta.dx * 1000 / _pps).clamp(0, end)),
+      );
     } else if (_lock == Axis.vertical) {
       final max = math.max(
         0.0,
@@ -518,7 +575,7 @@ class _AmTimelineState extends State<AmTimeline> {
     return (f * 100000 + 50000) ~/ math.max(1, widget.fphs);
   }
 
-  double _x(int ms, double width) => (ms - widget.ms) * _pps / 1000 + width / 2;
+  double _x(int ms, double width) => (ms - _viewMs) * _pps / 1000 + width / 2;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -539,12 +596,14 @@ class _AmTimelineState extends State<AmTimeline> {
             behavior: HitTestBehavior.opaque,
             onScaleStart: _onScaleStart,
             onScaleUpdate: (d) => _onScaleUpdate(d, h),
+            onScaleEnd: _onScaleEnd,
             onTapUp: (d) => _onTapUp(d, w),
             child: Stack(
               children: [
                 Positioned.fill(
                   child: CustomPaint(
                     painter: _BarsPainter(
+                      media: widget.media,
                       rows: rows,
                       spans: _spans,
                       shifts: [
@@ -554,7 +613,8 @@ class _AmTimelineState extends State<AmTimeline> {
                           _drag?.active == true && _drag!.mode == _Mode.reorder
                           ? _rowTop(_drag!.row) + _drag!.dy
                           : null,
-                      ms: widget.ms,
+                      ms: _viewMs,
+                      current: widget.ms,
                       fphs: widget.fphs,
                       pps: _pps,
                       scrollY: _scrollY,
@@ -594,7 +654,7 @@ class _AmTimelineState extends State<AmTimeline> {
                   child: IgnorePointer(
                     child: CustomPaint(
                       painter: _RulerPainter(
-                        ms: widget.ms,
+                        ms: _viewMs,
                         durationMs: widget.durationMs,
                         fphs: widget.fphs,
                         pps: _pps,
@@ -755,7 +815,9 @@ class _Header extends StatelessWidget {
             child: Opacity(
               opacity: layer.hidden ? 0.6 : 1,
               child: thumb != null
-                  ? Center(child: AmIcon(thumb, width: tw, height: th))
+                  ? Center(
+                      child: AmIcon(thumb, width: tw, height: th),
+                    )
                   : RawImage(image: picture, fit: BoxFit.contain),
             ),
           ),
@@ -811,17 +873,21 @@ class _Header extends StatelessWidget {
 
 class _BarsPainter extends CustomPainter {
   _BarsPainter({
+    this.media,
     required this.rows,
     this.spans = const {},
     this.shifts = const [],
     this.band,
     required this.ms,
+    required this.current,
     required this.fphs,
     required this.pps,
     required this.scrollY,
     required this.selected,
     required this.devicePixelRatio,
-  });
+  }) : super(repaint: media);
+
+  final TimelineMedia? media;
 
   final List<Layer> rows;
 
@@ -830,7 +896,11 @@ class _BarsPainter extends CustomPainter {
   final Map<int, (int, int, int)> spans;
   final List<double> shifts;
   final double? band;
-  final int ms, fphs;
+  final double ms;
+
+  /// The current time, a frame's: the keyframe on it is highlighted.
+  final int current;
+  final int fphs;
   final double pps, scrollY, devicePixelRatio;
   final bool selected;
 
@@ -884,10 +954,140 @@ class _BarsPainter extends CustomPainter {
           Paint()..color = c,
         );
       }
+      if (media case final m?) {
+        // shortcut: in and out stay the layer's while a trim is dragged; AM moves a video's in
+        // point with a start trim at once.
+        final span = e - s;
+        if (l.kind == 'audio' && l.src != null) {
+          _waveform(
+            canvas,
+            m,
+            l.src!,
+            l.inMs,
+            math.min(l.outMs, l.inMs + span),
+            card,
+            size.width,
+          );
+        } else if (l.kind != 'audio' &&
+            l.fill['type'] == 'media' &&
+            l.fill['media'] is String) {
+          final video = l.fill['media_video'] == true;
+          _tiles(
+            canvas,
+            m,
+            l.fill['media'] as String,
+            video,
+            video ? l.inMs : 0,
+            video ? math.min(l.outMs, l.inMs + span) : span,
+            card,
+            size.width,
+          );
+        }
+      }
       _label(canvas, l, card);
       _keyframes(canvas, l, keyCard);
       canvas.restore();
     }
+  }
+
+  /// ThumbnailView: tiles the card's height high in the picture's shape, on a grid from media
+  /// time 0; each shows the picture of the media time at its left edge, or the first one until
+  /// that is loaded. Images get a white wash.
+  void _tiles(
+    Canvas canvas,
+    TimelineMedia m,
+    String uri,
+    bool video,
+    int inMs,
+    int outMs,
+    Rect card,
+    double width,
+  ) {
+    final first = m.tile(uri, 0, video: video);
+    if (first == null) return;
+    final h = card.height;
+    final tw = first.width * h / first.height;
+    if (tw * devicePixelRatio < 5) return;
+    final inPx = inMs * pps / 1000, outPx = outMs * pps / 1000;
+    final paint = Paint()..filterQuality = FilterQuality.low;
+    for (var px = inPx - inPx % tw; px <= outPx; px += tw) {
+      final x = card.left + px - inPx;
+      if (x > math.min(card.right, width)) break;
+      if (x + tw < math.max(card.left, 0)) continue;
+      final img = video
+          ? m.tile(uri, (px * 1000 / pps).floor(), video: true) ?? first
+          : first;
+      canvas.drawImageRect(
+        img,
+        Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+        Rect.fromLTWH(x, card.top, tw, h),
+        paint,
+      );
+    }
+    if (!video) canvas.drawRect(card, Paint()..color = const Color(0x55ffffff));
+  }
+
+  /// AudioThumbnailView: the media span [inMs, outMs] stretched over the card; per column the
+  /// top of its values, centred, a full-scale one half the card high; and the dark purple fade
+  /// behind the label.
+  void _waveform(
+    Canvas canvas,
+    TimelineMedia m,
+    String uri,
+    int inMs,
+    int outMs,
+    Rect card,
+    double width,
+  ) {
+    final h = card.height;
+    final wave = m.wave(uri);
+    if (wave != null && outMs > inMs) {
+      final perPx = (outMs - inMs) * 0.96 / card.width; // values per logical px
+      final bars = Path();
+      void bar(double x, double w, int v) {
+        final hh = v == 0 ? 0.5 / devicePixelRatio : v.abs() * (h / 256) / 2;
+        bars.addRect(Rect.fromLTWH(x, card.center.dy - hh, w, hh * 2));
+      }
+
+      final x0 = math.max(card.left, 0.0), x1 = math.min(card.right, width);
+      final v0 = inMs * 0.96;
+      if (1 / perPx > 1) {
+        // Wider than 1 dp a value: a 2 px bar each.
+        for (
+          var i = math.max(0, ((x0 - card.left) * perPx + v0).floor());
+          i < wave.length;
+          i++
+        ) {
+          final x = card.left + (i - v0) / perPx;
+          if (x > x1) break;
+          bar(x, 2 / devicePixelRatio, wave[i]);
+        }
+      } else {
+        final step = 1 / devicePixelRatio;
+        for (var x = x0; x < x1; x += step) {
+          final a = ((x - card.left) * perPx + v0).floor();
+          final b = math.min(
+            ((x + step - card.left) * perPx + v0).floor(),
+            wave.length,
+          );
+          if (a >= b) continue;
+          var top = wave[a];
+          for (var i = a + 1; i < b; i++) {
+            if (wave[i] > top) top = wave[i];
+          }
+          bar(x, math.max(step, 1 / perPx), top);
+        }
+      }
+      canvas.drawPath(bars, Paint()..color = const Color(0xffeaeaea));
+    }
+    final fade = Rect.fromLTWH(card.left, card.top, 15 * h, h);
+    canvas.drawRect(
+      fade,
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [Color(0x8820124b), Color(0x00000000)],
+        ).createShader(fade),
+    );
   }
 
   // White frame stripes at alpha 16, half a frame wide, doubled until 10 device pixels wide.
@@ -909,7 +1109,9 @@ class _BarsPainter extends CustomPainter {
   }
 
   void _label(Canvas canvas, Layer l, Rect card) {
-    final text = l.label.isEmpty ? l.kind : l.label;
+    // An unnamed layer's bar has no label.
+    final text = l.label;
+    if (text.isEmpty) return;
     final tp = TextPainter(
       text: TextSpan(
         text: text,
@@ -937,7 +1139,7 @@ class _BarsPainter extends CustomPainter {
     };
     if (times.isEmpty) return;
     final span = math.max(1, l.endMs - l.startMs);
-    final now = (ms - l.startMs) / span;
+    final now = (current - l.startMs) / span;
     final frame = fphs > 0 ? 100000 / fphs / span : 0;
     for (final t in times) {
       final here = selected && (t - now).abs() <= frame / 2;
@@ -951,7 +1153,7 @@ class _BarsPainter extends CustomPainter {
           _diamond,
           Paint()
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 4 / scale
+            ..strokeWidth = 4 * devicePixelRatio
             ..color = AmColors.accent,
         );
       }
@@ -963,7 +1165,8 @@ class _BarsPainter extends CustomPainter {
         _diamond,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = (selected ? 1 : 0.5) / scale
+          // KeyframeView sets the width before scaling the path down, so it shrinks with it.
+          ..strokeWidth = (selected ? 1 : 0.5) * devicePixelRatio
           ..color = selected ? const Color(0xff000000) : AmColors.w1,
       );
       canvas.restore();
@@ -974,6 +1177,7 @@ class _BarsPainter extends CustomPainter {
   bool shouldRepaint(_BarsPainter old) =>
       old.rows != rows ||
       old.ms != ms ||
+      old.current != current ||
       old.pps != pps ||
       old.scrollY != scrollY ||
       old.selected != selected ||
@@ -993,7 +1197,9 @@ class _RulerPainter extends CustomPainter {
     required this.bookmarks,
   });
 
-  final int ms, durationMs, fphs;
+  /// The scroll as a time: ticks and bookmarks move with it.
+  final double ms;
+  final int durationMs, fphs;
   final double pps;
   final List<int> bookmarks;
 
@@ -1015,12 +1221,11 @@ class _RulerPainter extends CustomPainter {
       final lastMs = math.min(durationMs + 1.0, ms + w / 2 * 1000 / pps);
       var f = (firstMs * fphs / 100000).floor() ~/ step * step;
       final paint = Paint()..color = _tickColor;
-      // TLM.dO: ticks sit at frame mid-times, measured from the playhead time rounded to a
-      // frame, so they do not drift while scrubbing within a frame.
-      final rounded = ((ms * fphs / 100000).round() * 100000 / fphs).floor();
+      // TLM.dO: ticks sit at frame mid-times, placed from the time rounded to a frame plus
+      // the scroll's offset from it (diff), which is the scroll itself.
       for (; f * 100000 / fphs <= lastMs; f += step) {
         final t = ((f * 100000 + 50000) / fphs).floor();
-        final x = (t - rounded) * pps / 1000 + w / 2;
+        final x = (t - ms) * pps / 1000 + w / 2;
         final h = f * 100 % fphs == 0
             ? 18.0
             : f * 100 % (fphs ~/ 2) == 0
@@ -1033,11 +1238,11 @@ class _RulerPainter extends CustomPainter {
     // on the playhead's frame. Appearance 0 is amTimeBookmark1, the only one AM creates.
     if (fphs > 0) {
       int mid(int t) => ((t * fphs ~/ 100000) * 100000 + 50000) ~/ fphs;
-      final rounded = mid(ms);
+      final rounded = mid(ms.round());
       for (final b in bookmarks) {
         // Like the ticks, AM draws no bookmark after the end, though a ruler tap reaches it.
         if (b > durationMs) continue;
-        final x = (mid(b) - rounded) * pps / 1000 + w / 2;
+        final x = (mid(b) - ms) * pps / 1000 + w / 2;
         if (x < -4 || x > w + 4) continue;
         canvas.drawRect(
           Rect.fromLTRB(x - 0.5, 0, x + 0.5, _rulerHeight),
@@ -1069,4 +1274,109 @@ class _RulerPainter extends CustomPainter {
       old.pps != pps ||
       old.durationMs != durationMs ||
       old.bookmarks != bookmarks;
+}
+
+/// The pictures and waveforms the timeline's bars draw, loaded one at a time as AM's single
+/// thumbnail thread does, and held while the editor is open. Video pictures wait while the
+/// preview plays and start again a second after it stops (`RBR.QR`).
+class TimelineMedia extends ChangeNotifier {
+  TimelineMedia({required this.thumb, required this.peaks});
+
+  /// The picture of media `uri` at media time `ms` (a video) or the whole image.
+  final Future<Frame?> Function(String uri, int ms, bool video) thumb;
+
+  /// The waveform of `uri`'s sound and whether it is all decoded.
+  final Future<(Int8List, bool)> Function(String uri) peaks;
+
+  final _tiles = <String, ui.Image?>{};
+  final _waves = <String, Int8List?>{};
+  final _queue = <(String, String, int, bool)>[];
+  bool _busy = false, _paused = false, _disposed = false;
+  Timer? _resume;
+
+  /// While true no video picture is loaded.
+  set playing(bool on) {
+    _resume?.cancel();
+    if (on) {
+      _paused = true;
+    } else if (_paused) {
+      _resume = Timer(const Duration(seconds: 1), () {
+        _paused = false;
+        _pump();
+      });
+    }
+  }
+
+  /// The picture for media time [ms] (`E3Y.D`: the middle of its second), null until loaded.
+  ui.Image? tile(String uri, int ms, {required bool video}) {
+    final key = video ? '$uri@${ms ~/ 1000}' : uri;
+    if (_tiles.containsKey(key)) return _tiles[key];
+    _tiles[key] = null;
+    _queue.add((key, uri, ms, video));
+    // Not from inside a paint.
+    scheduleMicrotask(_pump);
+    return null;
+  }
+
+  /// The waveform so far, 960 values a second; null until the first part is decoded.
+  Int8List? wave(String uri) {
+    if (_waves.containsKey(uri)) return _waves[uri];
+    _waves[uri] = null;
+    _loadWave(uri);
+    return null;
+  }
+
+  Future<void> _loadWave(String uri) async {
+    while (!_disposed) {
+      final (Int8List, bool) got;
+      try {
+        got = await peaks(uri);
+      } catch (_) {
+        return;
+      }
+      if (_disposed) return;
+      _waves[uri] = got.$1;
+      notifyListeners();
+      if (got.$2) return;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+  }
+
+  Future<void> _pump() async {
+    if (_busy) return;
+    _busy = true;
+    try {
+      while (!_disposed && _queue.isNotEmpty) {
+        // Images load while playing; videos wait.
+        final i = _paused ? _queue.indexWhere((q) => !q.$4) : _queue.length - 1;
+        if (i < 0) break;
+        // The newest first: what the timeline shows now.
+        final (key, uri, ms, video) = _queue.removeAt(i);
+        ui.Image? img;
+        try {
+          img = await (await thumb(uri, ms, video))?.toImage();
+        } catch (_) {
+          // The bar keeps its gradient.
+        }
+        if (_disposed) {
+          img?.dispose();
+          break;
+        }
+        _tiles[key] = img;
+        if (img != null) notifyListeners();
+      }
+    } finally {
+      _busy = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _resume?.cancel();
+    for (final t in _tiles.values) {
+      t?.dispose();
+    }
+    super.dispose();
+  }
 }

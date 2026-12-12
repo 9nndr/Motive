@@ -71,6 +71,11 @@ impl Decoder {
     pub fn frame(&mut self, pts: i64) -> Option<Planes> {
         frame(&self.0, pts)
     }
+
+    /// `pts` itself: ffmpeg is not asked for sync frames.
+    pub fn key_at(&self, pts: i64) -> i64 {
+        pts
+    }
 }
 
 /// The frame presented at `pts` µs, turned as the file says.

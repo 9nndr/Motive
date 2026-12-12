@@ -1,6 +1,9 @@
 // The bars of AM's edit screen, after res/layout/activity_edit_navbar.xml and
 // activity_edit_playbar.xml.
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show Ticker;
 
 import 'am_ui.dart';
 
@@ -219,9 +222,13 @@ class AmPlayBar extends StatelessWidget {
     required this.copyPaste,
     required this.previewOpen,
     required this.onPreviewModes,
+    this.level,
   });
 
   final bool playing;
+
+  /// The level of the sound heard now, for the meter along the bar's foot.
+  final double Function()? level;
 
   /// AM's loop play, switched by a long press on Play while stopped.
   final bool looping;
@@ -239,48 +246,162 @@ class AmPlayBar extends StatelessWidget {
     Widget cell(String icon, String tip, VoidCallback? f) => Expanded(
       child: AmIconButton(icon: icon, tooltip: tip, onPressed: f),
     );
+    final row = Row(
+      children: [
+        cell('ic_edit_undo', 'Undo', onUndo),
+        cell('ic_edit_redo', 'Redo', onRedo),
+        cell('ic_edit_prevframe', 'Previous frame', onPrevFrame),
+        // EditActivity swaps the layout's ac_ic_play for these as soon as it starts.
+        Expanded(
+          child: AmIconButton(
+            icon: switch ((playing, looping)) {
+              (true, true) => 'ic_autoreplay_pause',
+              (true, false) => 'ic_pause_white_24dp',
+              (false, true) => 'ac_ic_play_repeat',
+              (false, false) => 'ic_play_arrow_white_24dp',
+            },
+            tooltip: playing ? 'Pause (Space)' : 'Play (Space)',
+            onPressed: onPlay,
+            onLongPress: playing ? null : onToggleLoop,
+          ),
+        ),
+        cell('ic_edit_nextframe', 'Next frame', onNextFrame),
+        Expanded(
+          child: Builder(
+            builder: (anchor) => AmIconButton(
+              icon: 'ic_layer_copy_paste_menu',
+              tooltip: 'Copy and paste',
+              onPressed: () => copyPaste(anchor),
+            ),
+          ),
+        ),
+        Expanded(
+          child: AmIconButton(
+            icon: previewOpen
+                ? 'ic_viewmode_panel_open'
+                : 'ic_viewmode_panel_close',
+            tooltip: 'Preview modes',
+            onPressed: onPreviewModes,
+          ),
+        ),
+      ],
+    );
     return SizedBox(
       height: 46,
-      child: Row(
+      child: Stack(
         children: [
-          cell('ic_edit_undo', 'Undo', onUndo),
-          cell('ic_edit_redo', 'Redo', onRedo),
-          cell('ic_edit_prevframe', 'Previous frame', onPrevFrame),
-          // EditActivity swaps the layout's ac_ic_play for these as soon as it starts.
-          Expanded(
-            child: AmIconButton(
-              icon: switch ((playing, looping)) {
-                (true, true) => 'ic_autoreplay_pause',
-                (true, false) => 'ic_pause_white_24dp',
-                (false, true) => 'ac_ic_play_repeat',
-                (false, false) => 'ic_play_arrow_white_24dp',
-              },
-              tooltip: playing ? 'Pause (Space)' : 'Play (Space)',
-              onPressed: onPlay,
-              onLongPress: playing ? null : onToggleLoop,
+          if (level case final l?)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 2,
+              child: AmLevelMeter(playing: playing, level: l),
             ),
-          ),
-          cell('ic_edit_nextframe', 'Next frame', onNextFrame),
-          Expanded(
-            child: Builder(
-              builder: (anchor) => AmIconButton(
-                icon: 'ic_layer_copy_paste_menu',
-                tooltip: 'Copy and paste',
-                onPressed: () => copyPaste(anchor),
-              ),
-            ),
-          ),
-          Expanded(
-            child: AmIconButton(
-              icon: previewOpen
-                  ? 'ic_viewmode_panel_open'
-                  : 'ic_viewmode_panel_close',
-              tooltip: 'Preview modes',
-              onPressed: onPreviewModes,
-            ),
-          ),
+          row,
         ],
       ),
     );
   }
+}
+
+/// LevelMeterView under the play bar: from the middle out, green to yellow to red, the level
+/// as a 1 dp line and the held peak behind it at 30%; all red and 2 dp high when it clips.
+/// The peak holds 200 ms and falls to nothing over 800 ms (`EditActivity.tvH`).
+class AmLevelMeter extends StatefulWidget {
+  const AmLevelMeter({super.key, required this.playing, required this.level});
+
+  final bool playing;
+  final double Function() level;
+
+  @override
+  State<AmLevelMeter> createState() => _AmLevelMeterState();
+}
+
+class _AmLevelMeterState extends State<AmLevelMeter>
+    with SingleTickerProviderStateMixin {
+  late final Ticker _ticker;
+  final _now = ValueNotifier((0.0, 0.0));
+  double _peak = 0;
+  Duration _peakAt = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker(_tick);
+    if (widget.playing) _ticker.start();
+  }
+
+  @override
+  void didUpdateWidget(AmLevelMeter old) {
+    super.didUpdateWidget(old);
+    if (widget.playing && !_ticker.isActive) {
+      _peak = 0;
+      _ticker.start();
+    }
+  }
+
+  void _tick(Duration t) {
+    final level = widget.playing ? widget.level() : 0.0;
+    final since = (t - _peakAt).inMilliseconds;
+    var held = math.pow(1 - ((since - 200) / 800).clamp(0.0, 1.0), 0.3) * _peak;
+    if (level > held) {
+      _peak = held = level;
+      _peakAt = t;
+    }
+    _now.value = (level, held.toDouble());
+    // Stopped and the peak gone: nothing left to draw.
+    if (!widget.playing && held <= 0) _ticker.stop();
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    _now.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: CustomPaint(painter: _LevelPainter(_now), size: Size.infinite),
+  );
+}
+
+class _LevelPainter extends CustomPainter {
+  _LevelPainter(this.now) : super(repaint: now);
+  final ValueNotifier<(double, double)> now;
+
+  static const _red = Color(0xffff0000),
+      _yellow = Color(0xfff3c507),
+      _green = Color(0xff00ff36);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final (level, peak) = now.value;
+    final cx = size.width / 2;
+    final shader = const LinearGradient(
+      colors: [_red, _yellow, _green, _green, _yellow, _red],
+      stops: [0, 0.2, 0.4, 0.6, 0.8, 1],
+    ).createShader(Offset.zero & size);
+    Rect line(double v) => Rect.fromLTRB(cx - cx * v, 0.5, cx + cx * v, 1.5);
+    if (peak > 0) {
+      canvas.drawRect(
+        line(peak),
+        Paint()
+          ..shader = shader
+          ..color = const Color(0x4d000000),
+      );
+    }
+    if (level >= 1) {
+      canvas.drawRect(
+        Rect.fromLTRB(cx - cx * level, 0, cx + cx * level, size.height),
+        Paint()..color = _red,
+      );
+    } else if (level > 0) {
+      canvas.drawRect(line(level), Paint()..shader = shader);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LevelPainter old) => false;
 }

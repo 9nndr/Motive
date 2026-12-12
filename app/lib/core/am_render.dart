@@ -161,6 +161,37 @@ final _play = _lib
       Pointer<Utf8> Function(Pointer<Void>, Int64),
       Pointer<Utf8> Function(Pointer<Void>, int)
     >('am_viewer_play');
+final _mediaThumb = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(
+        Pointer<Void>,
+        Pointer<Utf8>,
+        Int64,
+        Uint8,
+        Uint32,
+        Pointer<Uint8>,
+        Size,
+      ),
+      Pointer<Utf8> Function(
+        Pointer<Void>,
+        Pointer<Utf8>,
+        int,
+        int,
+        int,
+        Pointer<Uint8>,
+        int,
+      )
+    >('am_viewer_media_thumb');
+final _peaks = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Int8>, Size),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Int8>, int)
+    >('am_viewer_peaks');
+final _level = _lib
+    .lookupFunction<
+      Float Function(Pointer<Void>),
+      double Function(Pointer<Void>)
+    >('am_viewer_level');
 final _playMs = _lib
     .lookupFunction<Int64 Function(Pointer<Void>), int Function(Pointer<Void>)>(
       'am_viewer_play_ms',
@@ -350,6 +381,9 @@ class Layer {
       strokes = j['strokes'] as int? ?? 0,
       thumbnailMs = j['thumbnail_ms'] as int? ?? -1,
       retime = List<int>.from(j['retime'] as List? ?? const [0, 0]),
+      src = j['src'] as String?,
+      inMs = j['in_ms'] as int? ?? 0,
+      outMs = j['out_ms'] as int? ?? 0,
       sceneSize = List<int>.from(j['scene_size'] as List? ?? const [0, 0]);
   final List<int> path;
 
@@ -363,6 +397,10 @@ class Layer {
   /// in and out marks, on the group's own clock.
   final List<int> bookmarks, retime;
   final int thumbnailMs;
+
+  /// An audio layer's sound file (a uri); and the media trim, in and out, of audio and video.
+  final String? src;
+  final int inMs, outMs;
 
   /// A group scene's width and height.
   final List<int> sceneSize;
@@ -394,7 +432,8 @@ class Layer {
   final Map<String, dynamic> edges;
 
   /// Color & Fill: `type` (`none`, `color`, `gradient`, `media`, `intrinsic`), `gradient`
-  /// (`kind`, `start_color`, `end_color`, `start`, `end`), `media_mode` and `media` (a uri).
+  /// (`kind`, `start_color`, `end_color`, `start`, `end`), `media_mode`, `media` (a uri) and
+  /// `media_video` (the media is a video, not an image).
   final Map<String, dynamic> fill;
 
   /// The id of the layer this one is linked to, in the same list.
@@ -489,6 +528,68 @@ class Viewer {
 
   /// The timeline header's picture of the layer at [path], at most [max] px on its longer side,
   /// on a background isolate; null when the layer has no area.
+  /// A timeline tile of media [uri]: the picture of a video at media time [ms], or the whole
+  /// image, fitted inside [max] px; null when the file cannot be read.
+  Future<Frame?> mediaThumb(
+    String uri,
+    int ms, {
+    required bool video,
+    int max = 160,
+  }) {
+    final address = _address;
+    return Isolate.run(() {
+      final len = max * max * 4;
+      final buf = malloc<Uint8>(len);
+      final p = uri.toNativeUtf8();
+      try {
+        final j = _take(
+          _mediaThumb(
+            Pointer.fromAddress(address),
+            p,
+            ms,
+            video ? 1 : 0,
+            max,
+            buf,
+            len,
+          ),
+        );
+        final (w, h) = (j['width'] as int, j['height'] as int);
+        if (w == 0) return null;
+        return Frame(
+          Uint8List.fromList(buf.asTypedList(w * h * 4)),
+          w,
+          h,
+          const [],
+        );
+      } finally {
+        malloc.free(buf);
+        malloc.free(p);
+      }
+    });
+  }
+
+  /// The waveform of media [uri]'s sound, 960 values a second, and whether it is all decoded.
+  Future<(Int8List, bool)> peaks(String uri) {
+    final address = _address;
+    return Isolate.run(() {
+      // shortcut: three hours of sound at most.
+      const len = 960 * 3600 * 3;
+      final buf = malloc<Int8>(len);
+      final p = uri.toNativeUtf8();
+      try {
+        final j = _take(_peaks(Pointer.fromAddress(address), p, buf, len));
+        final n = j['count'] as int;
+        return (Int8List.fromList(buf.asTypedList(n)), j['done'] as bool);
+      } finally {
+        malloc.free(buf);
+        malloc.free(p);
+      }
+    });
+  }
+
+  /// The level of the sound heard now, 0 to 1 (over 1 when it clips); 0 when nothing plays.
+  double get level => _level(Pointer.fromAddress(_address));
+
   Future<Frame?> thumbnail(List<int> path, {int max = 256}) {
     final address = _address, text = jsonEncode(path);
     return Isolate.run(() {

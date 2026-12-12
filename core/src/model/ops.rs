@@ -1845,6 +1845,8 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                         MediaFillMode::Stretch => "stretch",
                     },
                     "media": e.fill_image.as_ref().or(e.fill_video.as_ref()),
+                    // `renderMediaFill`: the image wins over the video.
+                    "media_video": e.fill_image.is_none() && e.fill_video.is_some(),
                 });
                 props.insert("speed".into(), prop(&e.speed_map, t));
                 if kind == "audio" || e.fill_video.is_some() {
@@ -1923,6 +1925,9 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     "parent": e.parent,
                     "tag": e.tag,
                     "clipping_mask": e.clipping_mask,
+                    "src": e.src,
+                    "in_ms": e.in_time,
+                    "out_ms": e.out_time,
                 });
                 if let ElementKind::Shape { live, path, .. } = &e.kind {
                     v["live"] = live.is_some().into();

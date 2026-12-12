@@ -277,6 +277,13 @@ class _EditorPageState extends State<EditorPage>
   late final Ticker _ticker;
   int _playFrom = 0;
 
+  /// The timeline bars' pictures and waveforms.
+  late final _barMedia = TimelineMedia(
+    thumb: (uri, ms, video) =>
+        _call((v) => v.mediaThumb(uri, ms, video: video)),
+    peaks: (uri) => _call((v) => v.peaks(uri)),
+  );
+
   // The time asked for while a render runs; rendered when it finishes.
   int? _pending;
   bool _rendering = false;
@@ -350,6 +357,7 @@ class _EditorPageState extends State<EditorPage>
   @override
   void dispose() {
     _disposed = true;
+    _barMedia.dispose();
     _lifecycle.dispose();
     _ticker.dispose();
     _viewer
@@ -443,6 +451,7 @@ class _EditorPageState extends State<EditorPage>
   void _startPlay(int from) {
     _playFrom = from;
     _ticker.start();
+    _barMedia.playing = true;
     // Without sound (none in the project, or it failed) the ticker keeps the wall clock.
     _call((v) => v.play(_playFrom)).then((_) {
       if (!_disposed && !_playing) _viewer!.stop();
@@ -452,6 +461,7 @@ class _EditorPageState extends State<EditorPage>
 
   void _stopPlay() {
     _ticker.stop();
+    _barMedia.playing = false;
     _viewer?.stop();
   }
 
@@ -488,9 +498,13 @@ class _EditorPageState extends State<EditorPage>
   Future<void> _renderLoop(int ms) async {
     _rendering = true;
     int? next = ms;
+    // Seeks that came while a frame was drawn (a scrub) draw ahead as play does; the last
+    // one is drawn again plainly, so it shows and its layers are read.
+    var streamed = false;
     while (next != null && !_disposed) {
       _pending = null;
       final at = next;
+      final ahead = _playing || streamed;
       try {
         final (w, h) = _frameSize(_viewer!);
         final watch = Stopwatch()..start();
@@ -509,7 +523,7 @@ class _EditorPageState extends State<EditorPage>
             if (ok == true) _surfaceSize = (w, h);
           }
           if (_disposed) break;
-          skipped = await _call((v) => v.present(at, ahead: _playing));
+          skipped = await _call((v) => v.present(at, ahead: ahead));
         } else {
           final frame = await _call((v) => v.render(at, w: w, h: h));
           skipped = frame.skipped;
@@ -521,7 +535,7 @@ class _EditorPageState extends State<EditorPage>
           break;
         }
         if (_playing) _adapt(watch.elapsedMilliseconds);
-        final layers = _playing ? _layers : await _call((v) => v.layers(at));
+        final layers = ahead ? _layers : await _call((v) => v.layers(at));
         if (_disposed) {
           image?.dispose();
           break;
@@ -544,6 +558,9 @@ class _EditorPageState extends State<EditorPage>
         setState(() => _error = 'Could not render: $e');
       }
       next = _pending;
+      // Only the window draws ahead; the image path has nothing to flush.
+      streamed = next != null && _direct;
+      if (next == null && ahead && !_playing) next = at;
     }
     _rendering = false;
   }
@@ -2222,18 +2239,18 @@ class _EditorPageState extends State<EditorPage>
         if (!const {'audio', 'null', 'camera'}.contains(o.kind)) o,
     ];
     _multiBoxesBusy = true;
-    _call((v) => v.boundsAll([for (final o in picked) o.path], local))
-        .then((got) {
-          _multiBoxesBusy = false;
-          if (!mounted) return;
-          // This build fetches again if the key moved on meanwhile.
-          setState(
-            () => _multiBoxes = {
-              for (var i = 0; i < picked.length; i++)
-                picked[i].path.last: ?got[i],
-            },
-          );
-        }, onError: (Object _) => _multiBoxesBusy = false);
+    _call((v) => v.boundsAll([for (final o in picked) o.path], local)).then((
+      got,
+    ) {
+      _multiBoxesBusy = false;
+      if (!mounted) return;
+      // This build fetches again if the key moved on meanwhile.
+      setState(
+        () => _multiBoxes = {
+          for (var i = 0; i < picked.length; i++) picked[i].path.last: ?got[i],
+        },
+      );
+    }, onError: (Object _) => _multiBoxesBusy = false);
   }
 
   Offset _touchMoved = Offset.zero;
@@ -4261,6 +4278,7 @@ class _EditorPageState extends State<EditorPage>
             Expanded(child: _preview(v)),
             AmPlayBar(
               playing: _playing,
+              level: () => _viewer?.level ?? 0,
               looping: _looping,
               onToggleLoop: _toggleLoop,
               onUndo: _canUndo ? _undo : null,
@@ -4283,6 +4301,7 @@ class _EditorPageState extends State<EditorPage>
                 durationMs: math.max(1, v.durationMs - base),
                 fphs: v.fphs,
                 thumbs: _thumbs,
+                media: _barMedia,
                 bookmarks: _marks,
                 onToggleBookmark: _toggleBookmark,
                 onBookmarkMenu: _bookmarkMenu,

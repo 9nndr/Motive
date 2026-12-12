@@ -291,6 +291,72 @@ pub unsafe extern "C" fn am_viewer_thumbnail(viewer: *mut Viewer, path: *const c
     })
 }
 
+/// A timeline tile of media `uri`, straight RGBA in `rgba` (`len` >= max * max * 4 bytes): for a
+/// video (`video` 1) the picture AM shows for media time `ms`, fitted inside `max` px; for an
+/// image the whole image fitted inside `max` px. The JSON result has `width` and `height`, both 0
+/// when the file cannot be read. Takes the viewer's lock only to find the file.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `uri` is null or NUL-terminated;
+/// `rgba` is null or has `len` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_media_thumb(viewer: *mut Viewer, uri: *const c_char, ms: i64, video: u8, max: u32, rgba: *mut u8, len: usize) -> *mut c_char {
+    if viewer.is_null() || uri.is_null() || rgba.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let uri = unsafe { CStr::from_ptr(uri) }.to_string_lossy();
+    // SAFETY: guaranteed by the caller.
+    let file = unsafe { lock(viewer) }.renderer.media_file(&uri);
+    let value = catch_unwind(AssertUnwindSafe(|| {
+        let file = file?;
+        if video != 0 {
+            return crate::video::thumb(&file, ms, max as usize);
+        }
+        let decode = image::ImageReader::open(&file).ok()?.with_guessed_format().ok()?.decode().ok()?;
+        let small = decode.thumbnail(max, max).into_rgba8();
+        Some((small.width() as usize, small.height() as usize, small.into_raw()))
+    }));
+    to_c(match value {
+        Ok(None) => json!({ "ok": true, "width": 0, "height": 0 }),
+        Ok(Some((w, h, px))) if px.len() <= len => {
+            // SAFETY: `rgba` has `len` writable bytes, at least the picture's size.
+            unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), rgba, px.len()) };
+            json!({ "ok": true, "width": w, "height": h })
+        }
+        Ok(Some(_)) => error("buffer too small"),
+        Err(_) => error("internal error"),
+    })
+}
+
+/// The waveform of the sound of media `uri` (`audio::peaks`): `count` values written to `out`
+/// (at most `len`), and `done` false while the file is still being decoded.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `uri` is null or NUL-terminated;
+/// `out` is null or has `len` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_peaks(viewer: *mut Viewer, uri: *const c_char, out: *mut i8, len: usize) -> *mut c_char {
+    if viewer.is_null() || uri.is_null() || out.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let uri = unsafe { CStr::from_ptr(uri) }.to_string_lossy();
+    // SAFETY: guaranteed by the caller.
+    let file = unsafe { lock(viewer) }.renderer.media_file(&uri);
+    let value = catch_unwind(AssertUnwindSafe(|| crate::audio::peaks(&file?)));
+    to_c(match value {
+        Ok(None) => json!({ "ok": true, "count": 0, "done": true }),
+        Ok(Some((peaks, done))) => {
+            let n = peaks.len().min(len);
+            // SAFETY: `out` has `len` writable bytes, at least `n`.
+            unsafe { std::ptr::copy_nonoverlapping(peaks.as_ptr(), out, n) };
+            json!({ "ok": true, "count": n, "done": done && n == peaks.len() })
+        }
+        Err(_) => error("internal error"),
+    })
+}
+
 /// The bounds of the layer at `path` (a JSON array of ids) at `t_ms`, as AM's `boundsAtTime`
 /// gives them: `bounds` is `[left, top, right, bottom]` in the scene holding the layer.
 ///
@@ -665,6 +731,20 @@ pub unsafe extern "C" fn am_viewer_play_ms(viewer: *mut Viewer) -> i64 {
     // SAFETY: guaranteed by the caller.
     let sound = unsafe { &*viewer }.1.lock().unwrap_or_else(|e| e.into_inner());
     sound.as_ref().and_then(|p| p.ms()).unwrap_or(-1)
+}
+
+/// The level of the sound heard now (`Playback::level`), 0 when nothing plays.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_level(viewer: *mut Viewer) -> f32 {
+    if viewer.is_null() {
+        return 0.0;
+    }
+    // SAFETY: guaranteed by the caller.
+    let sound = unsafe { &*viewer }.1.lock().unwrap_or_else(|e| e.into_inner());
+    sound.as_ref().map_or(0.0, |p| p.level())
 }
 
 /// Stops the project's sound.
