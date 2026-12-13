@@ -2946,8 +2946,17 @@ class _EditorPageState extends State<EditorPage>
     final int xmlBytes;
     final Map<String, Object?> saved;
     int? free;
+    var mediaBytes = 0;
     try {
       xmlBytes = utf8.encode(await _call((v) => v.save())).length;
+      // The media are links to pooled files; their length is the file's.
+      if (widget.mediaDir case final m? when Directory(m).existsSync()) {
+        for (final e in Directory(m).listSync()) {
+          mediaBytes += File(e.path).existsSync()
+              ? File(e.path).lengthSync()
+              : 0;
+        }
+      }
       saved = await loadExportSettings();
       if (Platform.isAndroid) {
         free = await _media.invokeMethod<int>('freeSpace');
@@ -2972,6 +2981,7 @@ class _EditorPageState extends State<EditorPage>
           durationMs: v.durationMs,
           estimate: v.exportEstimate,
           xmlBytes: xmlBytes,
+          packageBytes: xmlBytes + mediaBytes,
           freeSpace: free,
           saved: saved,
           range: _exportRange,
@@ -2996,6 +3006,8 @@ class _EditorPageState extends State<EditorPage>
         await _exportRender(kind, options);
       case ExportXml():
         await _save();
+      case ExportPackage():
+        await _exportPackage();
       case ExportFrame():
         await _exportFrame();
       case null:
@@ -3090,7 +3102,7 @@ class _EditorPageState extends State<EditorPage>
             });
             return switch (mime) {
               'video/mp4' => 'Movies/Motive',
-              'application/zip' => 'Download/Motive',
+              'application/zip' || amprojMime => 'Download/Motive',
               _ => 'Pictures/Motive',
             };
           },
@@ -3110,13 +3122,59 @@ class _EditorPageState extends State<EditorPage>
                 )
               : _media.invokeMethod<void>('share', {
                   'path': file.path,
-                  'mime': mime,
+                  // AM's importer takes a package only as application/zip.
+                  'mime': mime == amprojMime ? 'application/zip' : mime,
                 }),
         ),
       ),
     );
     // Renders stay for the re-export cache (_cachedExport).
     if (mime == 'image/png' && file.existsSync()) file.deleteSync();
+  }
+
+  /// The project and its media as an AM project package (`.amproj`), which AM imports.
+  Future<void> _exportPackage() async {
+    final File file;
+    try {
+      final xml = await _call((v) => v.save());
+      final dir = await _exportDir('package');
+      file = File('${dir.path}/${_baseName.replaceAll('/', '_')}.amproj');
+      // A project with no media folder yet packs an empty one.
+      final media =
+          widget.mediaDir ??
+          (await Directory('${dir.path}/none').create()).path;
+      await writePackage(
+        xml,
+        media,
+        file.path,
+        gallery: await _galleryCopies(xml, media),
+      );
+    } catch (e) {
+      _message('Could not export the project package: $e');
+      return;
+    }
+    if (mounted) await _showResult(file, mime: amprojMime);
+  }
+
+  /// Gallery copies of the media [xml] names, by file name. AM's share import reads only a
+  /// package's XML, so on the phone the XML names these copies, which AM opens itself.
+  Future<Map<String, String>> _galleryCopies(String xml, String media) async {
+    if (!Platform.isAndroid) return const {};
+    final copies = <String, String>{};
+    for (final f in Directory(media).listSync().whereType<File>()) {
+      final name = f.uri.pathSegments.last;
+      final mime = mediaMime(name);
+      if (mime == null ||
+          !(xml.contains('amproj:$name"') || xml.contains('am:$name"'))) {
+        continue;
+      }
+      final uri = await _media.invokeMethod<String>('galleryCopy', {
+        'path': f.path,
+        'mime': mime,
+      });
+      if (uri != null) copies[name] = uri;
+    }
+    return copies;
   }
 
   /// The frame at the playhead, at the scene's size, as PNG.

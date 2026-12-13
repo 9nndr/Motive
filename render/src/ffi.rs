@@ -262,6 +262,32 @@ pub unsafe extern "C" fn am_backup(dir: *const c_char, out: *const c_char, write
     })
 }
 
+/// Writes the project `xml` with the media it names from `media` as an AM project package at
+/// `out` ([`crate::package::write`]); answers `{ok, files}`. `device` is null or a JSON object of
+/// entry names to their gallery copies.
+///
+/// # Safety
+/// `xml` and `device` are null or NUL-terminated UTF-8; `media` and `out` are null or
+/// NUL-terminated paths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_package(xml: *const c_char, media: *const c_char, out: *const c_char, device: *const c_char) -> *mut c_char {
+    // SAFETY: guaranteed by the caller.
+    let text = |p: *const c_char| (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
+    let (Some(xml), Some(media), Some(out)) = (text(xml), unsafe { path(media) }, unsafe { path(out) }) else {
+        return to_c(error("null argument"));
+    };
+    let device: std::collections::HashMap<String, String> = match text(device).map(|d| serde_json::from_str(&d)) {
+        None => Default::default(),
+        Some(Ok(d)) => d,
+        Some(Err(e)) => return to_c(error(format!("gallery copies: {e}"))),
+    };
+    to_c(match catch_unwind(AssertUnwindSafe(|| crate::package::write(&xml, &media, &out, &device))) {
+        Ok(Ok(n)) => json!({ "ok": true, "files": n }),
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    })
+}
+
 /// Gives `to` the media file `from`, both linked to one copy in `pool` (a plain copy where links
 /// fail); see [`crate::media_store`].
 ///

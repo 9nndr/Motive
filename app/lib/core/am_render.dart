@@ -69,6 +69,21 @@ final _backup = _lib
       Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Uint8),
       Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, int)
     >('am_backup');
+final _package = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(
+        Pointer<Utf8>,
+        Pointer<Utf8>,
+        Pointer<Utf8>,
+        Pointer<Utf8>,
+      ),
+      Pointer<Utf8> Function(
+        Pointer<Utf8>,
+        Pointer<Utf8>,
+        Pointer<Utf8>,
+        Pointer<Utf8>,
+      )
+    >('am_package');
 final _render = _lib
     .lookupFunction<
       Pointer<Utf8> Function(
@@ -1101,6 +1116,30 @@ Future<int> backupZip(String from, String to, {required bool write}) =>
         malloc.free(t);
       }
     });
+
+/// An AM project package (`.amproj`, render/src/package.rs) at [to]: the project [xml] with the
+/// media it names from the folder [mediaDir]; the media count.
+/// [gallery] maps media file names to their copies in the phone's gallery, which the package's
+/// XML names for AM.
+Future<int> writePackage(
+  String xml,
+  String mediaDir,
+  String to, {
+  Map<String, String> gallery = const {},
+}) => Isolate.run(() {
+  final x = xml.toNativeUtf8();
+  final m = mediaDir.toNativeUtf8();
+  final t = to.toNativeUtf8();
+  final g = jsonEncode(gallery).toNativeUtf8();
+  try {
+    return _take(_package(x, m, t, g))['files'] as int;
+  } finally {
+    malloc.free(x);
+    malloc.free(m);
+    malloc.free(t);
+    malloc.free(g);
+  }
+});
 
 /// Copies the bundled AM effect and shape XML and text fonts to a folder the renderer can read,
 /// once per set of files, and returns that folder.

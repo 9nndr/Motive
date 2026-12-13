@@ -105,6 +105,14 @@ class MainActivity : FlutterActivity() {
                 }
                     .onSuccess { result.success(it) }
                     .onFailure { result.error("save", it.message, null) }
+                "galleryCopy" -> {
+                    val path = call.argument<String>("path")!!
+                    val mime = call.argument<String>("mime")!!
+                    io.execute {
+                        val r = runCatching { galleryCopy(path, mime) }
+                        main.post { r.fold({ result.success(it) }, { result.error("gallery", it.message, null) }) }
+                    }
+                }
                 "freeSpace" -> result.success(StatFs(filesDir.path).availableBytes)
                 // AM's SceneExporterKt.isEncoderSupported: an H.265 encoder takes this frame size.
                 "hevcEncoder" -> result.success(
@@ -174,8 +182,8 @@ class MainActivity : FlutterActivity() {
         producer = null
     }
 
-    /// Copies an exported video into Movies/Motive, or an image into Pictures/Motive, and returns
-    /// its content URI.
+    /// Copies an exported video into Movies/Motive, an image into Pictures/Motive or a sound into
+    /// Music/Motive, and returns its content URI.
     // shortcut: needs Android 10 (RELATIVE_PATH); older phones would need WRITE_EXTERNAL_STORAGE.
     private fun saveMedia(path: String, name: String, mime: String): String {
         check(Build.VERSION.SDK_INT >= 29) { "saving to the gallery needs Android 10" }
@@ -183,6 +191,7 @@ class MainActivity : FlutterActivity() {
         val (folder, collection) = when {
             mime.startsWith("image/") -> "Pictures/Motive" to MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             mime.startsWith("video/") -> "Movies/Motive" to MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            mime.startsWith("audio/") -> "Music/Motive" to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
             else -> "Download/Motive" to MediaStore.Downloads.EXTERNAL_CONTENT_URI
         }
         val values = ContentValues().apply {
@@ -202,11 +211,34 @@ class MainActivity : FlutterActivity() {
         return uri.toString()
     }
 
+    /// A gallery copy of a project's media file for AM, reused while one of the same name and size
+    /// is there. Pooled media are named by their content (`media_store.rs`), so equal files share
+    /// one copy across projects and exports.
+    private fun galleryCopy(path: String, mime: String): String {
+        val file = File(path)
+        val pooled = file.canonicalFile
+        val name = if (Regex("[0-9a-f]{16}-\\d+.*").matches(pooled.name)) pooled.name else "${file.length()}-${file.name}"
+        val collection = when {
+            mime.startsWith("image/") -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            mime.startsWith("video/") -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            else -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+        contentResolver.query(
+            collection,
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.SIZE} = ?",
+            arrayOf(name, file.length().toString()),
+            null,
+        )?.use { if (it.moveToFirst()) return android.content.ContentUris.withAppendedId(collection, it.getLong(0)).toString() }
+        return saveMedia(path, name, mime)
+    }
+
     /// Opens the system share sheet for an exported file in cache/export.
     private fun share(path: String, mime: String) {
         val uri = FileProvider.getUriForFile(this, "$packageName.files", File(path))
         val send = Intent(Intent.ACTION_SEND).apply {
-            type = mime
+            // The URI as data too: AM lists itself for a package only by its .amproj ending.
+            setDataAndType(uri, mime)
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

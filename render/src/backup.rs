@@ -45,7 +45,7 @@ const LINKS: &str = "motive-links.txt";
 // shortcut: no zip64, so a backup stops at 4 GB or 65535 files; add zip64 when one gets that big.
 pub fn write(dir: &Path, out: &Path) -> Result<usize, String> {
     let all = files(dir).map_err(|e| e.to_string())?;
-    let (mut names, mut links, mut first) = (Vec::new(), String::new(), std::collections::HashMap::new());
+    let (mut names, mut links, mut first) = (Vec::<String>::new(), String::new(), std::collections::HashMap::new());
     for name in &all {
         let real = std::fs::canonicalize(dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
         match first.get(&real) {
@@ -56,32 +56,29 @@ pub fn write(dir: &Path, out: &Path) -> Result<usize, String> {
             }
         }
     }
+    let mut entries: Vec<(String, PathBuf)> = names.into_iter().map(|n| (n.clone(), dir.join(n))).collect();
     let links_file = (!links.is_empty()).then(|| out.with_extension("links"));
     if let Some(l) = &links_file {
         std::fs::write(l, &links).map_err(|e| e.to_string())?;
-        names.push(LINKS.into());
+        entries.push((LINKS.into(), l.clone()));
     }
-    let written = write_entries(dir, &names, links_file.as_deref(), out);
+    let written = write_entries(&entries, out);
     if let Some(l) = &links_file {
         let _ = std::fs::remove_file(l);
     }
     written.map(|_| all.len())
 }
 
-/// Writes the files `names` under `dir` (the [`LINKS`] entry from `links`) into the zip `out`.
-fn write_entries(dir: &Path, names: &[String], links: Option<&Path>, out: &Path) -> Result<(), String> {
-    if names.len() > u16::MAX as usize {
+/// Writes each (entry name, file) into the zip `out`, stored.
+pub(crate) fn write_entries(entries: &[(String, PathBuf)], out: &Path) -> Result<(), String> {
+    if entries.len() > u16::MAX as usize {
         return Err("too many files for one backup".into());
     }
     let too_big = || "the backup is over 4 GB, which Motive cannot write yet".to_string();
     let mut w = BufWriter::new(File::create(out).map_err(|e| format!("{}: {e}", out.display()))?);
     let (mut at, mut dir_rec) = (0u64, Vec::new());
-    for name in names {
-        let path = match links {
-            Some(l) if name == LINKS => l.to_path_buf(),
-            _ => dir.join(name),
-        };
-        let (crc, len) = crc_of(&path).map_err(|e| format!("{name}: {e}"))?;
+    for (name, path) in entries {
+        let (crc, len) = crc_of(path).map_err(|e| format!("{name}: {e}"))?;
         let len32 = u32::try_from(len).map_err(|_| too_big())?;
         let at32 = u32::try_from(at).map_err(|_| too_big())?;
         let mut h = Vec::with_capacity(30 + name.len());
@@ -94,7 +91,7 @@ fn write_entries(dir: &Path, names: &[String], links: Option<&Path>, out: &Path)
         h.extend([0, 0]);
         h.extend(name.as_bytes());
         w.write_all(&h).map_err(|e| e.to_string())?;
-        let copied = io::copy(&mut File::open(&path).map_err(|e| format!("{name}: {e}"))?.take(len), &mut w).map_err(|e| format!("{name}: {e}"))?;
+        let copied = io::copy(&mut File::open(path).map_err(|e| format!("{name}: {e}"))?.take(len), &mut w).map_err(|e| format!("{name}: {e}"))?;
         if copied != len {
             return Err(format!("{name} changed while it was saved"));
         }
@@ -110,7 +107,7 @@ fn write_entries(dir: &Path, names: &[String], links: Option<&Path>, out: &Path)
         at += h.len() as u64 + len;
     }
     let start = u32::try_from(at).map_err(|_| too_big())?;
-    let n = names.len() as u16;
+    let n = entries.len() as u16;
     let mut tail = Vec::new();
     tail.extend(0x0605_4b50u32.to_le_bytes());
     tail.extend([0; 4]);

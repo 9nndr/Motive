@@ -23,6 +23,9 @@ class ExportRender extends ExportChoice {
 
 class ExportXml extends ExportChoice {}
 
+/// An AM project package (`.amproj`): the project and its media in one file AM imports.
+class ExportPackage extends ExportChoice {}
+
 class ExportFrame extends ExportChoice {}
 
 enum ExportKind { video, gif, images }
@@ -147,10 +150,11 @@ abstract final class _C {
   static const note = Color(0xff6b6d76);
 }
 
-enum _Item { video, frame, images, gif, xml }
+enum _Item { video, frame, images, gif, package, xml }
 
 /// AM's Export & Share page (`QR.DU`, export_list_popup_frag), without its cloud items (Upload
-/// to Cloud, Project Package, the template switch), plus Motive's XML item and export range.
+/// to Cloud, the template switch), plus Motive's XML item and export range. AM uploads its
+/// Project Package to Alight Cloud; Motive's is the same file, saved or shared instead.
 /// Each item with an arrow has AM's settings page. Pops with an [ExportChoice].
 class ExportPage extends StatefulWidget {
   const ExportPage({
@@ -162,6 +166,7 @@ class ExportPage extends StatefulWidget {
     required this.durationMs,
     required this.estimate,
     required this.xmlBytes,
+    this.packageBytes,
     this.freeSpace,
     this.saved = const {},
     this.range,
@@ -180,6 +185,9 @@ class ExportPage extends StatefulWidget {
   /// `Viewer.exportEstimate`: `bytes` and `video_bitrate` for export options.
   final Map<String, dynamic> Function(Map<String, Object?> options) estimate;
   final int xmlBytes;
+
+  /// The project XML and its media files; null when not known.
+  final int? packageBytes;
 
   /// Free bytes on the phone; null where it is not known.
   final int? freeSpace;
@@ -292,6 +300,7 @@ class _ExportPageState extends State<ExportPage> {
 
   String _estimate(_Item item) => switch (item) {
     _Item.xml => sizeLabel(widget.xmlBytes),
+    _Item.package => sizeLabel(widget.packageBytes ?? widget.xmlBytes),
     _Item.frame => sizeLabel(widget.width * widget.height),
     _ => sizeLabel(widget.estimate(_options(item))['bytes'] as int),
   };
@@ -312,6 +321,11 @@ class _ExportPageState extends State<ExportPage> {
         return '';
       case _Item.xml:
         return 'for workflow integrations';
+      case _Item.package:
+        // AM opens a package's media from the gallery copies (_galleryCopies).
+        return Platform.isAndroid
+            ? '.amproj for Alight Motion; media are also copied to the gallery'
+            : '.amproj with all media';
     }
   }
 
@@ -366,6 +380,7 @@ class _ExportPageState extends State<ExportPage> {
   void _export() {
     final ExportChoice choice = switch (_item) {
       _Item.xml => ExportXml(),
+      _Item.package => ExportPackage(),
       _Item.frame => ExportFrame(),
       final i => ExportRender(_kind(i)!, _options(i)),
     };
@@ -542,6 +557,7 @@ class _ExportPageState extends State<ExportPage> {
             ),
             _option(_Item.images, 'ic_export_imagesequence', 'Image Sequence'),
             _option(_Item.gif, 'ic_export_gif', 'GIF'),
+            _option(_Item.package, 'ic_export_package', 'Project Package'),
             _option(_Item.xml, 'ic_export_xml', 'XML'),
           ],
         ),

@@ -9,6 +9,10 @@ import 'package:video_player/video_player.dart';
 
 import 'am_editor_bars.dart';
 import 'am_ui.dart';
+import 'export_page.dart' show sizeLabel;
+
+/// The type Motive gives an `.amproj`; AM takes any type for a file with that ending.
+const amprojMime = 'application/octet-stream';
 
 abstract final class _C {
   static const ht = Color(0xff1e2239);
@@ -28,7 +32,7 @@ class ExportResultPage extends StatefulWidget {
 
   final File file;
 
-  /// video/mp4 plays, application/zip (an image sequence) shows its frames one at a time,
+  /// video/mp4 plays, [amprojMime] (a project package) shows its name and size, application/zip (an image sequence) shows its frames one at a time,
   /// and anything else is shown as an image (a GIF animates).
   final String mime;
 
@@ -115,6 +119,7 @@ class _ExportResultPageState extends State<ExportResultPage> {
                       'video/mp4' => 'Share Video',
                       'image/gif' => 'Share Gif',
                       'application/zip' => 'Share Image Sequence',
+                      amprojMime => 'Share Project Package',
                       _ => 'Share',
                     },
                     style: const TextStyle(
@@ -131,6 +136,7 @@ class _ExportResultPageState extends State<ExportResultPage> {
                   child: switch (widget.mime) {
                     'video/mp4' => _videoPreview(),
                     'application/zip' => _ZipFrames(widget.file),
+                    amprojMime => _packagePreview(),
                     _ => _imagePreview(),
                   },
                 ),
@@ -196,6 +202,34 @@ class _ExportResultPageState extends State<ExportResultPage> {
       ),
     );
   }
+
+  Widget _packagePreview() => Center(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const AmIcon(
+          'ic_export_package',
+          width: 72,
+          height: 72,
+          color: AmColors.w1,
+        ),
+        const SizedBox(height: 16),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Text(
+            widget.file.uri.pathSegments.last,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 16, color: AmColors.w1),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          sizeLabel(widget.file.lengthSync()),
+          style: const TextStyle(fontSize: 14, color: AmColors.w1),
+        ),
+      ],
+    ),
+  );
 
   Widget _imagePreview() => Padding(
     padding: const EdgeInsets.all(20),

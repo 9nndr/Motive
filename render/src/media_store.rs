@@ -133,7 +133,7 @@ fn symlink(_: &Path, _: &Path) -> io::Result<()> {
 }
 
 /// FNV-1a over the file: a fixed hash, so pool names stay the same across builds.
-fn fnv(path: &Path) -> io::Result<u64> {
+pub(crate) fn fnv(path: &Path) -> io::Result<u64> {
     let mut f = File::open(path)?;
     let mut buf = vec![0; 1 << 16];
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
