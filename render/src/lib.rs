@@ -5,6 +5,7 @@
 //! in [`Frame::skipped`] instead of being drawn wrong without notice.
 
 pub mod audio;
+pub mod backup;
 pub mod beats;
 pub mod effects;
 pub mod export;

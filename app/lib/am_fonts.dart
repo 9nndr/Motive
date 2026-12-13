@@ -125,6 +125,10 @@ Future<Directory> _dir(String name) async {
   return d;
 }
 
+/// Where imported fonts (userfonts/) or downloaded ones (dlfonts/) are kept.
+Future<Directory> fontsFolder({required bool imported}) =>
+    _dir(imported ? 'userfonts' : 'dlfonts');
+
 /// Imported fonts (userfonts/): one family each, named after the file.
 Future<List<FontFamily>> importedFonts() async {
   final d = await _dir('userfonts');

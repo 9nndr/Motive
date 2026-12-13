@@ -150,6 +150,14 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(preview != null)
                 }
+                // Motive's settings links: the browser or the site's app opens them.
+                "openUrl" -> runCatching {
+                    val url = call.arguments as String
+                    require(url.startsWith("https://")) { "only https links open" }
+                    startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                }
+                    .onSuccess { result.success(null) }
+                    .onFailure { result.error("openUrl", it.message, null) }
                 "share" -> runCatching { share(call.argument<String>("path")!!, call.argument<String>("mime")!!) }
                     .onSuccess { result.success(null) }
                     .onFailure { result.error("share", it.message, null) }

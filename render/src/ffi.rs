@@ -243,6 +243,25 @@ pub unsafe extern "C" fn am_package_unpack(package: *const c_char, media: *const
     to_c(value)
 }
 
+/// Motive's backup: writes every file under the folder `dir` into the zip `out` when `write` is
+/// 1, else unpacks the zip `dir` into the folder `out` (`crate::backup`); `files` is the count.
+///
+/// # Safety
+/// `dir` and `out` are null or NUL-terminated paths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_backup(dir: *const c_char, out: *const c_char, write: u8) -> *mut c_char {
+    // SAFETY: guaranteed by the caller.
+    let (Some(dir), Some(out)) = (unsafe { path(dir) }, unsafe { path(out) }) else {
+        return to_c(error("null argument"));
+    };
+    let done = catch_unwind(|| if write != 0 { crate::backup::write(&dir, &out) } else { crate::backup::read(&dir, &out) });
+    to_c(match done {
+        Ok(Ok(n)) => json!({ "ok": true, "files": n }),
+        Ok(Err(e)) => error(e),
+        Err(_) => error("internal error"),
+    })
+}
+
 /// Gives `to` the media file `from`, both linked to one copy in `pool` (a plain copy where links
 /// fail); see [`crate::media_store`].
 ///

@@ -151,6 +151,21 @@ void main() {
     expect(find.byType(RawImage), findsNothing);
   });
 
+  testWidgets('a chip slides past the middle page without lighting it', (
+    t,
+  ) async {
+    await pump(t, FakeSource(() async => null), (b) async => sample(b));
+    Color? templates() => t.widget<Text>(find.text('Templates')).style?.color;
+    final grey = templates();
+    await t.tap(find.text('Elements'));
+    for (var i = 0; i < 25; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+      expect(templates(), grey, reason: 'frame $i');
+    }
+    await t.pumpAndSettle();
+    expect(t.widget<Text>(find.text('Elements')).style?.color, Colors.white);
+  });
+
   testWidgets('a package with two projects imports both', (t) async {
     final store = MemoryStore();
     final second = Uint8List.fromList('<scene title="two"/>'.codeUnits);

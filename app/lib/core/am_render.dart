@@ -64,6 +64,11 @@ final _mediaDedupe = _lib
       Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>),
       Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)
     >('am_media_dedupe');
+final _backup = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Uint8),
+      Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, int)
+    >('am_backup');
 final _render = _lib
     .lookupFunction<
       Pointer<Utf8> Function(
@@ -1082,6 +1087,20 @@ Future<int> dedupeMedia(String root, String pool) => Isolate.run(() {
     malloc.free(p);
   }
 });
+
+/// Motive's backup (render/src/backup.rs): every file under the folder [from] into the zip [to]
+/// when [write], else the zip [from] unpacked into the folder [to]; the file count.
+Future<int> backupZip(String from, String to, {required bool write}) =>
+    Isolate.run(() {
+      final f = from.toNativeUtf8();
+      final t = to.toNativeUtf8();
+      try {
+        return _take(_backup(f, t, write ? 1 : 0))['files'] as int;
+      } finally {
+        malloc.free(f);
+        malloc.free(t);
+      }
+    });
 
 /// Copies the bundled AM effect and shape XML and text fonts to a folder the renderer can read,
 /// once per set of files, and returns that folder.

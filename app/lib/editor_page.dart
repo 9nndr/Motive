@@ -32,6 +32,7 @@ import 'am_timeline.dart';
 import 'am_ui.dart';
 import 'new_project.dart';
 import 'project_stats.dart';
+import 'motive_settings.dart' show exportCount, logError;
 import 'export_page.dart';
 import 'media_import.dart';
 import 'export_result_page.dart';
@@ -400,6 +401,7 @@ class _EditorPageState extends State<EditorPage>
             }
           },
           onError: (Object e) {
+            logError('Editor: Could not open: $e');
             if (!_disposed) setState(() => _error = 'Could not open: $e');
           },
         );
@@ -2576,6 +2578,10 @@ class _EditorPageState extends State<EditorPage>
 
   /// AM's previewToast over the top of the preview; with no preview yet, the plain toast.
   void _message(String text) {
+    // The editor reports its failures as toasts that start so.
+    if (text.startsWith('Could not') || text.startsWith('Not ')) {
+      logError('Editor: $text');
+    }
     if (!mounted) return;
     if (_viewer == null) return showAmToast(context, text);
     setState(() {
@@ -3059,6 +3065,9 @@ class _EditorPageState extends State<EditorPage>
   /// sequence) only through Save.
   Future<void> _showResult(File file, {required String mime}) async {
     final name = file.uri.pathSegments.last;
+    exportCount.ready
+        .then((_) => exportCount.set(exportCount.value + 1))
+        .ignore();
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => ExportResultPage(

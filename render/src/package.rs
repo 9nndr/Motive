@@ -7,8 +7,8 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-struct Entry {
-    name: String,
+pub(crate) struct Entry {
+    pub(crate) name: String,
     method: u16,
     size: u64,
     offset: u64,
@@ -23,7 +23,7 @@ fn u32_at(b: &[u8], i: usize) -> u32 {
 }
 
 /// The central directory: Java's ZipOutputStream writes sizes only there, after each entry.
-fn entries(f: &mut File) -> Result<Vec<Entry>, String> {
+pub(crate) fn entries(f: &mut File) -> Result<Vec<Entry>, String> {
     let bad = |what: &str| format!("not a project package: {what}");
     let len = f.metadata().map_err(|e| e.to_string())?.len();
     // The end record is 22 bytes plus a comment of at most 65535.
@@ -58,7 +58,7 @@ fn entries(f: &mut File) -> Result<Vec<Entry>, String> {
 }
 
 /// The entry's bytes, at most its stated size.
-fn open<'a>(f: &'a mut File, e: &Entry) -> Result<Box<dyn Read + 'a>, String> {
+pub(crate) fn open<'a>(f: &'a mut File, e: &Entry) -> Result<Box<dyn Read + 'a>, String> {
     let mut head = [0; 30];
     f.seek(SeekFrom::Start(e.offset)).and_then(|_| f.read_exact(&mut head)).map_err(|err| err.to_string())?;
     if u32_at(&head, 0) != 0x0403_4b50 {

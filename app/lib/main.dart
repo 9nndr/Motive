@@ -14,6 +14,7 @@ import 'core/project_source.dart';
 import 'core/project_store.dart';
 import 'am_home.dart';
 import 'editor_page.dart';
+import 'motive_settings.dart' show installErrorLog, loadLanguage, appIndonesian;
 
 export 'am_home.dart'
     show
@@ -27,6 +28,9 @@ export 'am_home.dart'
         longDate;
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  installErrorLog();
+  loadLanguage().ignore();
   runApp(
     MotiveApp(
       source: FilePickerSource(),
@@ -105,37 +109,41 @@ class MotiveApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     // The editor is AM's dark edit screen; its dialogs and sheets follow this theme.
-    return MaterialApp(
-      title: 'Motive',
-      // A desk's mouse drags lists the way a finger does, as AM's screens expect.
-      scrollBehavior: const MaterialScrollBehavior().copyWith(
-        dragDevices: PointerDeviceKind.values.toSet(),
-      ),
-      theme: ThemeData(
-        brightness: Brightness.dark,
-        colorScheme: const ColorScheme.dark(
-          primary: AmColors.accent,
-          onPrimary: AmColors.a11,
-          surface: AmColors.a9,
-          onSurface: AmColors.w1,
+    // The language switch rebuilds every screen.
+    return ListenableBuilder(
+      listenable: appIndonesian,
+      builder: (context, _) => MaterialApp(
+        title: 'Motive',
+        // A desk's mouse drags lists the way a finger does, as AM's screens expect.
+        scrollBehavior: const MaterialScrollBehavior().copyWith(
+          dragDevices: PointerDeviceKind.values.toSet(),
         ),
-        scaffoldBackgroundColor: AmColors.a10,
-        pageTransitionsTheme: const PageTransitionsTheme(
-          builders: {
-            TargetPlatform.android: AmSlidePageTransitionsBuilder(),
-            TargetPlatform.iOS: AmSlidePageTransitionsBuilder(),
-            TargetPlatform.macOS: AmSlidePageTransitionsBuilder(),
-            TargetPlatform.windows: AmSlidePageTransitionsBuilder(),
-            TargetPlatform.linux: AmSlidePageTransitionsBuilder(),
-          },
+        theme: ThemeData(
+          brightness: Brightness.dark,
+          colorScheme: const ColorScheme.dark(
+            primary: AmColors.accent,
+            onPrimary: AmColors.a11,
+            surface: AmColors.a9,
+            onSurface: AmColors.w1,
+          ),
+          scaffoldBackgroundColor: AmColors.a10,
+          pageTransitionsTheme: const PageTransitionsTheme(
+            builders: {
+              TargetPlatform.android: AmSlidePageTransitionsBuilder(),
+              TargetPlatform.iOS: AmSlidePageTransitionsBuilder(),
+              TargetPlatform.macOS: AmSlidePageTransitionsBuilder(),
+              TargetPlatform.windows: AmSlidePageTransitionsBuilder(),
+              TargetPlatform.linux: AmSlidePageTransitionsBuilder(),
+            },
+          ),
         ),
-      ),
-      home: ProjectsPage(
-        source: source,
-        inspector: inspector,
-        store: store,
-        opener: opener,
-        thumbnailer: thumbnailer,
+        home: ProjectsPage(
+          source: source,
+          inspector: inspector,
+          store: store,
+          opener: opener,
+          thumbnailer: thumbnailer,
+        ),
       ),
     );
   }

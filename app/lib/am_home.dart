@@ -16,6 +16,7 @@ import 'core/project_store.dart';
 import 'editor_page.dart';
 import 'new_project.dart';
 import 'template_editor_page.dart';
+import 'motive_settings.dart';
 
 typedef Inspector = Future<Inspection> Function(Uint8List bytes);
 typedef Thumbnailer =
@@ -149,6 +150,9 @@ class _ProjectsPageState extends State<ProjectsPage> {
   // AM starts on Projects (1.6, Il()).
   var _tab = _Tab.projects;
   final _pager = PageController();
+
+  /// A chip tap's slide is running; the pages it passes must not light their chips.
+  bool _sliding = false;
   var _page = 0; // an index into _Kind
   final _selected = <_Entry>{};
   _Entry? _menuFor;
@@ -451,6 +455,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
   }
 
   void _fail(String message) {
+    logError('Home: $message');
     if (mounted) {
       setState(() {
         _busy = null;
@@ -551,7 +556,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
               TextButton(
                 onPressed: () => Navigator.of(c).pop(value),
                 style: TextButton.styleFrom(foregroundColor: _H.radio),
-                child: Text(label),
+                child: Text(tr(label)),
               ),
           ],
         ),
@@ -604,8 +609,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
-        title: const Text(
-          'Version History',
+        title: Text(
+          tr('Version History'),
           style: TextStyle(fontSize: 20, color: dark),
         ),
         content: versions.isEmpty
@@ -634,7 +639,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
           TextButton(
             onPressed: () => Navigator.of(c).pop(),
             style: TextButton.styleFrom(foregroundColor: _H.radio),
-            child: const Text('CLOSE'),
+            child: Text(tr('CLOSE')),
           ),
         ],
       ),
@@ -642,8 +647,10 @@ class _ProjectsPageState extends State<ProjectsPage> {
     if (pick == null ||
         !mounted ||
         !await _confirm(
-          'Restore this version?',
-          'The project as it is now stays in the history, so you can go back.',
+          tr('Restore this version?'),
+          tr(
+            'The project as it is now stays in the history, so you can go back.',
+          ),
           'RESTORE',
         )) {
       return;
@@ -707,16 +714,18 @@ class _ProjectsPageState extends State<ProjectsPage> {
     _sortOpen = false;
   });
 
-  void _showPage(int i) {
+  Future<void> _showPage(int i) async {
     setState(() {
       _page = i;
       _sortOpen = false;
     });
-    _pager.animateToPage(
+    _sliding = true;
+    await _pager.animateToPage(
       i,
       duration: const Duration(milliseconds: 300),
       curve: Curves.easeOut,
     );
+    _sliding = false;
   }
 
   List<_Entry> _sorted(Iterable<_Entry> es) {
@@ -764,7 +773,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
           child: Scaffold(
             key: _scaffold,
             backgroundColor: _H.background,
-            drawer: const _SettingsDrawer(),
+            drawer: _SettingsDrawer(store: widget.store, onRestored: _list),
             onDrawerChanged: (open) => setState(() => _drawerOpen = open),
             body: SafeArea(
               child: Stack(
@@ -917,10 +926,13 @@ class _ProjectsPageState extends State<ProjectsPage> {
                   physics: _selecting
                       ? const NeverScrollableScrollPhysics()
                       : null,
-                  onPageChanged: (i) => setState(() {
-                    _page = i;
-                    _sortOpen = false;
-                  }),
+                  onPageChanged: (i) {
+                    if (_sliding) return;
+                    setState(() {
+                      _page = i;
+                      _sortOpen = false;
+                    });
+                  },
                   children: [for (final k in _Kind.values) _listPage(k)],
                 ),
               ),
@@ -954,7 +966,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
             height: 24,
             child: Row(
               children: [
-                Expanded(child: Text(kind.title, style: _sg(18, _b, 24))),
+                Expanded(child: Text(tr(kind.title), style: _sg(18, _b, 24))),
                 InkWell(
                   onTap: _selecting
                       ? null
@@ -962,7 +974,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                   child: Row(
                     children: [
                       Text(
-                        byDate ? 'Sort by Date' : 'Sort by Name',
+                        tr(byDate ? 'Sort by Date' : 'Sort by Name'),
                         style: _sg(14, _r, 16),
                       ),
                       const SizedBox(width: 4),
@@ -1097,7 +1109,10 @@ class _ProjectsPageState extends State<ProjectsPage> {
                             child: Row(
                               children: [
                                 Expanded(
-                                  child: Text(label, style: _sg(16, _m, 20)),
+                                  child: Text(
+                                    tr(label),
+                                    style: _sg(16, _m, 20),
+                                  ),
                                 ),
                                 AmIcon(icon, width: 24, height: 24),
                               ],
@@ -1126,8 +1141,8 @@ String versionLabel(DateTime v, DateTime now) {
     now.month,
     now.day,
   ).difference(DateTime(v.year, v.month, v.day)).inDays;
-  if (days == 0) return 'Today $time';
-  if (days == 1) return 'Yesterday $time';
+  if (days == 0) return '${tr('Today')} $time';
+  if (days == 1) return '${tr('Yesterday')} $time';
   const months = [
     'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
@@ -1285,7 +1300,7 @@ class _TabBar extends StatelessWidget {
             AmIcon(t == tab ? on : off, width: 24, height: 24),
             const SizedBox(height: 8),
             Text(
-              label,
+              tr(label),
               maxLines: 1,
               style: _sg(12, _m, 16, color: const Color(0xff1f2239)),
             ),
@@ -1326,7 +1341,7 @@ class _TabBar extends StatelessWidget {
         Positioned(
           bottom: 32,
           child: Tooltip(
-            message: 'New project',
+            message: tr('New project'),
             child: GestureDetector(
               onTap: onCreate,
               child: Container(
@@ -1380,7 +1395,7 @@ class _SelectionBar extends StatelessWidget {
                   children: [
                     AmIcon(icon, width: 24, height: 24),
                     Text(
-                      label,
+                      tr(label),
                       maxLines: 1,
                       style: _sg(12, _m, 16, color: Colors.white),
                     ),
@@ -1415,7 +1430,7 @@ class _SubTabs extends StatelessWidget {
       spacing: 12,
       children: [
         for (final (i, label) in [
-          for (final k in _Kind.values) (k.index, k.chip),
+          for (final k in _Kind.values) (k.index, tr(k.chip)),
         ])
           Expanded(
             child: Container(
@@ -1497,7 +1512,7 @@ class _SortMenu extends StatelessWidget {
                 ),
                 child: Row(
                   children: [
-                    Text(label, style: _sg(16, _m, 20)),
+                    Text(tr(label), style: _sg(16, _m, 20)),
                     const Spacer(),
                     SizedBox.square(
                       dimension: 24,
@@ -2001,7 +2016,7 @@ class _UploadCard extends StatelessWidget {
         children: [
           const AmIcon('ic_xml_upload', width: 64, height: 64),
           const SizedBox(width: 10),
-          Expanded(child: Text('Import project', style: _sg(18, _b, 24))),
+          Expanded(child: Text(tr('Import project'), style: _sg(18, _b, 24))),
           TextButton(
             onPressed: onUpload,
             style: TextButton.styleFrom(
@@ -2012,7 +2027,7 @@ class _UploadCard extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 20),
               textStyle: _sg(18, _b, 24),
             ),
-            child: const Text('Import'),
+            child: Text(tr('Import')),
           ),
         ],
       ),
@@ -2075,7 +2090,12 @@ class _BodyText extends StatelessWidget {
 /// AM's drawer. Low Quality Preview, Demo Mode and Audio Resampling are left out until
 /// Motive has what they switch; the rest of AM's rows need its servers.
 class _SettingsDrawer extends StatefulWidget {
-  const _SettingsDrawer();
+  const _SettingsDrawer({required this.store, required this.onRestored});
+
+  final Future<ProjectStore> store;
+
+  /// Reads the project list again, after Restore added projects.
+  final VoidCallback onRestored;
 
   @override
   State<_SettingsDrawer> createState() => _SettingsDrawerState();
@@ -2108,6 +2128,103 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
     defaultLayerDuration.ready.then((_) => mounted ? setState(() {}) : null);
   }
 
+  /// A settings group row with a value box that opens a menu of [choices].
+  Widget _menuRow<T>(
+    String label,
+    String shown,
+    List<(T, String)> choices,
+    T current,
+    ValueChanged<T> onPick,
+  ) => Container(
+    height: 44,
+    padding: const EdgeInsets.symmetric(horizontal: 15),
+    decoration: BoxDecoration(
+      color: const Color(0xffeaeaec),
+      borderRadius: BorderRadius.circular(6),
+    ),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: Colors.black,
+            ),
+          ),
+        ),
+        Builder(
+          builder: (box) => Material(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(6),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () async {
+                final r = box.findRenderObject()! as RenderBox;
+                final at = r.localToGlobal(Offset.zero);
+                final picked = await showMenu<T>(
+                  context: context,
+                  color: Colors.white,
+                  position: RelativeRect.fromLTRB(
+                    at.dx,
+                    at.dy + r.size.height,
+                    at.dx + r.size.width,
+                    0,
+                  ),
+                  items: [
+                    for (final (v, text) in choices)
+                      CheckedPopupMenuItem(
+                        value: v,
+                        checked: v == current,
+                        child: Text(text),
+                      ),
+                  ],
+                );
+                if (picked != null) onPick(picked);
+              },
+              child: SizedBox(
+                width: 130,
+                height: 37,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          shown,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            color: Color(0xff1e2239),
+                          ),
+                        ),
+                      ),
+                      const AmIcon(
+                        'ac_dropdown_indicator',
+                        color: Color(0xff1e2239),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  /// Opens a page that works on the projects folder; the in-memory store of tests has none.
+  Future<void> _diskPage(
+    NavigatorState nav,
+    Widget Function(DiskProjectStore s) page,
+  ) async {
+    final s = await widget.store;
+    if (s is DiskProjectStore) {
+      await nav.push(MaterialPageRoute<void>(builder: (_) => page(s)));
+    }
+  }
+
   /// AM's settings group (round_rect6dp_nor_g1) with the Default Layer Duration row.
   Widget _durationRow() {
     final secs = defaultLayerDuration.value ~/ 1000;
@@ -2120,9 +2237,9 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
       ),
       child: Row(
         children: [
-          const Expanded(
+          Expanded(
             child: Text(
-              'Default Layer Duration',
+              tr('Default Layer Duration'),
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
@@ -2241,14 +2358,14 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
           padding: const EdgeInsets.symmetric(horizontal: 6),
           child: ListView(
             children: [
-              const Padding(
-                padding: EdgeInsets.only(left: 5, bottom: 10),
+              Padding(
+                padding: const EdgeInsets.only(left: 5, bottom: 10),
                 child: SizedBox(
                   height: 50,
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      'Settings',
+                      tr('Settings'),
                       style: TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w700,
@@ -2259,16 +2376,72 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
                 ),
               ),
               _durationRow(),
+              const SizedBox(height: 15),
+              _menuRow(
+                tr('Language'),
+                appIndonesian.value ? 'Indonesia' : 'English',
+                const [(false, 'English'), (true, 'Indonesia')],
+                appIndonesian.value,
+                setIndonesian,
+              ),
               _row(
                 context,
-                'About',
+                tr('Storage'),
+                () => _diskPage(nav, (s) => StoragePage(store: s)),
+              ),
+              _row(
+                context,
+                tr('Backup & Restore'),
+                () => _diskPage(
+                  nav,
+                  (s) => BackupPage(store: s, onRestored: widget.onRestored),
+                ),
+              ),
+              _row(
+                context,
+                tr('Fonts'),
+                () => nav.push(
+                  MaterialPageRoute<void>(builder: (_) => const FontsPage()),
+                ),
+              ),
+              _row(
+                context,
+                tr('Usage Stats'),
+                () => _diskPage(nav, (s) => UsageStatsPage(store: s)),
+              ),
+              _row(
+                context,
+                tr('Error Log'),
+                () => nav.push(
+                  MaterialPageRoute<void>(builder: (_) => const ErrorLogPage()),
+                ),
+              ),
+              _row(
+                context,
+                tr('Check for Updates'),
+                () => nav.push(
+                  MaterialPageRoute<void>(builder: (_) => const UpdatePage()),
+                ),
+              ),
+              _row(
+                context,
+                tr('Developer'),
+                () => nav.push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const DeveloperPage(),
+                  ),
+                ),
+              ),
+              _row(
+                context,
+                tr('About'),
                 () => nav.push(
                   MaterialPageRoute<void>(builder: (_) => const AboutPage()),
                 ),
               ),
               _row(
                 context,
-                'Open Source Libraries',
+                tr('Open Source Libraries'),
                 () => nav.push(
                   MaterialPageRoute<void>(
                     builder: (_) =>
@@ -2455,7 +2628,7 @@ class _ImportDialogState extends State<_ImportDialog> {
   Widget build(BuildContext context) => AlertDialog(
     backgroundColor: Colors.white,
     surfaceTintColor: Colors.transparent,
-    title: Text('Import project', style: _sg(20, _b, 26)),
+    title: Text(tr('Import project'), style: _sg(20, _b, 26)),
     content: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2493,7 +2666,7 @@ class _ImportDialogState extends State<_ImportDialog> {
       ),
       FilledButton(
         onPressed: _link.text.trim().isEmpty ? null : _go,
-        child: const Text('Import'),
+        child: Text(tr('Import')),
       ),
     ],
   );
