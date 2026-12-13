@@ -48,7 +48,18 @@ abstract interface class ProjectStore {
   Future<Uint8List?> thumbnail(StoredProject p);
 
   Future<void> keepThumbnail(StoredProject p, Uint8List png);
+
+  /// Motive's version history (not in AM): when each kept earlier copy of the project's XML
+  /// was taken, the newest first.
+  Future<List<DateTime>> versions(StoredProject p);
+
+  /// Puts the copy taken at [version] back, after keeping the current XML as a version too.
+  Future<void> restore(StoredProject p, DateTime version);
 }
+
+/// How often [DiskProjectStore.write] keeps the old XML, and how many copies it keeps.
+const versionEvery = Duration(minutes: 5);
+const versionsKept = 20;
 
 /// Projects as folders: `project.xml`, and `media/` when it came from a package.
 class DiskProjectStore implements ProjectStore {
@@ -74,6 +85,9 @@ class DiskProjectStore implements ProjectStore {
   Directory _dir(StoredProject p) => Directory('${root.path}/${p.id}');
   File _xml(String id) => File('${root.path}/$id/project.xml');
   File _thumb(String id) => File('${root.path}/$id/card.png');
+  Directory _versions(String id) => Directory('${root.path}/$id/versions');
+  File _version(String id, DateTime at) =>
+      File('${_versions(id).path}/${at.millisecondsSinceEpoch}.xml');
 
   // The folder may not exist yet: it is made when media is first added.
   StoredProject _project(String id) => StoredProject(
@@ -120,6 +134,11 @@ class DiskProjectStore implements ProjectStore {
   /// A crash midway leaves the old file whole.
   @override
   Future<void> write(StoredProject p, Uint8List bytes) async {
+    // Every edit saves; one copy per [versionEvery] keeps the history short and useful.
+    final last = (await versions(p)).firstOrNull;
+    if (last == null || DateTime.now().difference(last) >= versionEvery) {
+      await _keepVersion(p);
+    }
     final tmp = File('${_xml(p.id).path}.tmp');
     await tmp.writeAsBytes(bytes, flush: true);
     await tmp.rename(_xml(p.id).path);
@@ -137,6 +156,45 @@ class DiskProjectStore implements ProjectStore {
 
   @override
   Future<void> delete(StoredProject p) => _dir(p).delete(recursive: true);
+
+  @override
+  Future<List<DateTime>> versions(StoredProject p) async {
+    final dir = _versions(p.id);
+    if (!dir.existsSync()) return [];
+    final out = [
+      for (final f in dir.listSync().whereType<File>())
+        if (int.tryParse(f.uri.pathSegments.last.replaceAll('.xml', ''))
+            case final ms?)
+          DateTime.fromMillisecondsSinceEpoch(ms),
+    ]..sort((a, b) => b.compareTo(a));
+    return out;
+  }
+
+  @override
+  Future<void> restore(StoredProject p, DateTime version) async {
+    final bytes = await _version(p.id, version).readAsBytes();
+    await _keepVersion(p);
+    final tmp = File('${_xml(p.id).path}.tmp');
+    await tmp.writeAsBytes(bytes, flush: true);
+    await tmp.rename(_xml(p.id).path);
+    if (_thumb(p.id).existsSync()) await _thumb(p.id).delete();
+  }
+
+  /// Copies the current XML into `versions/` and drops the oldest past [versionsKept].
+  // shortcut: a version names media by its project path; media a later edit stopped using can
+  // be gone from the pool after a cleanup, and then shows as missing once restored.
+  Future<void> _keepVersion(StoredProject p) async {
+    if (!_xml(p.id).existsSync()) return;
+    await _versions(p.id).create(recursive: true);
+    var at = DateTime.now();
+    while (_version(p.id, at).existsSync()) {
+      at = at.add(const Duration(milliseconds: 1));
+    }
+    await _xml(p.id).copy(_version(p.id, at).path);
+    for (final old in (await versions(p)).skip(versionsKept)) {
+      await _version(p.id, old).delete();
+    }
+  }
 
   @override
   Future<StoredProject> duplicate(StoredProject p, Uint8List xml) async {

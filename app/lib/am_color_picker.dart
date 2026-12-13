@@ -1,11 +1,15 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'am_ui.dart';
+import 'core/am_render.dart' show Frame;
+import 'media_import.dart' show mediaMime, probeMedia;
 
 const _s10 = Color(0xff262a3c);
 const _p1 = Color(0xffc4c5cb);
@@ -1186,6 +1190,10 @@ class AmColorPickerPage extends StatefulWidget {
 
   final int color;
 
+  /// Motive's From Image (not in AM): reads a picture of the image, or of the video at [ms], at
+  /// [path]. The editor sets it while it has a renderer; null hides the button.
+  static Future<Frame?> Function(String path, int ms, bool video)? frames;
+
   /// Opens the picker; AM hands back the new color however it closes.
   static Future<int> open(BuildContext context, int color) async {
     await _wheelTab.ready;
@@ -1242,6 +1250,46 @@ class _AmColorPickerPageState extends State<AmColorPickerPage> {
 
   void _close() => Navigator.of(context).pop(_color);
 
+  /// Picks a photo or video, then a color off it; the color is taken and saved to the palette.
+  Future<void> _fromImage() async {
+    final frames = AmColorPickerPage.frames;
+    if (frames == null) return;
+    final messenger = ScaffoldMessenger.of(context);
+    void say(String m) => messenger.showSnackBar(SnackBar(content: Text(m)));
+    final String? path;
+    try {
+      path = (await FilePicker.pickFile(type: FileType.media))?.xFile.path;
+    } catch (e) {
+      say('Could not open the file picker: $e');
+      return;
+    }
+    if (path == null || !mounted) return;
+    final mime = mediaMime(path);
+    if (mime == null || mime.startsWith('audio/')) {
+      say('Not a photo or video Motive can read');
+      return;
+    }
+    final video = mime.startsWith('video/');
+    var ms = 0;
+    if (video) {
+      try {
+        ms = (await probeMedia(path, mime)).ms ?? 0;
+      } catch (
+        _
+      ) {} // Without a length the slider is left out; frame 0 still shows.
+    }
+    if (!mounted) return;
+    final c = await Navigator.of(context).push<int>(
+      MaterialPageRoute(
+        builder: (_) =>
+            _ImageSpoid(frame: (t) => frames(path!, t, video), lengthMs: ms),
+      ),
+    );
+    if (c == null || !mounted) return;
+    setState(() => _take(c));
+    if (!AmPalette.instance.colors.contains(c)) AmPalette.instance.add(c);
+  }
+
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: false,
@@ -1278,6 +1326,15 @@ class _AmColorPickerPageState extends State<AmColorPickerPage> {
                         () => _tab(false),
                         10,
                       ),
+                      if (AmColorPickerPage.frames != null)
+                        _tabButton(
+                          'From image',
+                          false,
+                          'ic_image_white_24dp',
+                          _fromImage,
+                          4,
+                          color: _p1,
+                        ),
                       _tabButton(
                         'Done',
                         false,
@@ -1775,4 +1832,208 @@ class _Bubble extends CustomPainter {
   @override
   bool shouldRepaint(_Bubble old) =>
       old.top != top || old.left != left || old.anchorWidth != anchorWidth;
+}
+
+/// The straight-alpha ARGB of [f]'s pixel at ([x], [y]), clamped inside it.
+int framePixel(Frame f, int x, int y) {
+  final i = (y.clamp(0, f.height - 1) * f.width + x.clamp(0, f.width - 1)) * 4;
+  final a = f.rgba[i + 3];
+  int ch(int v) => a == 0 ? 0 : (v * 255 / a).round().clamp(0, 255);
+  return a << 24 |
+      ch(f.rgba[i]) << 16 |
+      ch(f.rgba[i + 1]) << 8 |
+      ch(f.rgba[i + 2]);
+}
+
+/// From Image's page: the picture fitted on dark, a slider through a video, and a touch that
+/// picks the color under it; Done hands the color back.
+class _ImageSpoid extends StatefulWidget {
+  const _ImageSpoid({required this.frame, required this.lengthMs});
+
+  final Future<Frame?> Function(int ms) frame;
+  final int lengthMs;
+
+  @override
+  State<_ImageSpoid> createState() => _ImageSpoidState();
+}
+
+class _ImageSpoidState extends State<_ImageSpoid> {
+  Frame? _frame;
+  ui.Image? _image;
+  String? _error;
+  bool _loading = true;
+  double _ms = 0;
+  Offset? _at;
+  int? _color;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _image?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final f = await widget.frame(_ms.round());
+      if (f == null) throw 'cannot read this file';
+      final buf = await ui.ImmutableBuffer.fromUint8List(f.rgba);
+      final d = ui.ImageDescriptor.raw(
+        buf,
+        width: f.width,
+        height: f.height,
+        pixelFormat: ui.PixelFormat.rgba8888,
+      );
+      final image = (await (await d.instantiateCodec()).getNextFrame()).image;
+      d.dispose();
+      buf.dispose();
+      if (!mounted) return image.dispose();
+      setState(() {
+        _image?.dispose();
+        _image = image;
+        _frame = f;
+        _error = null;
+        _loading = false;
+        if (_at case final at?) {
+          _color = framePixel(f, at.dx.round(), at.dy.round());
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = 'Not read: $e';
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  /// [local], a point on the fitted picture of [box] size, as a pixel of the frame.
+  void _pick(Offset local, Size box) {
+    final f = _frame;
+    if (f == null) return;
+    final scale = math.min(box.width / f.width, box.height / f.height);
+    final ox = (box.width - f.width * scale) / 2;
+    final oy = (box.height - f.height * scale) / 2;
+    final px = Offset((local.dx - ox) / scale, (local.dy - oy) / scale);
+    setState(() {
+      _at = px;
+      _color = framePixel(f, px.dx.round(), px.dy.round());
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _color;
+    return Scaffold(
+      backgroundColor: _a12,
+      appBar: AppBar(
+        backgroundColor: AmColors.a11,
+        foregroundColor: AmColors.w1,
+        title: const Text('Tap a color', style: TextStyle(fontSize: 16)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(c),
+            child: const Text('DONE', style: TextStyle(color: AmColors.y1)),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: switch ((_image, _error)) {
+              (_, final String e) => Center(
+                child: Text(e, style: const TextStyle(color: AmColors.w1)),
+              ),
+              (null, _) => const Center(child: CircularProgressIndicator()),
+              (final ui.Image image, _) => LayoutBuilder(
+                builder: (context, box) => GestureDetector(
+                  onPanDown: (d) => _pick(d.localPosition, box.biggest),
+                  onPanUpdate: (d) => _pick(d.localPosition, box.biggest),
+                  child: CustomPaint(
+                    size: box.biggest,
+                    painter: _SpoidPainter(image, _at, c),
+                  ),
+                ),
+              ),
+            },
+          ),
+          if (widget.lengthMs > 0)
+            Slider(
+              value: _ms,
+              max: widget.lengthMs.toDouble(),
+              onChanged: (v) => setState(() => _ms = v),
+              onChangeEnd: (_) => _load(),
+            ),
+          Container(
+            height: 56,
+            color: AmColors.a11,
+            alignment: Alignment.center,
+            child: c == null
+                ? Text(
+                    _loading ? 'Reading...' : 'Touch the picture to pick',
+                    style: const TextStyle(color: AmColors.w1, fontSize: 14),
+                  )
+                : Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      amSwatch(c, 32, 5),
+                      const SizedBox(width: 12),
+                      Text(
+                        amColorText(c),
+                        style: const TextStyle(
+                          color: AmColors.w1,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The picture fitted and centered, and a ring in the picked color where it was picked.
+class _SpoidPainter extends CustomPainter {
+  _SpoidPainter(this.image, this.at, this.color);
+  final ui.Image image;
+  final Offset? at;
+  final int? color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = image.width.toDouble(), h = image.height.toDouble();
+    final scale = math.min(size.width / w, size.height / h);
+    final dst = Rect.fromCenter(
+      center: size.center(Offset.zero),
+      width: w * scale,
+      height: h * scale,
+    );
+    canvas.drawImageRect(image, Offset.zero & Size(w, h), dst, Paint());
+    if ((at, color) case (final p?, final c?)) {
+      final o = dst.topLeft + p * scale;
+      canvas
+        ..drawCircle(o, 22, Paint()..color = Color(c | 0xff000000))
+        ..drawCircle(
+          o,
+          22,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3
+            ..color = Colors.white,
+        );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SpoidPainter old) =>
+      old.image != image || old.at != at || old.color != color;
 }

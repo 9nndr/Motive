@@ -1,5 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
+
 import 'package:motive/am_color_picker.dart';
+import 'package:motive/core/am_render.dart' show Frame;
 
 void main() {
   test('color codes read and write as AM does', () {
@@ -18,5 +22,18 @@ void main() {
   test('ARGB ints and 0-1 RGBA lists round-trip', () {
     expect(amArgb([1, 0, 0.5, 1]), 0xffff0080);
     expect(amArgb(amRgba(0x80123456)), 0x80123456);
+  });
+
+  test('From Image reads straight colors out of premultiplied pixels', () {
+    // 2x1: opaque red, then half see-through white (premultiplied to 128).
+    final f = Frame(
+      Uint8List.fromList([255, 0, 0, 255, 128, 128, 128, 128]),
+      2,
+      1,
+      const [],
+    );
+    expect(framePixel(f, 0, 0), 0xffff0000);
+    expect(framePixel(f, 1, 0), 0x80ffffff);
+    expect(framePixel(f, 9, -3), 0x80ffffff, reason: 'clamped inside');
   });
 }

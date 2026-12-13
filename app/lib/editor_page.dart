@@ -31,6 +31,7 @@ import 'am_transform.dart';
 import 'am_timeline.dart';
 import 'am_ui.dart';
 import 'new_project.dart';
+import 'project_stats.dart';
 import 'export_page.dart';
 import 'media_import.dart';
 import 'export_result_page.dart';
@@ -386,6 +387,7 @@ class _EditorPageState extends State<EditorPage>
               return;
             }
             setState(() => _viewer = v);
+            AmColorPickerPage.frames = _pickerFrame;
             _show(0);
             _refreshThumbs();
             _readScene();
@@ -403,9 +405,16 @@ class _EditorPageState extends State<EditorPage>
         );
   }
 
+  /// The color picker's From Image picture, sharper than a timeline tile.
+  Future<Frame?> _pickerFrame(String path, int ms, bool video) =>
+      _call((v) => v.mediaThumb('file://$path', ms, video: video, max: 1280));
+
   @override
   void dispose() {
     _disposed = true;
+    if (AmColorPickerPage.frames == _pickerFrame) {
+      AmColorPickerPage.frames = null;
+    }
     _pauseEditTime();
     _barMedia.dispose();
     _lifecycle.dispose();
@@ -3494,48 +3503,18 @@ class _EditorPageState extends State<EditorPage>
         AmMenuItem(
           'ic_duplicate',
           count('Duplicate Layer', 'Duplicate %d Layers', n),
-          onTap: n == 0
-              ? null
-              : () => _edit({
-                  'op': 'batch',
-                  'ops': [
-                    for (final t in targets)
-                      {'op': 'duplicate', 'path': t.path},
-                  ],
-                }),
+          onTap: n == 0 ? null : () => _duplicateLayers(targets),
         ),
         AmMenuItem(
           n <= 1 ? 'ic_copy_style_layer' : 'ic_copy_layer',
           count('Copy Layer', 'Copy %d Layers', n),
           sub: n <= 1 ? '(including style)' : null,
-          onTap: n == 0
-              ? null
-              : () async {
-                  _clip = await _call(
-                    (v) => v.copy([for (final t in targets) t.path]),
-                  );
-                  _clipMedia = widget.mediaDir;
-                  _clipCount = n;
-                  _clipKind = n == 1 ? targets.single.kind : null;
-                  _message(n == 1 ? 'Layer copied' : '$n layers copied');
-                },
+          onTap: n == 0 ? null : () => _copyLayers(targets),
         ),
         AmMenuItem(
           'ic_paste',
           count('Paste Layer', 'Paste %d Layers', math.max(1, _clipCount)),
-          onTap: clip == null
-              ? null
-              : () async {
-                  await _bringClipMedia(clip);
-                  // The earliest copied layer starts at the playhead (ik action_paste_element).
-                  await _edit({
-                    'op': 'paste',
-                    'parent': parent,
-                    'xml': clip,
-                    'at_ms': _frameStart(_ms - _base(parent)),
-                  });
-                  if (mounted) setState(() => _multi = {});
-                },
+          onTap: clip == null ? null : () => _pasteLayers(parent),
         ),
         AmMenuItem(
           'ic_paste_style',
@@ -3558,6 +3537,36 @@ class _EditorPageState extends State<EditorPage>
       _scope.isEmpty ? _layers : _find(_scope)?.children ?? const [];
 
   /// The multi-selected layers, bottom first as the scene lists them.
+  void _duplicateLayers(List<Layer> targets) => _edit({
+    'op': 'batch',
+    'ops': [
+      for (final t in targets) {'op': 'duplicate', 'path': t.path},
+    ],
+  });
+
+  Future<void> _copyLayers(List<Layer> targets) async {
+    final n = targets.length;
+    _clip = await _call((v) => v.copy([for (final t in targets) t.path]));
+    _clipMedia = widget.mediaDir;
+    _clipCount = n;
+    _clipKind = n == 1 ? targets.single.kind : null;
+    _message(n == 1 ? 'Layer copied' : '$n layers copied');
+  }
+
+  Future<void> _pasteLayers(List<int> parent) async {
+    final clip = _clip;
+    if (clip == null) return;
+    await _bringClipMedia(clip);
+    // The earliest copied layer starts at the playhead (ik action_paste_element).
+    await _edit({
+      'op': 'paste',
+      'parent': parent,
+      'xml': clip,
+      'at_ms': _frameStart(_ms - _base(parent)),
+    });
+    if (mounted) setState(() => _multi = {});
+  }
+
   List<Layer> _picked() => [
     for (final o in _scopeLayers.reversed)
       if (_multi.contains(o.path.last)) o,
@@ -3907,6 +3916,20 @@ class _EditorPageState extends State<EditorPage>
       context,
       current: was,
       editTime: () => _editMs,
+      onStats: () async {
+        await _readCatalog();
+        if (!mounted) return;
+        showProjectStats(
+          context,
+          layers: _layers,
+          effectName: (id) => _fx?[id]?['name'] as String? ?? id,
+          mediaDir: widget.mediaDir,
+          lengthMs: _viewer?.durationMs ?? 0,
+          width: was.width,
+          height: was.height,
+          fps: was.fps,
+        );
+      },
       onChanged: (p) {
         final n = int.parse(p.background, radix: 16);
         double ch(int shift) => ((n >> shift) & 0xff) / 255;
@@ -4547,11 +4570,44 @@ class _EditorPageState extends State<EditorPage>
   // shortcut: the pane sizes reset with each editor; AbsentMotion keeps them in prefs.
   double _deskInspector = 400, _deskTimeline = 0.34;
 
-  /// DeskShortcuts' defaults that Motive has actions for; Mod is Cmd on a Mac, Ctrl elsewhere.
+  /// What [_deskKeys] binds, for the shortcut list; Mod is Cmd on a Mac, Ctrl elsewhere.
+  static const deskKeyList = [
+    ('Space', 'Play or pause'),
+    ('Left / Right', 'Previous or next bookmark, layer edge or keyframe'),
+    ('Shift + Left / Right', 'One frame back or ahead'),
+    ('Home / End', 'Start or end'),
+    ('M', 'Add or remove a bookmark at the playhead'),
+    ('S', 'Split the selected layer at the playhead'),
+    ('[ / ]', 'Trim the selected layer\'s start or end to the playhead'),
+    ('Mod + C / V', 'Copy or paste layers'),
+    ('Mod + D', 'Duplicate layers'),
+    ('Delete', 'Delete the selected layer'),
+    ('Mod + Z', 'Undo'),
+    ('Mod + Shift + Z, Mod + Y', 'Redo'),
+    ('Mod + E', 'Export'),
+    ('Esc', 'Deselect'),
+    ('?', 'This list'),
+  ];
+
+  /// DeskShortcuts' defaults that Motive has actions for, and Motive's own; Mod is Cmd on a
+  /// Mac, Ctrl elsewhere. Keys without Mod do nothing while a text field has focus.
   Map<ShortcutActivator, VoidCallback> _deskKeys() {
     final mac = Platform.isMacOS;
     SingleActivator mod(LogicalKeyboardKey k, {bool shift = false}) =>
         SingleActivator(k, meta: mac, control: !mac, shift: shift);
+    VoidCallback bare(VoidCallback f) => () {
+      if (FocusManager.instance.primaryFocus?.context?.widget
+          is! EditableText) {
+        f();
+      }
+    };
+    Layer? sel() => _selected == null ? null : _find(_selected!);
+    List<Layer> targets() => sel() != null ? [sel()!] : _picked();
+    void at(String op) {
+      final l = sel();
+      if (l != null) _edit({'op': op, 'path': l.path, 'ms': _msIn(l)});
+    }
+
     void undo() {
       if (_canUndo) _undo();
     }
@@ -4569,14 +4625,88 @@ class _EditorPageState extends State<EditorPage>
       mod(LogicalKeyboardKey.keyZ): undo,
       mod(LogicalKeyboardKey.keyZ, shift: true): redo,
       mod(LogicalKeyboardKey.keyY): redo,
-      const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _skip(-1),
-      const SingleActivator(LogicalKeyboardKey.arrowRight): () => _skip(1),
-      const SingleActivator(LogicalKeyboardKey.delete): delete,
-      const SingleActivator(LogicalKeyboardKey.backspace): delete,
+      mod(LogicalKeyboardKey.keyC): () {
+        if (targets().isNotEmpty) _copyLayers(targets());
+      },
+      mod(LogicalKeyboardKey.keyV): () => _pasteLayers(
+        sel() == null ? _scope : sel()!.path.sublist(0, sel()!.path.length - 1),
+      ),
+      mod(LogicalKeyboardKey.keyD): () {
+        if (targets().isNotEmpty) _duplicateLayers(targets());
+      },
+      mod(LogicalKeyboardKey.keyE): _share,
+      const SingleActivator(LogicalKeyboardKey.arrowLeft): bare(
+        () => _skip(-1),
+      ),
+      const SingleActivator(LogicalKeyboardKey.arrowRight): bare(
+        () => _skip(1),
+      ),
+      const SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true): bare(
+        () => _seek(math.max(0, _ms - _frameMs)),
+      ),
+      const SingleActivator(LogicalKeyboardKey.arrowRight, shift: true): bare(
+        () => _seek(math.min(_endMs, _ms + _frameMs)),
+      ),
+      const SingleActivator(LogicalKeyboardKey.home): bare(() => _seek(0)),
+      const SingleActivator(LogicalKeyboardKey.end): bare(() => _seek(_endMs)),
+      const SingleActivator(LogicalKeyboardKey.keyM): bare(_toggleBookmark),
+      const SingleActivator(LogicalKeyboardKey.keyS): bare(() => at('split')),
+      const SingleActivator(LogicalKeyboardKey.bracketLeft): bare(
+        () => at('trim_start'),
+      ),
+      const SingleActivator(LogicalKeyboardKey.bracketRight): bare(
+        () => at('trim_end'),
+      ),
+      const SingleActivator(LogicalKeyboardKey.delete): bare(delete),
+      const SingleActivator(LogicalKeyboardKey.backspace): bare(delete),
       const SingleActivator(LogicalKeyboardKey.escape): () =>
           setState(_deselect),
+      const CharacterActivator('?'): bare(_showDeskKeys),
     };
   }
+
+  void _showDeskKeys() => showDialog<void>(
+    context: context,
+    builder: (d) => AlertDialog(
+      backgroundColor: AmColors.s8,
+      title: const Text(
+        'Keyboard Shortcuts',
+        style: TextStyle(color: AmColors.w1),
+      ),
+      content: SingleChildScrollView(
+        child: Table(
+          columnWidths: const {0: IntrinsicColumnWidth()},
+          children: [
+            for (final (keys, what) in deskKeyList)
+              TableRow(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(0, 4, 16, 4),
+                    child: Text(
+                      keys.replaceAll('Mod', Platform.isMacOS ? 'Cmd' : 'Ctrl'),
+                      style: const TextStyle(color: AmColors.y1),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Text(
+                      what,
+                      style: const TextStyle(color: AmColors.w1),
+                    ),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(d).pop(),
+          child: const Text('Close'),
+        ),
+      ],
+    ),
+  );
 
   /// The preview and its play bar beside the inspector, the timeline under both, with
   /// splitters between: inspector 384-560 dp, timeline 180 dp up to 60% of the height.

@@ -451,6 +451,7 @@ Future<void> showAmProjectSettings(
   required ProjectSettings current,
   required ValueChanged<ProjectSettings> onChanged,
   required int Function() editTime,
+  VoidCallback? onStats,
 }) => showModalBottomSheet<void>(
   context: context,
   isScrollControlled: true,
@@ -463,6 +464,7 @@ Future<void> showAmProjectSettings(
     current: current,
     onChanged: onChanged,
     editTime: editTime,
+    onStats: onStats,
   ),
 );
 
@@ -475,7 +477,11 @@ class AmProjectSettings extends StatefulWidget {
     required this.current,
     required this.onChanged,
     required this.editTime,
+    this.onStats,
   });
+
+  /// Motive's Project Stats (not in AM), offered beside the edit time.
+  final VoidCallback? onStats;
 
   final ProjectSettings current;
   final ValueChanged<ProjectSettings> onChanged;
@@ -849,10 +855,30 @@ class _AmProjectSettingsState extends State<AmProjectSettings> {
                 left: 15,
                 right: 15,
                 bottom: 15,
-                child: Text(
-                  amEditTimeText(widget.editTime()),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 12, color: _C.timer),
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      amEditTimeText(widget.editTime()),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 12, color: _C.timer),
+                    ),
+                    if (widget.onStats case final stats?) ...[
+                      const SizedBox(width: 16),
+                      TextButton(
+                        onPressed: stats,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(44, 44),
+                          foregroundColor: AmColors.w1,
+                        ),
+                        child: const Text(
+                          'Project Stats',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ],

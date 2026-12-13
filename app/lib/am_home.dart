@@ -584,6 +584,80 @@ class _ProjectsPageState extends State<ProjectsPage> {
   }
 
   /// AM's Duplicate: "<title> Copy", or the first free "<title> Copy N" (2.10.1).
+  /// Motive's version history (not in AM): the copies the store kept while [e] was edited;
+  /// picking one puts it back, after keeping the project as it is now.
+  Future<void> _versionHistory(_Entry e) async {
+    setState(() => _menuFor = null);
+    final store = await widget.store;
+    final List<DateTime> versions;
+    try {
+      versions = await store.versions(e.project);
+    } catch (err) {
+      _fail('Could not read the history: $err');
+      return;
+    }
+    if (!mounted) return;
+    const dark = Color(0xde000000), dim = Color(0x8a000000);
+    final pick = await showDialog<DateTime>(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
+        title: const Text(
+          'Version History',
+          style: TextStyle(fontSize: 20, color: dark),
+        ),
+        content: versions.isEmpty
+            ? Text(
+                'No earlier versions yet. While you edit, Motive keeps one '
+                'every ${versionEvery.inMinutes} minutes, up to $versionsKept.',
+                style: const TextStyle(fontSize: 16, color: dim),
+              )
+            : SizedBox(
+                width: double.maxFinite,
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final v in versions)
+                      ListTile(
+                        title: Text(
+                          versionLabel(v, DateTime.now()),
+                          style: const TextStyle(fontSize: 16, color: dark),
+                        ),
+                        onTap: () => Navigator.of(c).pop(v),
+                      ),
+                  ],
+                ),
+              ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(c).pop(),
+            style: TextButton.styleFrom(foregroundColor: _H.radio),
+            child: const Text('CLOSE'),
+          ),
+        ],
+      ),
+    );
+    if (pick == null ||
+        !mounted ||
+        !await _confirm(
+          'Restore this version?',
+          'The project as it is now stays in the history, so you can go back.',
+          'RESTORE',
+        )) {
+      return;
+    }
+    try {
+      await store.restore(e.project, pick);
+      e.project = StoredProject(e.project.id, mediaDir: e.project.mediaDir);
+      e.thumbnail = null;
+      await _read(e);
+    } catch (err) {
+      _fail('Could not restore: $err');
+    }
+  }
+
   Future<void> _duplicateSelected() async {
     final es = _targets();
     setState(() => _menuFor = null);
@@ -976,6 +1050,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       ('Select', 'ic_project_list_menu_select', () => _toggle(e)),
       ('Export', 'ic_project_list_menu_export', _exportSelected),
       ('Duplicate', 'ic_project_list_menu_duplicate', _duplicateSelected),
+      ('Version History', 'ic_clock_black_24dp', () => _versionHistory(e)),
       ('Delete', 'ic_project_list_menu_delete', _deleteSelected),
     ];
     final menuHeight = 48.0 * items.length;
@@ -1039,6 +1114,25 @@ class _ProjectsPageState extends State<ProjectsPage> {
       ),
     );
   }
+}
+
+/// A version's time as the history lists it: "Today 15:42", "Yesterday 09:05" or
+/// "13 Dec 2026 15:42".
+String versionLabel(DateTime v, DateTime now) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  final time = '${two(v.hour)}:${two(v.minute)}';
+  final days = DateTime(
+    now.year,
+    now.month,
+    now.day,
+  ).difference(DateTime(v.year, v.month, v.day)).inDays;
+  if (days == 0) return 'Today $time';
+  if (days == 1) return 'Yesterday $time';
+  const months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  return '${v.day} ${months[v.month - 1]} ${v.year} $time';
 }
 
 /// AM's duplicate name: "<title> Copy", then "<title> Copy 2" and up.

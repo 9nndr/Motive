@@ -350,8 +350,12 @@ pub unsafe extern "C" fn am_viewer_media_thumb(viewer: *mut Viewer, uri: *const 
     }
     // SAFETY: guaranteed by the caller.
     let uri = unsafe { CStr::from_ptr(uri) }.to_string_lossy();
-    // SAFETY: guaranteed by the caller.
-    let file = unsafe { lock(viewer) }.renderer.media_file(&uri);
+    // `file://` is a picked file outside the project (the color picker's From Image).
+    let file = match uri.strip_prefix("file://") {
+        Some(path) => Some(std::path::PathBuf::from(path)),
+        // SAFETY: guaranteed by the caller.
+        None => unsafe { lock(viewer) }.renderer.media_file(&uri),
+    };
     let value = catch_unwind(AssertUnwindSafe(|| {
         let file = file?;
         if video != 0 {

@@ -92,6 +92,12 @@ class MemoryStore implements ProjectStore {
 
   @override
   Future<void> keepThumbnail(StoredProject p, Uint8List png) async {}
+
+  @override
+  Future<List<DateTime>> versions(StoredProject p) async => const [];
+
+  @override
+  Future<void> restore(StoredProject p, DateTime version) async {}
 }
 
 /// The Import card's file path: Import, then Choose File in its dialog.
