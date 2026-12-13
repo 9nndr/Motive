@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -11,6 +12,7 @@ import 'package:motive/core/am_render.dart';
 import 'package:motive/editor_page.dart';
 import 'package:motive/main.dart';
 import 'package:motive/new_project.dart';
+import 'package:motive/video_tool_page.dart';
 
 class FakeSource implements ProjectSource {
   FakeSource(this.next);
@@ -164,6 +166,49 @@ void main() {
     }
     await t.pumpAndSettle();
     expect(t.widget<Text>(find.text('Elements')).style?.color, Colors.white);
+  });
+
+  testWidgets('Home holds the projects and Tools holds the video tools', (
+    t,
+  ) async {
+    await pump(t, FakeSource(() async => null), (b) async => sample(b));
+    expect(find.text('Import project'), findsOneWidget);
+    expect(find.text('Compress Video'), findsNothing);
+    await t.tap(find.text('Tools'));
+    await t.pumpAndSettle();
+    for (final tool in VideoTool.values) {
+      expect(find.text(tool.title), findsOneWidget);
+    }
+    expect(find.text('Import project'), findsNothing);
+    await t.tap(find.text('Home'));
+    await t.pumpAndSettle();
+    expect(find.text('Import project'), findsOneWidget);
+  });
+
+  test('Change Ratio keeps the shorter side and Fill covers the scene', () {
+    ToolVideo v(int w, int h) => ToolVideo(
+      file: File('v.mp4'),
+      name: 'v.mp4',
+      mime: 'video/mp4',
+      width: w,
+      height: h,
+      ms: 1000,
+      fps: 30,
+      bytes: 1,
+    );
+    expect(toolSceneSize([v(1920, 1080)], null), (1920, 1080));
+    expect(toolSceneSize([v(1920, 1080)], (9, 16)), (1080, 1920));
+    expect(toolSceneSize([v(1920, 1080)], (1, 1)), (1080, 1080));
+    expect(toolSceneSize([v(1080, 1920)], (4, 5)), (1080, 1350));
+    expect(toolSceneSize([v(720, 1280)], (16, 9)), (1280, 720));
+    // Sides stay even: 9:16 from a 721 short side.
+    expect(toolSceneSize([v(1281, 721)], (9, 16)), (722, 1282));
+    // A landscape video fitted into 9:16 is scaled by the height ratio to fill.
+    expect(
+      fillScale(1920, 1080, 1080, 1920),
+      closeTo(1920 / 1080 * 1920 / 1080, 1e-9),
+    );
+    expect(fillScale(1080, 1920, 1080, 1920), 1);
   });
 
   testWidgets('a package with two projects imports both', (t) async {

@@ -113,6 +113,8 @@ class MainActivity : FlutterActivity() {
                         main.post { r.fold({ result.success(it) }, { result.error("gallery", it.message, null) }) }
                     }
                 }
+                // Compress Video keeps a video's own frame rate.
+                "videoFps" -> result.success(runCatching { videoFps(call.arguments as String) }.getOrNull())
                 "freeSpace" -> result.success(StatFs(filesDir.path).availableBytes)
                 // AM's SceneExporterKt.isEncoderSupported: an H.265 encoder takes this frame size.
                 "hevcEncoder" -> result.success(
@@ -231,6 +233,24 @@ class MainActivity : FlutterActivity() {
             null,
         )?.use { if (it.moveToFirst()) return android.content.ContentUris.withAppendedId(collection, it.getLong(0)).toString() }
         return saveMedia(path, name, mime)
+    }
+
+    /// The frame rate a video file states for its picture track, or null when it states none.
+    private fun videoFps(path: String): Double? {
+        val x = android.media.MediaExtractor()
+        try {
+            x.setDataSource(path)
+            for (i in 0 until x.trackCount) {
+                val f = x.getTrackFormat(i)
+                if (f.getString(MediaFormat.KEY_MIME)?.startsWith("video/") != true) continue
+                if (!f.containsKey(MediaFormat.KEY_FRAME_RATE)) return null
+                return runCatching { f.getInteger(MediaFormat.KEY_FRAME_RATE).toDouble() }
+                    .getOrElse { f.getFloat(MediaFormat.KEY_FRAME_RATE).toDouble() }
+            }
+            return null
+        } finally {
+            x.release()
+        }
     }
 
     /// Opens the system share sheet for an exported file in cache/export.

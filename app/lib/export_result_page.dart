@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 
 import 'package:flutter/material.dart';
@@ -17,6 +18,66 @@ const amprojMime = 'application/octet-stream';
 abstract final class _C {
   static const ht = Color(0xff1e2239);
   static const s5 = Color(0xff53565e);
+}
+
+/// Shows [file] on [ExportResultPage]: Save puts it in the gallery (on a desk, a folder the
+/// person picks) and Share opens the share sheet (on a desk, the file manager).
+Future<void> showExportResult(
+  BuildContext context,
+  File file, {
+  required String mime,
+}) async {
+  const media = MethodChannel('motive/media');
+  final desktop = Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+  final name = file.uri.pathSegments.last;
+  await Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => ExportResultPage(
+        file: file,
+        mime: mime,
+        onSave: () async {
+          // A desk has no gallery: the file goes to a folder the person picks.
+          if (desktop) {
+            final dir = await FilePicker.pickDirectory(
+              dialogTitle: 'Save $name to',
+            );
+            if (dir == null) return null;
+            await file.copy('${dir.toFilePath()}/$name');
+            return dir.toFilePath();
+          }
+          await media.invokeMethod<String>('saveMedia', {
+            'path': file.path,
+            'name': name,
+            'mime': mime,
+          });
+          return switch (mime) {
+            'video/mp4' => 'Movies/Motive',
+            'application/zip' || amprojMime => 'Download/Motive',
+            _ => 'Pictures/Motive',
+          };
+        },
+        // A desk shows the file in its file manager, to drag or send from there.
+        onShare: () => desktop
+            ? Process.run(
+                Platform.isMacOS
+                    ? 'open'
+                    : Platform.isWindows
+                    ? 'explorer'
+                    : 'xdg-open',
+                Platform.isMacOS
+                    ? ['-R', file.path]
+                    : Platform.isWindows
+                    ? ['/select,', file.path]
+                    : [file.parent.path],
+              )
+            : media.invokeMethod<void>('share', {
+                'path': file.path,
+                // AM's importer takes a package only as application/zip.
+                'mime': mime == amprojMime ? 'application/zip' : mime,
+              }),
+      ),
+    ),
+  );
 }
 
 /// AM's export preview (activity_export_preview.xml): the exported file, played or shown, with

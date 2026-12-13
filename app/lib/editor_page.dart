@@ -5,7 +5,6 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -3076,58 +3075,10 @@ class _EditorPageState extends State<EditorPage>
   /// AM's preview of the exported file; it reaches the gallery (or Download, for an image
   /// sequence) only through Save.
   Future<void> _showResult(File file, {required String mime}) async {
-    final name = file.uri.pathSegments.last;
     exportCount.ready
         .then((_) => exportCount.set(exportCount.value + 1))
         .ignore();
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => ExportResultPage(
-          file: file,
-          mime: mime,
-          onSave: () async {
-            // A desk has no gallery: the file goes to a folder the person picks.
-            if (_desktopOs) {
-              final dir = await FilePicker.pickDirectory(
-                dialogTitle: 'Save $name to',
-              );
-              if (dir == null) return null;
-              await file.copy('${dir.toFilePath()}/$name');
-              return dir.toFilePath();
-            }
-            await _media.invokeMethod<String>('saveMedia', {
-              'path': file.path,
-              'name': name,
-              'mime': mime,
-            });
-            return switch (mime) {
-              'video/mp4' => 'Movies/Motive',
-              'application/zip' || amprojMime => 'Download/Motive',
-              _ => 'Pictures/Motive',
-            };
-          },
-          // A desk shows the file in its file manager, to drag or send from there.
-          onShare: () => _desktopOs
-              ? Process.run(
-                  Platform.isMacOS
-                      ? 'open'
-                      : Platform.isWindows
-                      ? 'explorer'
-                      : 'xdg-open',
-                  Platform.isMacOS
-                      ? ['-R', file.path]
-                      : Platform.isWindows
-                      ? ['/select,', file.path]
-                      : [file.parent.path],
-                )
-              : _media.invokeMethod<void>('share', {
-                  'path': file.path,
-                  // AM's importer takes a package only as application/zip.
-                  'mime': mime == amprojMime ? 'application/zip' : mime,
-                }),
-        ),
-      ),
-    );
+    await showExportResult(context, file, mime: mime);
     // Renders stay for the re-export cache (_cachedExport).
     if (mime == 'image/png' && file.existsSync()) file.deleteSync();
   }

@@ -1,18 +1,21 @@
 // AM's home screen (MainActivity in 5.0.273), the parts that work without AM's servers.
 // Sizes, colors and strings follow re/notes/home-spec.md; section numbers below point there.
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'am_color_picker.dart' show AmPref, defaultLayerDuration;
 import 'am_ui.dart';
 import 'core/am_core.dart';
 import 'core/am_render.dart' show Viewer;
 import 'core/project_source.dart';
+import 'video_tool_page.dart';
 import 'core/project_store.dart';
+import 'media_import.dart';
 import 'editor_page.dart';
 import 'new_project.dart';
 import 'template_editor_page.dart';
@@ -34,7 +37,6 @@ abstract final class _H {
   static const selectionBar = Color(0xff43486b);
   static const menuShade = Color(0xccededed);
   static const radio = Color(0xff03dac6);
-  static const dash = Color(0xffbbbbbb);
   static const error = Color(0xffc62828);
   static const shadow = Color(0x0c1f2238);
 
@@ -103,7 +105,8 @@ class _Entry {
   }
 }
 
-enum _Tab { home, projects }
+/// Home holds AM's Projects tab; Tools is Motive's own.
+enum _Tab { home, tools }
 
 /// The Projects tab's sub tabs in AM's order (2.3), with their list titles.
 enum _Kind {
@@ -123,6 +126,7 @@ class ProjectsPage extends StatefulWidget {
     required this.store,
     this.opener = openEditor,
     this.thumbnailer,
+    this.mediaPicker = pickMedia,
   });
 
   final ProjectSource source;
@@ -130,6 +134,9 @@ class ProjectsPage extends StatefulWidget {
   final Future<ProjectStore> store;
   final EditorOpener opener;
   final Thumbnailer? thumbnailer;
+
+  /// Compress Video's picker.
+  final MediaPicker mediaPicker;
 
   @override
   State<ProjectsPage> createState() => _ProjectsPageState();
@@ -148,7 +155,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
   Future<void> _writes = Future.value();
 
   // AM starts on Projects (1.6, Il()).
-  var _tab = _Tab.projects;
+  var _tab = _Tab.home;
   final _pager = PageController();
 
   /// A chip tap's slide is running; the pages it passes must not light their chips.
@@ -306,7 +313,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
   }
 
   void _showKind(_Kind k) {
-    _showTab(_Tab.projects);
+    _showTab(_Tab.home);
     _page = k.index;
     // The pager may only be built in the next frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -747,6 +754,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     // Back closes these first (1.7); the drawer is counted here, or Android's back would leave
     // the app with the drawer open.
     final busy = _menuFor != null || _sortOpen || _selecting || _drawerOpen;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.dark.copyWith(
         statusBarColor: _H.background,
@@ -775,7 +783,9 @@ class _ProjectsPageState extends State<ProjectsPage> {
             backgroundColor: _H.background,
             drawer: _SettingsDrawer(store: widget.store, onRestored: _list),
             onDrawerChanged: (open) => setState(() => _drawerOpen = open),
+            // The bars run down under the gesture strip, so no grey band shows below them.
             body: SafeArea(
+              bottom: false,
               child: Stack(
                 children: [
                   Column(
@@ -792,27 +802,36 @@ class _ProjectsPageState extends State<ProjectsPage> {
                       Expanded(
                         child: IndexedStack(
                           index: _tab.index,
-                          children: [_homeTab(), _projectsTab()],
+                          children: [_projectsTab(), _toolsTab()],
                         ),
                       ),
-                      const SizedBox(height: 72),
+                      SizedBox(height: 72 + bottomInset),
                     ],
                   ),
                   Positioned(
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    child: _selecting
-                        ? _SelectionBar(
-                            onExport: _exportSelected,
-                            onDuplicate: _duplicateSelected,
-                            onDelete: _deleteSelected,
-                          )
-                        : _TabBar(
-                            tab: _tab,
-                            onTab: _showTab,
-                            onCreate: _create,
-                          ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _selecting
+                            ? _SelectionBar(
+                                onExport: _exportSelected,
+                                onDuplicate: _duplicateSelected,
+                                onDelete: _deleteSelected,
+                              )
+                            : _TabBar(
+                                tab: _tab,
+                                onTab: _showTab,
+                                onCreate: _create,
+                              ),
+                        Container(
+                          height: bottomInset,
+                          color: _selecting ? _H.selectionBar : Colors.white,
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -823,48 +842,114 @@ class _ProjectsPageState extends State<ProjectsPage> {
     );
   }
 
-  // 3.1: New Home's "Latest projects", the only Home section that works offline.
-  Widget _homeTab() {
-    final latest = [
-      for (final e in _entries ?? const <_Entry>[])
-        if (e.inspection != null && e.kind == _Kind.project) e,
-    ]..sort((a, b) => b.project.modified.compareTo(a.project.modified));
-    return ListView(
-      padding: const EdgeInsets.only(top: 16, bottom: 16),
-      children: [
+  // ---- Tools: Motive's own, not in AM
+
+  VideoTool? _toolBusy;
+
+  Widget _toolsTab() => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      for (final (tool, icon, text) in const [
+        (
+          VideoTool.compress,
+          Icons.compress,
+          'Make a video smaller: pick its resolution and quality, then save or share it.',
+        ),
+        (
+          VideoTool.trim,
+          Icons.content_cut,
+          'Keep only part of a video: pick where it starts and ends.',
+        ),
+        (
+          VideoTool.ratio,
+          Icons.aspect_ratio,
+          'Turn a video into 9:16, 1:1, 4:5 or 16:9, filled or with bars.',
+        ),
+        (
+          VideoTool.merge,
+          Icons.video_library_outlined,
+          'Join several videos into one, in the order you choose.',
+        ),
+      ])
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('Latest projects', style: _sg(18, _b, 24)),
-              InkWell(
-                onTap: () {
-                  _showTab(_Tab.projects);
-                  _showPage(0);
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text('View all', style: _sg(16, _r, 20)),
-                ),
-              ),
-            ],
+          padding: const EdgeInsets.only(bottom: 12),
+          child: _ToolCard(
+            icon: icon,
+            title: tr(tool.title),
+            text: tr(text),
+            busy: _toolBusy == tool,
+            onTap: () => _openTool(tool),
           ),
         ),
-        const SizedBox(height: 8),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Column(
-            spacing: 12,
-            children: [
-              _CreateProjectCard(onTap: _create),
-              for (final e in latest.take(5))
-                _ProjectRow(entry: e, showMenu: false, onTap: () => _edit(e)),
-            ],
+    ],
+  );
+
+  /// Copies the picked videos (several for Merge) into a temporary folder and opens [tool] on
+  /// them. Nothing is kept as a project, and the folder goes when the tool's page closes.
+  Future<void> _openTool(VideoTool tool) async {
+    if (_toolBusy != null || _opening) return;
+    final List<({String name, Stream<List<int>> data})> picked;
+    try {
+      if (tool == VideoTool.merge) {
+        final files = await FilePicker.pickFiles(type: FileType.video);
+        picked = [
+          for (final f in files) (name: f.name, data: f.xFile.openRead()),
+        ];
+      } else {
+        final one = await widget.mediaPicker(false);
+        picked = [?one];
+      }
+    } catch (e) {
+      return _toolFailed('Could not open the file picker: $e');
+    }
+    if (picked.isEmpty || !mounted) return;
+    if (tool == VideoTool.merge && picked.length < 2) {
+      return _toolFailed(tr('Pick at least two videos to merge.'));
+    }
+    setState(() => _toolBusy = tool);
+    final dir = Directory(
+      '${(await getTemporaryDirectory()).path}/tool-${DateTime.now().millisecondsSinceEpoch}',
+    )..createSync(recursive: true);
+    try {
+      final videos = <ToolVideo>[];
+      for (final (i, p) in picked.indexed) {
+        final safe = p.name.replaceAll(RegExp(r'[/\\:]'), '_');
+        // Numbered, so two picks with one name stay two files.
+        videos.add(
+          await copyToolVideo(
+            p.name,
+            picked.length > 1 ? '${i}_$safe' : safe,
+            p.data,
+            dir,
+          ),
+        );
+      }
+      if (!mounted) return;
+      setState(() => _toolBusy = null);
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => VideoToolPage(
+            tool: tool,
+            videos: videos,
+            opener: widget.opener,
+            dir: dir,
           ),
         ),
-      ],
-    );
+      );
+    } catch (e) {
+      _toolFailed('${tr('Could not make the video:')} $e');
+    } finally {
+      if (mounted && _toolBusy != null) setState(() => _toolBusy = null);
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    }
+  }
+
+  void _toolFailed(String message) {
+    logError('Tools: $message');
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Widget _projectsTab() {
@@ -1289,7 +1374,7 @@ class _TabBar extends StatelessWidget {
   final ValueChanged<_Tab> onTab;
   final VoidCallback onCreate;
 
-  Widget _item(_Tab t, String label, String on, String off) => Flexible(
+  Widget _item(_Tab t, String label, Widget on, Widget off) => Flexible(
     child: SizedBox(
       width: 158,
       child: InkWell(
@@ -1297,7 +1382,7 @@ class _TabBar extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            AmIcon(t == tab ? on : off, width: 24, height: 24),
+            t == tab ? on : off,
             const SizedBox(height: 8),
             Text(
               tr(label),
@@ -1327,13 +1412,19 @@ class _TabBar extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _item(_Tab.home, 'Home', 'ic_home_on', 'ic_home_off'),
-              const SizedBox(width: 56),
               _item(
-                _Tab.projects,
-                'Projects',
-                'ic_projects_on',
-                'ic_projects_off',
+                _Tab.home,
+                'Home',
+                const AmIcon('ic_home_on', width: 24, height: 24),
+                const AmIcon('ic_home_off', width: 24, height: 24),
+              ),
+              const SizedBox(width: 56),
+              // AM has no tools icon; Material's, in the tab bar's ink.
+              _item(
+                _Tab.tools,
+                'Tools',
+                const Icon(Icons.handyman, size: 24, color: _H.ink),
+                const Icon(Icons.handyman_outlined, size: 24, color: _H.ink),
               ),
             ],
           ),
@@ -1620,14 +1711,13 @@ class _ProjectRow extends StatelessWidget {
     required this.entry,
     this.selecting = false,
     this.selected = false,
-    this.showMenu = true,
     this.onTap,
     this.onLongPress,
     this.onMenu,
   });
 
   final _Entry entry;
-  final bool selecting, selected, showMenu;
+  final bool selecting, selected;
   final VoidCallback? onTap, onLongPress, onMenu;
 
   @override
@@ -1661,7 +1751,7 @@ class _ProjectRow extends StatelessWidget {
                 onTap: onTap,
                 onLongPress: onLongPress,
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(8, 8, showMenu ? 36 : 12, 8),
+                  padding: EdgeInsets.fromLTRB(8, 8, 36, 8),
                   child: Row(
                     children: [
                       _Thumb(
@@ -1719,26 +1809,25 @@ class _ProjectRow extends StatelessWidget {
                 ),
               ),
             ),
-            if (showMenu)
-              Positioned(
-                right: 0,
-                top: 24,
-                width: 48,
-                height: 48,
-                child: IconButton(
-                  tooltip: 'More',
-                  onPressed: selecting ? null : onMenu,
-                  icon: const AmIcon(
-                    'ic_more_horiz_white_24dp',
-                    width: 24,
-                    height: 24,
-                    color: _H.grey,
-                  ),
+            Positioned(
+              right: 0,
+              top: 24,
+              width: 48,
+              height: 48,
+              child: IconButton(
+                tooltip: 'More',
+                onPressed: selecting ? null : onMenu,
+                icon: const AmIcon(
+                  'ic_more_horiz_white_24dp',
+                  width: 24,
+                  height: 24,
+                  color: _H.grey,
                 ),
               ),
+            ),
             if (selecting && !selected)
               Positioned.fill(
-                right: showMenu ? 36 : 12,
+                right: 36,
                 child: const IgnorePointer(
                   child: ColoredBox(color: Color(0x80ffffff)),
                 ),
@@ -1931,70 +2020,75 @@ class _EmptyState extends StatelessWidget {
   );
 }
 
-/// 3.1: New Home's "Create New Project" card, with its dashed #BBBBBB edge.
-class _CreateProjectCard extends StatelessWidget {
-  const _CreateProjectCard({required this.onTap});
+/// A Tools tab row: what the tool does, and a spinner while it gets ready.
+class _ToolCard extends StatelessWidget {
+  const _ToolCard({
+    required this.icon,
+    required this.title,
+    required this.text,
+    required this.busy,
+    required this.onTap,
+  });
 
+  final IconData icon;
+  final String title, text;
+  final bool busy;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => CustomPaint(
-    foregroundPainter: _DashedEdge(),
-    child: Material(
+  Widget build(BuildContext context) => Container(
+    decoration: BoxDecoration(
       color: Colors.white,
       borderRadius: BorderRadius.circular(12),
+      boxShadow: _shadow(),
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: Material(
+      color: Colors.white,
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
+        onTap: busy ? null : onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 18),
+          padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            spacing: 17,
             children: [
               Container(
-                width: 32,
-                height: 32,
-                decoration: const BoxDecoration(
-                  color: AmColors.accent,
-                  shape: BoxShape.circle,
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: _H.ink,
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                alignment: Alignment.center,
-                child: const AmIcon('ic_ac_add_mini', width: 15, height: 15),
+                child: busy
+                    ? const Padding(
+                        padding: EdgeInsets.all(14),
+                        child: CircularProgressIndicator(
+                          strokeWidth: 3,
+                          color: AmColors.accent,
+                        ),
+                      )
+                    : Icon(icon, size: 28, color: AmColors.accent),
               ),
-              Text('Create New Project', style: _sg(18, _m, 24)),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 4,
+                  children: [
+                    Text(title, style: _sg(16, _b, 20)),
+                    Text(
+                      text,
+                      style: _sg(13, _r, 17, color: const Color(0xff53565e)),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, color: Color(0xff8c8e93)),
             ],
           ),
         ),
       ),
     ),
   );
-}
-
-class _DashedEdge extends CustomPainter {
-  // shortcut: AM's dash lengths come from an undecoded helper; 6 on, 4 off was read by eye.
-  @override
-  void paint(Canvas canvas, Size size) {
-    final path = Path()
-      ..addRRect(
-        RRect.fromRectAndRadius(
-          (Offset.zero & size).deflate(1),
-          const Radius.circular(12),
-        ),
-      );
-    final paint = Paint()
-      ..color = _H.dash
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2;
-    for (final m in path.computeMetrics()) {
-      for (var d = 0.0; d < m.length; d += 10) {
-        canvas.drawPath(m.extractPath(d, math.min(d + 6, m.length)), paint);
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(_DashedEdge old) => false;
 }
 
 class _UploadCard extends StatelessWidget {
