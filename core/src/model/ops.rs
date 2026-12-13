@@ -393,6 +393,9 @@ pub enum Op {
     /// AM's playhead tap: adds a bookmark at `ms` to the scene of the group at `parent` (empty
     /// for the main scene), or removes the bookmarks there.
     ToggleBookmark { parent: Vec<i64>, ms: i32 },
+    /// Motive's Bookmark Beats and Clear Bookmarks (not in AM): the scene of the group at
+    /// `parent` gets exactly these bookmarks, at 0 ms or later, each once.
+    SetBookmarks { parent: Vec<i64>, ms: Vec<i32> },
     /// Set Thumbnail Frame (`ms`), or Clear Thumbnail Frame (-1), for the scene at `parent`.
     SetThumbnailTime { parent: Vec<i64>, ms: i32 },
     /// A group scene's retiming marks (Set Retiming In / Out Mark), in ms; 0 clears either.
@@ -1511,6 +1514,12 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             if s.bookmarks.len() == had {
                 s.bookmarks.push((*ms, 0));
             }
+        }
+        Op::SetBookmarks { parent, ms } => {
+            let mut t: Vec<i32> = ms.iter().map(|m| (*m).max(0)).collect();
+            t.sort_unstable();
+            t.dedup();
+            layers(scene, parent)?.bookmarks = t.into_iter().map(|m| (m, 0)).collect();
         }
         Op::SetThumbnailTime { parent, ms } => layers(scene, parent)?.thumbnail_time = (*ms).max(-1),
         Op::SetRetimeMarks { parent, in_ms, out_ms } => {
@@ -2877,6 +2886,10 @@ mod tests {
         assert_eq!(bookmarks(&p.scene), vec![100, 500]);
         p.apply(&op(r#"{"op":"toggle_bookmark","parent":[],"ms":500}"#)).unwrap();
         assert_eq!(bookmarks(&p.scene), vec![100], "a second tap removes it");
+        p.apply(&op(r#"{"op":"set_bookmarks","parent":[],"ms":[900,-5,300,900]}"#)).unwrap();
+        assert_eq!(bookmarks(&p.scene), vec![0, 300, 900], "replaced, kept at 0 or later, each once");
+        p.undo();
+        assert_eq!(bookmarks(&p.scene), vec![100]);
         p.undo();
         assert_eq!(bookmarks(&p.scene), vec![100, 500], "one undo step each");
         p.apply(&op(r#"{"op":"set_thumbnail_time","parent":[],"ms":250}"#)).unwrap();

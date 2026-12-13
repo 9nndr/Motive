@@ -2673,9 +2673,21 @@ class _EditorPageState extends State<EditorPage>
                 'ms': _frameStart(local),
               },
             ),
+      if (_marks.isNotEmpty)
+        (
+          'Clear Bookmarks',
+          {'op': 'set_bookmarks', 'parent': _scope, 'ms': const <int>[]},
+        ),
     ];
+    final op = await _menuAt<Map<String, Object?>>(at, items);
+    if (op == null) return;
+    _edit(op);
+  }
+
+  /// A small dark menu under [at] with [items] (label, value).
+  Future<T?> _menuAt<T>(Offset at, List<(String, T)> items) {
     final size = MediaQuery.sizeOf(context);
-    final op = await showMenu<Map<String, Object?>>(
+    return showMenu<T>(
       context: context,
       color: AmColors.s8,
       constraints: const BoxConstraints.tightFor(width: 250),
@@ -2686,14 +2698,104 @@ class _EditorPageState extends State<EditorPage>
         size.height - at.dy,
       ),
       items: [
-        for (final (label, op) in items)
+        for (final (label, value) in items)
           PopupMenuItem(
-            value: op,
+            value: value,
             child: Text(label, style: const TextStyle(color: AmColors.w1)),
           ),
       ],
     );
-    if (op != null) _edit(op);
+  }
+
+  /// Motive's Bookmark Beats (not in AM), on an audio layer's panel: finds the beats of [l]'s
+  /// file and makes the chosen ones the bookmarks of the scene holding [l]. The hardest hits
+  /// come first, since JJ edits cut on them.
+  Future<void> _bookmarkBeats(Layer l) async {
+    _message('Finding beats...');
+    final Map<String, dynamic> b;
+    try {
+      b = await _call((v) => v.beats(l.src!));
+    } catch (e) {
+      _message('Could not read the sound: $e');
+      return;
+    }
+    if (!mounted) return;
+    // File time to the scene's clock, inside the layer.
+    // shortcut: ignores the layer's speed, as the waveform does; map through speed when a
+    // retimed song needs it.
+    int? place(int t) => t >= l.inMs && l.startMs + t - l.inMs < l.endMs
+        ? l.startMs + t - l.inMs
+        : null;
+    List<int> all(String key) => [
+      for (final t in (b[key] as List).cast<int>()) ?place(t),
+    ];
+    final onsets = (b['onsets'] as List).cast<int>();
+    final strength = [
+      for (final v in b['strength'] as List) (v as num).toDouble(),
+    ];
+    // The hits at or above the strength that the top [share] of the song's hits reach.
+    List<int> hardest(double share) {
+      if (strength.isEmpty) return const [];
+      final sorted = [...strength]..sort((a, c) => c.compareTo(a));
+      final bar = sorted[((sorted.length - 1) * share).floor()];
+      return [
+        for (final (i, t) in onsets.indexed)
+          if (strength[i] >= bar) ?place(t),
+      ];
+    }
+
+    final beats = all('beats'), kicks = all('kicks'), hits = all('onsets');
+    if (hits.isEmpty) {
+      _message('No beats found in this sound');
+      return;
+    }
+    final bpm = (b['bpm'] as num).round();
+    final choices = <(String, List<int>)>[
+      for (final (name, share) in [
+        ('Hardest hits', 0.15),
+        ('Hard hits', 0.3),
+        ('Strong hits', 0.5),
+      ])
+        if (hardest(share) case final h when h.isNotEmpty)
+          ('$name (${h.length})', h),
+      if (kicks.isNotEmpty) ('Kicks (${kicks.length})', kicks),
+      if (beats.isNotEmpty) ('Every beat ($bpm BPM, ${beats.length})', beats),
+      if (beats.length > 1)
+        (
+          'Every half beat (${beats.length * 2 - 1})',
+          [
+            for (final (i, t) in beats.indexed) ...[
+              t,
+              if (i + 1 < beats.length) (t + beats[i + 1]) ~/ 2,
+            ],
+          ],
+        ),
+      ('Every hit (${hits.length})', hits),
+    ];
+    final pick = await showDialog<List<int>>(
+      context: context,
+      builder: (d) => SimpleDialog(
+        backgroundColor: AmColors.s8,
+        title: const Text(
+          'Bookmark Beats',
+          style: TextStyle(color: AmColors.w1),
+        ),
+        children: [
+          for (final (label, marks) in choices)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(d).pop(marks),
+              child: Text(label, style: const TextStyle(color: AmColors.w1)),
+            ),
+        ],
+      ),
+    );
+    if (pick != null && mounted) {
+      await _edit({
+        'op': 'set_bookmarks',
+        'parent': l.path.sublist(0, l.path.length - 1),
+        'ms': pick,
+      });
+    }
   }
 
   /// EditActivity.B6: skip to the nearest of the scene's start and end, its bookmarks and,
@@ -4150,12 +4252,60 @@ class _EditorPageState extends State<EditorPage>
   }
 
   /// Color & Fill's Select media: an image or video picked and copied as [_addMedia] copies it.
+  /// Motive's addition: when other layers of the same kind carry the same label (a preset's
+  /// `REPLACE: foto 2` cuts), it offers to fill them all in one undo step.
   Future<void> _pickFillMedia(Layer l) async {
     final media = await _importMedia(sound: false);
-    if (media != null) {
-      await _edit({'op': 'set_media_fill', 'path': l.path, ...media});
+    if (media == null || !mounted) return;
+    final twins = <Layer>[
+      if (l.label.trim().isNotEmpty)
+        for (final o in _allLayers(_layers))
+          if (o.label == l.label &&
+              o.kind == l.kind &&
+              !listEquals(o.path, l.path))
+            o,
+    ];
+    final all =
+        twins.isNotEmpty && await _fillAllDialog(l.label, twins.length + 1);
+    if (!mounted) return;
+    await _edit({
+      'op': 'batch',
+      'ops': [
+        for (final t in [l, if (all) ...twins])
+          {'op': 'set_media_fill', 'path': t.path, ...media},
+      ],
+    });
+  }
+
+  Iterable<Layer> _allLayers(List<Layer> list) sync* {
+    for (final l in list) {
+      yield l;
+      yield* _allLayers(l.children);
     }
   }
+
+  Future<bool> _fillAllDialog(String label, int count) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (d) => AlertDialog(
+          backgroundColor: AmColors.s8,
+          title: Text(
+            'Fill all $count layers named "$label"?',
+            style: const TextStyle(color: AmColors.w1),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(d).pop(false),
+              child: const Text('Only this one'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(d).pop(true),
+              child: Text('All $count'),
+            ),
+          ],
+        ),
+      ) ==
+      true;
 
   /// The picked file copied into the project's media, with what the media ops take; null when
   /// cancelled or not usable. [device]: an item of the add popup's browser, copied straight from the MediaStore, whose
@@ -8267,6 +8417,9 @@ class _EditorPageState extends State<EditorPage>
     onMoveToPlayhead: () => _toPlayhead(selected, move: true),
     onExpandToPlayhead: () => _toPlayhead(selected, move: false),
     onTool: (t) => _openTool(selected, t),
+    onBeats: selected.kind == 'audio' && selected.src != null
+        ? () => _bookmarkBeats(selected)
+        : null,
     onTrimStart: () => _edit({
       'op': 'trim_start',
       'path': selected.path,

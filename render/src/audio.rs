@@ -125,6 +125,19 @@ fn peaks_of(p: &Pcm) -> (Vec<i8>, bool) {
     (out, done)
 }
 
+/// The beats of `file`'s sound (`beats::analyze` on its first two channels mixed), once it is
+/// all decoded.
+pub fn beats(file: &Path) -> Option<crate::beats::Beats> {
+    let p = pcm(file)?;
+    p.wait_done();
+    let ch = p.channels;
+    let frames = p.decoded.load(Ordering::Acquire) / ch;
+    let mono: Vec<f32> = (0..frames)
+        .map(|f| (0..ch.min(2)).filter_map(|c| p.sample(f * ch + c)).map(f32::from).sum::<f32>() / (32768.0 * ch.min(2) as f32))
+        .collect();
+    Some(crate::beats::analyze(&mono, p.rate))
+}
+
 /// Starts decoding the sound of `files`, so pressing play does not wait for it.
 pub fn warm(files: Vec<PathBuf>) {
     std::thread::spawn(move || files.iter().for_each(|f| drop(pcm(f))));

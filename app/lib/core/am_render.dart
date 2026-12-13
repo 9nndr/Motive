@@ -209,6 +209,11 @@ final _peaks = _lib
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Int8>, Size),
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Int8>, int)
     >('am_viewer_peaks');
+final _beats = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>)
+    >('am_viewer_beats');
 final _level = _lib
     .lookupFunction<
       Float Function(Pointer<Void>),
@@ -609,6 +614,20 @@ class Viewer {
         return (Int8List.fromList(buf.asTypedList(n)), j['done'] as bool);
       } finally {
         malloc.free(buf);
+        malloc.free(p);
+      }
+    });
+  }
+
+  /// The beats of media [uri]'s sound, in ms from the file's start (Motive's Bookmark Beats):
+  /// `bpm`, and lists `onsets`, `kicks` and `beats`. Waits until the file is decoded.
+  Future<Map<String, dynamic>> beats(String uri) {
+    final address = _address;
+    return Isolate.run(() {
+      final p = uri.toNativeUtf8();
+      try {
+        return _take(_beats(Pointer.fromAddress(address), p));
+      } finally {
         malloc.free(p);
       }
     });

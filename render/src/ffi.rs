@@ -401,6 +401,28 @@ pub unsafe extern "C" fn am_viewer_peaks(viewer: *mut Viewer, uri: *const c_char
     })
 }
 
+/// The beats of the sound of media `uri` (`audio::beats`, Motive's Bookmark Beats): `bpm`, and
+/// `onsets`, `kicks` and `beats` in ms from the start of the file. Waits for the decode.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed; `uri` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_beats(viewer: *mut Viewer, uri: *const c_char) -> *mut c_char {
+    if viewer.is_null() || uri.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    let uri = unsafe { CStr::from_ptr(uri) }.to_string_lossy();
+    // SAFETY: guaranteed by the caller.
+    let file = unsafe { lock(viewer) }.renderer.media_file(&uri);
+    let value = catch_unwind(AssertUnwindSafe(|| crate::audio::beats(&file?)));
+    to_c(match value {
+        Ok(None) => error("no sound in this file"),
+        Ok(Some(b)) => json!({ "ok": true, "bpm": b.bpm, "onsets": b.onsets, "strength": b.strength, "kicks": b.kicks, "beats": b.beats }),
+        Err(_) => error("internal error"),
+    })
+}
+
 /// The bounds of the layer at `path` (a JSON array of ids) at `t_ms`, as AM's `boundsAtTime`
 /// gives them: `bounds` is `[left, top, right, bottom]` in the scene holding the layer.
 ///

@@ -96,6 +96,7 @@ class _Drag {
   bool landed = false;
   double scrolled = 0; // px the timeline auto-scrolled under the finger
   double dy = 0; // reorder offset
+  int? snap; // the bookmark an edge sits on, for one tick per new snap
 }
 
 /// shown, as AM does while a layer is being edited.
@@ -337,7 +338,51 @@ class _AmTimelineState extends State<AmTimeline>
           d.end = d.start + l.endMs - l.startMs;
         case _Mode.reorder:
       }
+      _snapToMarks(d, frame);
     });
+  }
+
+  /// Motive's addition (AM does not snap here): an edge within 8 dp of a bookmark lands on it,
+  /// so cuts follow bookmarked beats. A move snaps whichever edge is nearer.
+  void _snapToMarks(_Drag d, int frame) {
+    final reach = 8 * 1000 / _pps;
+    int? near(int t) {
+      int? best;
+      for (final m in widget.bookmarks) {
+        if ((m - t).abs() <= reach &&
+            (best == null || (m - t).abs() < (best - t).abs())) {
+          best = m;
+        }
+      }
+      return best;
+    }
+
+    int? hit;
+    switch (d.mode) {
+      case _Mode.trimStart:
+        if (near(d.start) case final m? when m < d.end - frame) {
+          d.start = hit = m;
+        }
+      case _Mode.trimEnd:
+        if (near(d.end) case final m? when m > d.start + frame) d.end = hit = m;
+      case _Mode.move:
+        final len = d.end - d.start;
+        final (a, b) = (near(d.start), near(d.end));
+        final useEnd =
+            b != null && (a == null || (b - d.end).abs() < (a - d.start).abs());
+        if (useEnd && b - len >= 0) {
+          hit = b;
+          d.start = b - len;
+          d.end = b;
+        } else if (a != null) {
+          hit = a;
+          d.start = a;
+          d.end = a + len;
+        }
+      case _Mode.reorder:
+    }
+    if (hit != null && hit != d.snap) HapticFeedback.selectionClick();
+    d.snap = hit;
   }
 
   void _onUp(PointerUpEvent e) {

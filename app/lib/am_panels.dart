@@ -220,7 +220,11 @@ class AmElementPanel extends StatelessWidget {
     this.place = 0,
     this.onMoveToPlayhead,
     this.onExpandToPlayhead,
+    this.onBeats,
   });
+
+  /// Motive's Bookmark Beats, shown on audio layers (not in AM).
+  final VoidCallback? onBeats;
 
   /// 200 dp under a phone's timeline; a desk's inspector gives its whole height.
   final double height;
@@ -405,6 +409,24 @@ class AmElementPanel extends StatelessWidget {
               ],
             ),
           ),
+          if (onBeats != null) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 57,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _PanelButton(
+                      icon: 'ic_bookmark_add',
+                      label: 'Bookmark Beats',
+                      iconSize: 24,
+                      onPressed: onBeats,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (visual) ...[
             const SizedBox(height: 10),
             SizedBox(
