@@ -82,6 +82,12 @@ const _toolTabs = {
     AmSettingTab('ac_ic_blendop', 'Blending & Opacity', 'opacity'),
   ],
   AmTool.speed: [AmSettingTab('ac_ic_speed', 'Speed', 'speed')],
+  // lq:1988-1996; the view tab's icon follows the camera type (_toolPanel).
+  AmTool.cameraOptions: [
+    AmSettingTab('ic_cameraoption_perspective_select', 'Camera View', ''),
+    AmSettingTab('ic_cameraoption_focusblur', 'Focus Blur', ''),
+    AmSettingTab('ic_cameraoption_fog', 'Fog', ''),
+  ],
   AmTool.volume: [AmSettingTab('ac_ic_audio', 'Volume', 'gain')],
   AmTool.effects: [AmSettingTab('ac_ic_effects', 'Effects', '')],
   AmTool.editShape: [AmSettingTab('ac_add_shape', 'Edit Shape', '')],
@@ -90,6 +96,9 @@ const _toolTabs = {
 /// The copied layers, kept across projects while the app runs, as AM's clipboard (LQ) is,
 /// with how many there are and, for one, its kind (Paste Style needs it).
 String? _clip;
+
+/// The media folder of the project the clip came from: its `amproj:` files live there.
+String? _clipMedia;
 int _clipCount = 0;
 String? _clipKind;
 
@@ -110,13 +119,14 @@ const _toolTitles = {
   AmTool.moveTransform: 'Move & Transform',
   AmTool.colorFill: 'Color & Fill',
   AmTool.borderShadow: 'Border & Shadow',
-  AmTool.speed: 'Speed',
+  AmTool.speed: 'Time Remapping',
   AmTool.volume: 'Volume',
   AmTool.effects: 'Effects',
   AmTool.editShape: 'Edit Shape',
   AmTool.editPoints: 'Edit Points',
   AmTool.editDrawing: 'Drawing',
   AmTool.blendingOpacity: 'Blending & Opacity',
+  AmTool.cameraOptions: 'Camera Options',
 };
 
 /// AM's edit screen: the project bar, the preview, the play bar and the timeline; a selected
@@ -2114,6 +2124,31 @@ class _EditorPageState extends State<EditorPage>
       builder: (context, box) {
         final k = box.maxWidth / v.width;
         Offset scene(Offset p) => p / k;
+        // SET:500-533: with camera view off each camera shows its frame and, for a perspective
+        // one, an X; the editor draws it, export never does.
+        // shortcut: with camera view on AM still frames the other cameras while paused; left out.
+        final local = _ms - _base(_scope);
+        final cams = _cameraView
+            ? const <Layer>[]
+            : [
+                for (final l in _layers)
+                  if (l.kind == 'camera' &&
+                      !l.hidden &&
+                      l.startMs <= local &&
+                      local < l.endMs)
+                    l,
+              ];
+        if (cams.isNotEmpty) {
+          frame = CustomPaint(
+            foregroundPainter: _CameraFrames(
+              cams,
+              Size(v.width.toDouble(), v.height.toDouble()),
+              k,
+              _zoom,
+            ),
+            child: frame,
+          );
+        }
         return Listener(
           behavior: HitTestBehavior.opaque,
           onPointerDown: (e) {
@@ -3267,6 +3302,10 @@ class _EditorPageState extends State<EditorPage>
       // AM keys one value at a time: the width, or the row last tapped (gy:4111-4324).
       'Stroke' => ['stroke.size'],
       'Shadow' => ['shadow.${_edgeKey(_shadowRows)}'],
+      // lq.getKeyableSettings: fov (perspective only), or the selected row's value.
+      'Camera View' => [if (l.camera['orthographic'] != true) 'camera.fov'],
+      'Focus Blur' => ['camera.${_edgeKey(_focusRows)}'],
+      'Fog' => ['camera.${_edgeKey(_fogRows)}'],
       _ when (_border ?? borders) < borders => [
         'border.$_border.${_edgeKey(_borderRows)}',
       ],
@@ -3280,6 +3319,30 @@ class _EditorPageState extends State<EditorPage>
     return _find(path.sublist(0, path.length - 1))?.children ?? const [];
   }
 
+  /// Gives this project the `amproj:` media files [clip] names from the project it was copied
+  /// in, linked to the same copy in the media pool, so pasted sound and pictures are not missing.
+  // shortcut: a file of the same name already here is kept, even when its bytes differ; rename
+  // the pasted uri when that shows up.
+  Future<void> _bringClipMedia(String clip) async {
+    final from = _clipMedia, to = widget.mediaDir;
+    if (from == null || to == null || from == to) return;
+    // Projects sit in <root>/<id>/media; the pool is beside <root> (ProjectStore.pool).
+    final pool = '${Directory(to).parent.parent.parent.path}/media_pool';
+    final names = {
+      for (final m in RegExp(r'amproj:([^"<]+)').allMatches(clip))
+        Uri.decodeFull(m[1]!),
+    };
+    for (final name in names) {
+      final src = File('$from/$name');
+      if (!src.existsSync() || File('$to/$name').existsSync()) continue;
+      try {
+        await linkMedia(src.path, '$to/$name', pool);
+      } catch (e) {
+        _message('Could not copy $name: $e');
+      }
+    }
+  }
+
   /// AM's copy and paste menu (EA.qCI): it acts on the selected layer or the multi-selection.
   void _copyPasteMenu(BuildContext anchor, Layer? l) {
     final targets = l != null ? [l] : _picked();
@@ -3291,6 +3354,7 @@ class _EditorPageState extends State<EditorPage>
         k == 1 ? one : many.replaceFirst('%d', '$k');
     Future<void> pasteStyle(Set<String> parts) async {
       if (clip == null || parts.isEmpty) return;
+      await _bringClipMedia(clip);
       await _edit({
         'op': 'batch',
         'ops': [
@@ -3348,6 +3412,7 @@ class _EditorPageState extends State<EditorPage>
                   _clip = await _call(
                     (v) => v.copy([for (final t in targets) t.path]),
                   );
+                  _clipMedia = widget.mediaDir;
                   _clipCount = n;
                   _clipKind = n == 1 ? targets.single.kind : null;
                   _message(n == 1 ? 'Layer copied' : '$n layers copied');
@@ -3359,6 +3424,7 @@ class _EditorPageState extends State<EditorPage>
           onTap: clip == null
               ? null
               : () async {
+                  await _bringClipMedia(clip);
                   // The earliest copied layer starts at the playhead (ik action_paste_element).
                   await _edit({
                     'op': 'paste',
@@ -3775,8 +3841,6 @@ class _EditorPageState extends State<EditorPage>
     });
   }
 
-  // shortcut: AM's solo-layer and camera preview modes are left out; they need renderer options.
-
   void _setZoom(double z) {
     setState(() => _zoom = z.clamp(0.01, 64.0));
     _show(_ms);
@@ -3802,6 +3866,9 @@ class _EditorPageState extends State<EditorPage>
 
   /// The view-mode Solo button (gLa/Ts): normal, only the selection, the selection at 50%.
   int _soloMode = 0;
+
+  /// AM's camera view (UserPreviewMode.cameraPreview): off when a project opens.
+  bool _cameraView = false;
   int _gridSpacing = 40;
 
   /// The ids the Solo mode acts on: the selected layer or the multi-selection, main scene only.
@@ -3935,14 +4002,26 @@ class _EditorPageState extends State<EditorPage>
                   ),
           ),
           cell(
-            // shortcut: Active Camera View is not built (inventory session 13); AM disables
-            // the button when the scene has no camera, and so does Motive for now.
-            Center(
-              child: AmIcon(
-                'ic_preview_mode_camera_off',
-                color: hasCamera ? AmColors.s1 : AmColors.s1,
-              ),
-            ),
+            // EA.RTt: enabled while the scene has a camera, hidden ones too (EA:4303).
+            hasCamera
+                ? AmIconButton(
+                    icon: _cameraView
+                        ? 'ic_preview_mode_camera_on'
+                        : 'ic_preview_mode_camera_off',
+                    tooltip: 'Active Camera View',
+                    color: _cameraView ? AmColors.y1 : AmColors.w1,
+                    onPressed: () {
+                      setState(() => _cameraView = !_cameraView);
+                      _viewer?.cameraView(_cameraView);
+                      _show(_ms);
+                    },
+                  )
+                : const Center(
+                    child: AmIcon(
+                      'ic_preview_mode_camera_off',
+                      color: AmColors.s1,
+                    ),
+                  ),
           ),
           Expanded(
             flex: 18,
@@ -4480,7 +4559,8 @@ class _EditorPageState extends State<EditorPage>
           )
         : switch ((selected, tool)) {
             (null, _) => _navBar(),
-            (final l?, null) => AmElementBar(
+            // The volume card keeps the layer's own top bar (Df.hjU adds no top bar fragment).
+            (final l?, null || AmTool.volume) => AmElementBar(
               layer: l,
               onBack: () => setState(_deselect),
               onRename: () => _rename(l),
@@ -5027,6 +5107,16 @@ class _EditorPageState extends State<EditorPage>
     if (tool == AmTool.borderShadow && !l.edges.containsKey('stroke')) {
       tabs = tabs.sublist(1);
     }
+    if (tool == AmTool.cameraOptions && l.camera['orthographic'] == true) {
+      tabs = [
+        const AmSettingTab(
+          'ic_cameraoption_parallel_select',
+          'Camera View',
+          '',
+        ),
+        ...tabs.sublist(1),
+      ];
+    }
     if (tool == AmTool.moveTransform) {
       tabs = [
         // mP: tapping the active Move tab swaps in its alt tab, Pivot.
@@ -5064,7 +5154,9 @@ class _EditorPageState extends State<EditorPage>
       onKeyframe: tool == AmTool.colorFill && l.fill['type'] != 'color'
           ? null
           : props.isEmpty &&
-                (tool == AmTool.borderShadow || tool == AmTool.effects)
+                (tool == AmTool.borderShadow ||
+                    tool == AmTool.effects ||
+                    tool == AmTool.cameraOptions)
           ? null
           : props.isEmpty
           ? () => _message(switch (tool) {
@@ -5126,32 +5218,20 @@ class _EditorPageState extends State<EditorPage>
           },
         ),
         (AmTool.blendingOpacity, _) => _blendingPanel(l),
-        (AmTool.speed, _) => _scalarTab(
-          l,
-          'speed',
-          'SPEED',
-          unit: '×',
-          digits: 2,
-          perDp: 0.01,
-          min: 0.1,
-          max: 10,
-        ),
+        (AmTool.cameraOptions, _) => switch (tabs[tab].tooltip) {
+          'Camera View' => _cameraViewTab(l),
+          'Focus Blur' => _focusBlurTab(l),
+          _ => _fogTab(l),
+        },
+        (AmTool.speed, _) => _speedTab(l),
         (AmTool.effects, _) => _effectsTab(l),
         (AmTool.editShape, _) => _shapeTab(l),
         // Edit Points has its own panel (_pointsPanel).
         (AmTool.editPoints || AmTool.editDrawing, _) => const SizedBox.shrink(),
         // Opens its own page instead (_editText).
         (AmTool.editText || AmTool.editGroup, _) => const SizedBox(),
-        (AmTool.volume, _) => _scalarTab(
-          l,
-          'gain',
-          'VOLUME',
-          scale: 100,
-          unit: '%',
-          perDp: 0.005,
-          min: 0,
-          max: 2,
-        ),
+        // Volume is a card over the layer panel instead (_volumeCard).
+        (AmTool.volume, _) => const SizedBox.shrink(),
       },
     );
   }
@@ -5719,40 +5799,448 @@ class _EditorPageState extends State<EditorPage>
 
   /// One number: swiping sideways changes it by [perDp] per dp, tapping asks for it. It is
   /// shown times [scale] with [unit], and kept between [min] and [max].
-  Widget _scalarTab(
-    Layer l,
-    String prop,
-    String caption, {
-    double scale = 1,
-    String unit = '',
-    int digits = 0,
-    double perDp = 0.005,
-    required double min,
-    required double max,
-  }) {
-    final value = _value(l, prop);
-    final x = value.isEmpty ? 0.0 : value[0];
-    return AmTrackpad(
-      guide: 'Swipe here to adjust',
-      onPan: (d) {
-        final now = _value(l, prop);
-        if (now.isEmpty) return;
-        setState(
-          () => _drag = (prop, [(now[0] + d.dx * perDp).clamp(min, max)]),
+  // ---- Time Remapping (fragment_speed_keyframe.xml; re/notes/speed-spec.md) ----
+
+  /// The speed and length when a Time Remapping drag began: xz rebuilds every step from it.
+  (double, int)? _speedFrom;
+
+  Widget _speedTab(Layer l) {
+    final v = _value(l, 'speed');
+    final speed = v.isEmpty ? 1.0 : v[0];
+    final keyed = l.props['speed']?.keyed ?? false;
+    final now = _msIn(l);
+    // xz.TRi; the end buttons go to the frame's end, the start ones to its start.
+    Widget retime(String icon, String tip, bool on, bool end, BorderRadius r) =>
+        Expanded(
+          child: Opacity(
+            opacity: on ? 1 : 0.35,
+            child: Material(
+              color: AmColors.s9,
+              borderRadius: r,
+              clipBehavior: Clip.antiAlias,
+              child: Tooltip(
+                message: tip,
+                child: InkWell(
+                  highlightColor: const Color(0x19000000),
+                  onTap: on
+                      ? () => _edit({
+                          'op': 'retime',
+                          'path': l.path,
+                          'end': end,
+                          'ms': end ? _frameEnd(now) : _frameStart(now),
+                        })
+                      : null,
+                  child: Center(child: AmIcon(icon, width: 23, height: 23)),
+                ),
+              ),
+            ),
+          ),
         );
-      },
-      onPanEnd: () => _dragEnd(l),
-      top: AmValueBoxes(
-        groups: [
-          [(caption, '${_number(x * scale, digits)}$unit')],
+    const gap = SizedBox(width: 1.5);
+    final inside = now >= l.startMs + 1 && now < l.endMs;
+    return ColoredBox(
+      color: AmColors.a9,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(15, 16, 15, 0),
+            child: SizedBox(
+              height: 37,
+              child: Row(
+                children: [
+                  retime(
+                    'ac_ic_retime_extend_start',
+                    'Extend start',
+                    now < l.startMs,
+                    false,
+                    const BorderRadius.horizontal(left: Radius.circular(4)),
+                  ),
+                  gap,
+                  retime(
+                    'ac_ic_retime_reduce_start',
+                    'Reduce start',
+                    inside,
+                    false,
+                    BorderRadius.zero,
+                  ),
+                  gap,
+                  retime(
+                    'ic_ac_ic_retime_reduce_end',
+                    'Reduce end',
+                    inside,
+                    true,
+                    BorderRadius.zero,
+                  ),
+                  gap,
+                  retime(
+                    'ic_ac_ic_retime_extend_end',
+                    'Extend end',
+                    now > l.endMs,
+                    true,
+                    const BorderRadius.horizontal(right: Radius.circular(4)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 32),
+          // speedControlText: %.2fx, 12 dp, not tappable (no keypad here).
+          Text(
+            '${speed.toStringAsFixed(2)}x',
+            style: const TextStyle(color: AmColors.w1, fontSize: 12),
+          ),
+          const SizedBox(height: 4),
+          SizedBox(
+            height: 40,
+            child: Row(
+              children: [
+                const SizedBox(width: 4),
+                const SizedBox(
+                  width: 40,
+                  child: Center(
+                    child: AmIcon('ac_ic_speed_slow', color: Color(0xff9d9fa5)),
+                  ),
+                ),
+                Expanded(
+                  child: AmSlider(
+                    value: speed.clamp(0.001, 4.0),
+                    min: 0.001,
+                    max: 4,
+                    step: 0.05,
+                    origin: 1,
+                    thumb: 25,
+                    snaps: const [0.25, 0.5, 0.75, 1, 2, 3],
+                    ticks: const [0, 0.5, 1, 2, 3, 4],
+                    onStart: () => _speedFrom = (speed, l.endMs - l.startMs),
+                    onChanged: (x) {
+                      // shortcut: a keyed speed only sets the keyframe here (no length change);
+                      // Motive plays the first speed keyframe only.
+                      if (keyed) return _dragTo(l, 'speed', [x]);
+                      final from = _speedFrom;
+                      if (from == null) return;
+                      setState(() => _drag = ('speed', [x]));
+                      _live(
+                        () => {
+                          'op': 'set_speed',
+                          'path': l.path,
+                          'speed': x,
+                          'from': [from.$1, from.$2],
+                        },
+                      );
+                    },
+                    onEnd: () async {
+                      if (keyed) return _dragEnd(l);
+                      _speedFrom = null;
+                      await _closeLive();
+                      if (mounted) setState(() => _drag = null);
+                    },
+                  ),
+                ),
+                const SizedBox(
+                  width: 40,
+                  child: Center(
+                    child: AmIcon('ac_ic_speed_fast', color: Color(0xff9d9fa5)),
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
+            ),
+          ),
         ],
-        onEdit: (_, _) => _askIn(
-          '',
-          x * scale,
-          min * scale,
-          max * scale,
-          (n) => _setValue(l, prop, [(n / scale).clamp(min, max)]),
+      ),
+    );
+  }
+
+  // ---- Camera Options (fragment_camera_options.xml; re/notes/camera-spec.md 6) ----
+
+  static const _focusRows = {
+    'focus_distance',
+    'depth_of_field',
+    'blur_strength',
+  };
+  static const _fogRows = {'fog_color', 'fog_near', 'fog_far'};
+
+  /// CameraElementKt.calcCameraZoom and calcCameraFov, by the scene's longer side.
+  double _cameraZoom(double fov) =>
+      _sceneLong / math.tan(fov / 2 * math.pi / 180) / 2;
+  double _cameraFov(double zoom) =>
+      2 * math.atan(_sceneLong / zoom / 2) * 180 / math.pi;
+  double get _sceneLong =>
+      math.max(_viewer?.width ?? 1, _viewer?.height ?? 1).toDouble();
+
+  /// The title and the not keyable on/off switch of the Focus Blur and Fog tabs.
+  Widget _cameraHeader(Layer l, String title, String flag) => SizedBox(
+    height: 37.5,
+    child: Row(
+      children: [
+        const SizedBox(width: 13),
+        Text(title, style: const TextStyle(fontSize: 15, color: AmColors.w1)),
+        const Spacer(),
+        AmSwitch(
+          label: title,
+          value: l.camera[flag] == true,
+          onChanged: (on) =>
+              _edit({'op': 'set_camera', 'path': l.path, flag: on}),
         ),
+        const SizedBox(width: 13),
+      ],
+    ),
+  );
+
+  Widget _focusBlurTab(Layer l) {
+    final z = _value(l, 'location').elementAtOrNull(2) ?? 0;
+    final focus = _value(l, 'camera.focus_distance').firstOrNull ?? 0;
+    return ColoredBox(
+      color: AmColors.a9,
+      child: Column(
+        children: [
+          _cameraHeader(l, 'Focus Blur', 'focus_blur'),
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.zero,
+              children: [
+                _spinnerRow(
+                  l,
+                  name: 'focus_distance',
+                  caption: 'Focus Distance',
+                  prop: 'camera.focus_distance',
+                  rows: _focusRows,
+                  step: 1,
+                  min: -9999,
+                  max: 9999,
+                  text: (v) => '${v.round()}',
+                  // lq.SeG: the focus plane's own z.
+                  aux: '${(focus + z).round()}',
+                ),
+                _spinnerRow(
+                  l,
+                  name: 'depth_of_field',
+                  caption: 'Depth of Field',
+                  prop: 'camera.depth_of_field',
+                  rows: _focusRows,
+                  step: 1,
+                  max: 9999,
+                  text: (v) => '${v.round()}',
+                ),
+                _spinnerRow(
+                  l,
+                  name: 'blur_strength',
+                  caption: 'Blur Strength',
+                  prop: 'camera.blur_strength',
+                  rows: _focusRows,
+                  step: 0.005,
+                  max: 2,
+                  keypadScale: 1,
+                  text: (v) => v.toStringAsFixed(3),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _fogTab(Layer l) => ColoredBox(
+    color: AmColors.a9,
+    child: Column(
+      children: [
+        _cameraHeader(l, 'Fog', 'fog'),
+        Expanded(
+          child: ListView(
+            padding: EdgeInsets.zero,
+            children: [
+              _colorRow(l, 'camera.fog_color', _fogRows, name: 'fog_color'),
+              for (final (name, caption) in [
+                ('fog_near', 'Near Distance'),
+                ('fog_far', 'Far Distance'),
+              ])
+                _spinnerRow(
+                  l,
+                  name: name,
+                  caption: caption,
+                  prop: 'camera.$name',
+                  rows: _fogRows,
+                  step: 1,
+                  min: -9999,
+                  max: 9999,
+                  text: (v) => '${v.round()}',
+                ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  /// The Camera View tab (cameraViewHolder): the perspective button, the frustum lines with the
+  /// field of view's dial, and the zoom dial under them. Zoom changes only the field of view.
+  // shortcut: the angle dial is a straight vertical ruler, not AM's curved one (spinnerCurve).
+  Widget _cameraViewTab(Layer l) {
+    final ortho = l.camera['orthographic'] == true;
+    final fov = _value(l, 'camera.fov').firstOrNull ?? 60;
+    final zoom = _cameraZoom(fov);
+    final (zMin, zMax) = (
+      _cameraZoom(179.9).truncate(),
+      _cameraZoom(0.1).truncate(),
+    );
+    Widget box(String text, String label, VoidCallback onTap) => Semantics(
+      button: true,
+      label: label,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(4),
+        child: Container(
+          width: 56,
+          height: 36,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: AmColors.a11,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              text,
+              style: const TextStyle(fontSize: 15, color: AmColors.w1),
+            ),
+          ),
+        ),
+      ),
+    );
+    return ColoredBox(
+      color: AmColors.a9,
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final h = c.maxHeight;
+          // Bottom up: the zoom dial (36 dp, 10.5 dp over the edge), its box 5 dp above it,
+          // and the line view ending 25 dp above the dial.
+          final spinTop = h - 10.5 - 36;
+          final lineTop = 10.0, lineBottom = spinTop - 25;
+          final mid = (lineTop + lineBottom) / 2;
+          return Stack(
+            children: [
+              const Positioned(
+                left: 13,
+                top: 0,
+                height: 37.5,
+                child: Center(
+                  child: Text(
+                    'Camera View',
+                    style: TextStyle(fontSize: 15, color: amP6),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 46,
+                right: 10,
+                top: lineTop,
+                bottom: h - lineBottom,
+                child: IgnorePointer(
+                  child: CustomPaint(painter: _CameraLines(ortho)),
+                ),
+              ),
+              Positioned(
+                left: 10,
+                top: mid - 15,
+                width: 33,
+                height: 30,
+                child: Material(
+                  color: AmColors.s9,
+                  borderRadius: BorderRadius.circular(5),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(5),
+                    onTap: () => _edit({
+                      'op': 'set_camera',
+                      'path': l.path,
+                      'orthographic': !ortho,
+                    }),
+                    child: Tooltip(
+                      message: ortho ? 'Orthographic' : 'Perspective',
+                      child: Center(
+                        child: AmIcon(
+                          ortho
+                              ? 'ic_camera_parallel'
+                              : 'ic_camera_perspective',
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (!ortho) ...[
+                // cameraAngleSpinner: fov x 10, 0.1..179.9 degrees, bright every 5 degrees.
+                Positioned(
+                  right: 10,
+                  width: 36,
+                  top: lineTop,
+                  bottom: h - lineBottom,
+                  child: RotatedBox(
+                    quarterTurns: 1,
+                    child: AmValueSpinner(
+                      value: (fov * 10).round(),
+                      min: 1,
+                      max: 1799,
+                      bright: {for (var i = 50; i < 1800; i += 50) i},
+                      onChanged: (i) => _dragTo(l, 'camera.fov', [i / 10]),
+                      onEnd: () => _dragEnd(l),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: mid - 18,
+                  child: Center(
+                    child: box(
+                      '${fov.toStringAsFixed(1)}º',
+                      'View angle',
+                      () => _askIn(
+                        '',
+                        fov,
+                        0.1,
+                        179.9,
+                        (x) => _setValue(l, 'camera.fov', [x]),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: spinTop - 5 - 36,
+                  child: Center(
+                    child: box(
+                      '${zoom.truncate()}',
+                      'Zoom',
+                      () => _askIn(
+                        '',
+                        zoom,
+                        zMin.toDouble(),
+                        zMax.toDouble(),
+                        (x) => _setValue(l, 'camera.fov', [_cameraFov(x)]),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: spinTop,
+                  height: 36,
+                  child: AmValueSpinner(
+                    value: zoom.truncate().clamp(zMin, zMax),
+                    min: zMin,
+                    max: zMax,
+                    onChanged: (i) =>
+                        _dragTo(l, 'camera.fov', [_cameraFov(i.toDouble())]),
+                    onEnd: () => _dragEnd(l),
+                  ),
+                ),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -7715,43 +8203,80 @@ class _EditorPageState extends State<EditorPage>
     AmTool? tool,
     Viewer v, {
     double height = 200,
-  }) => tool == null
-      ? AmElementPanel(
-          height: height,
-          layer: selected,
-          inRange:
-              _msIn(selected) > selected.startMs &&
-              _msIn(selected) < selected.endMs,
-          place: _msIn(selected) < selected.startMs
-              ? -1
-              : _msIn(selected) > selected.endMs
-              ? 1
-              : 0,
-          onMoveToPlayhead: () => _toPlayhead(selected, move: true),
-          onExpandToPlayhead: () => _toPlayhead(selected, move: false),
-          onTool: (t) => _openTool(selected, t),
-          onTrimStart: () => _edit({
-            'op': 'trim_start',
-            'path': selected.path,
-            'ms': _msIn(selected),
-          }),
-          onTrimEnd: () => _edit({
-            'op': 'trim_end',
-            'path': selected.path,
-            'ms': _msIn(selected),
-          }),
-          onSplit: () => _edit({
-            'op': 'split',
-            'path': selected.path,
-            'ms': _msIn(selected),
-          }),
-          onNoAudio: () => _message('This layer has no sound'),
+  }) => tool == null || tool == AmTool.volume
+      ? Stack(
+          children: [
+            _elementPanel(selected, height),
+            if (tool == AmTool.volume)
+              Positioned(
+                left: 22,
+                top: 15,
+                right: 22,
+                height: 168,
+                child: _volumeCard(selected),
+              ),
+          ],
         )
       : tool == AmTool.editPoints
       ? _pointsPanel(selected)
       : tool == AmTool.editDrawing
       ? _drawingPanel(height: height)
       : _toolPanel(selected, tool, v, height: height);
+
+  Widget _volumeCard(Layer l) {
+    final v = _value(l, 'gain');
+    final gain = v.isEmpty ? 1.0 : v[0];
+    final state = l.props['gain'];
+    final ease = state == null ? -1 : _easeKey(l, state);
+    return AmVolumeCard(
+      gain: gain,
+      onChanged: (p) => _dragTo(l, 'gain', [p / 100]),
+      onEnd: () => _dragEnd(l),
+      // ji.FRI: one field, 0..150, decimals allowed.
+      onValueTap: () => _askIn(
+        '',
+        gain * 100,
+        0,
+        150,
+        (n) => _setValue(l, 'gain', [n / 100]),
+      ),
+      keyframeHere: state != null && _keyHere(l, state) >= 0,
+      onKeyframe: () => _toggleKeyframes(l, ['gain']),
+      easing: ease >= 0 ? state!.keys[ease].easing : null,
+      onEasing: (e) => _edit({
+        'op': 'set_easing',
+        'path': l.path,
+        'prop': 'gain',
+        'index': ease,
+        'easing': e,
+      }),
+      onClosed: () => setState(() => _tool = null),
+    );
+  }
+
+  Widget _elementPanel(Layer selected, double height) => AmElementPanel(
+    height: height,
+    layer: selected,
+    inRange:
+        _msIn(selected) > selected.startMs && _msIn(selected) < selected.endMs,
+    place: _msIn(selected) < selected.startMs
+        ? -1
+        : _msIn(selected) > selected.endMs
+        ? 1
+        : 0,
+    onMoveToPlayhead: () => _toPlayhead(selected, move: true),
+    onExpandToPlayhead: () => _toPlayhead(selected, move: false),
+    onTool: (t) => _openTool(selected, t),
+    onTrimStart: () => _edit({
+      'op': 'trim_start',
+      'path': selected.path,
+      'ms': _msIn(selected),
+    }),
+    onTrimEnd: () =>
+        _edit({'op': 'trim_end', 'path': selected.path, 'ms': _msIn(selected)}),
+    onSplit: () =>
+        _edit({'op': 'split', 'path': selected.path, 'ms': _msIn(selected)}),
+  );
 
   /// AM's add-layer popup (EditActivity's add menu).
   Widget _addPopup({double height = 251}) => AmAddPopup(
@@ -8560,6 +9085,97 @@ class _MultiOutlines extends CustomPainter {
 
 /// preview-layermenu-spec A.3: the outline twice, black 2.5 dp under white 2 dp, the same width
 /// on screen at any zoom, and the faint location dot (1.25 dp grey disc, 1 dp black ring).
+/// CameraViewPerspective: W1 1 dp lines opening to the right, or dashed parallels.
+class _CameraLines extends CustomPainter {
+  _CameraLines(this.ortho);
+  final bool ortho;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()
+      ..color = AmColors.w1
+      ..strokeWidth = 1;
+    final h = size.height, w = size.width;
+    if (!ortho) {
+      canvas.drawLine(Offset(0, h / 2 - 5), Offset(w, 0), p);
+      canvas.drawLine(Offset(0, h / 2 + 5), Offset(w, h), p);
+      return;
+    }
+    for (final y in [h / 2 - 5, h / 2 + 5]) {
+      for (var x = -2.0; x < w; x += 10) {
+        canvas.drawLine(Offset(math.max(0, x), y), Offset(x + 5, y), p);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CameraLines old) => old.ortho != ortho;
+}
+
+/// CameraElementTypeImpl.render: each camera's view rectangle on the z = 0 plane under its own
+/// transform, with both diagonals for a perspective camera; a 1 dp gray stroke under a 0.5 dp
+/// black one, both at 75%.
+class _CameraFrames extends CustomPainter {
+  _CameraFrames(this.cams, this.scene, this.k, this.zoom);
+
+  final List<Layer> cams;
+  final Size scene;
+  final double k, zoom;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path();
+    for (final c in cams) {
+      List<double> v(String p, List<double> d) => c.props[p]?.value ?? d;
+      final loc = v('location', const [0, 0, 0]);
+      final fov = v('camera.fov', const [60])[0];
+      final dist = -(loc.length > 2 ? loc[2] : 0);
+      if (dist <= 0) continue;
+      // calcCameraDimensions(fov, -z).
+      final f = math.tan(fov / 2 * math.pi / 180) * 2 * dist;
+      final m = math.max(scene.width, scene.height);
+      final w = scene.width / m * f, h = scene.height / m * f;
+      final scale = v('scale', const [1, 1]), pivot = v('pivot', const [0, 0]);
+      final r = v('rotation', const [0])[0] * math.pi / 180;
+      Offset at(double x, double y) {
+        final sx = (x - pivot[0]) * scale[0], sy = (y - pivot[1]) * scale[1];
+        return Offset(
+              loc[0] + sx * math.cos(r) - sy * math.sin(r),
+              loc[1] + sx * math.sin(r) + sy * math.cos(r),
+            ) *
+            k;
+      }
+
+      final tl = at(-w / 2, -h / 2), tr = at(w / 2, -h / 2);
+      final br = at(w / 2, h / 2), bl = at(-w / 2, h / 2);
+      path.addPolygon([tl, tr, br, bl], true);
+      if (c.camera['orthographic'] != true) {
+        path
+          ..moveTo(bl.dx, bl.dy)
+          ..lineTo(tr.dx, tr.dy)
+          ..moveTo(tl.dx, tl.dy)
+          ..lineTo(br.dx, br.dy);
+      }
+    }
+    for (final (w, c) in [
+      (1.0, const Color(0xbf808080)),
+      (0.5, const Color(0xbf000000)),
+    ]) {
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = w / zoom
+          ..color = c,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CameraFrames old) =>
+      !identical(old.cams, cams) || old.k != k || old.zoom != zoom;
+}
+
 class _SelOutline extends CustomPainter {
   _SelOutline(this.sel, this.k, this.zoom);
 

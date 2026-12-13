@@ -26,6 +26,9 @@ struct Inner {
     /// AM's view-mode Solo button (gLa/Ts, SceneRenderingKt): 1 shows only the `ids` of the main
     /// scene, 2 draws them at half opacity; 0 or no ids draws as usual. Preview only.
     solo: (i32, Vec<i64>),
+    /// AM's camera view button (EA.RTt): the preview looks through the camera layer. Off by
+    /// default, as when AM opens a project; export always looks through it.
+    camera_view: bool,
     /// The window the renderer draws into; after `renderer`, so its surface goes first.
     #[cfg(target_os = "android")]
     window: Option<NativeWindow>,
@@ -102,7 +105,8 @@ pub unsafe extern "C" fn am_viewer_present(viewer: *mut Viewer, t_ms: i64, ahead
     }
     // SAFETY: guaranteed by the caller.
     let v = unsafe { lock(viewer) };
-    to_c(match catch_unwind(AssertUnwindSafe(|| v.renderer.present(&preview_scene(&v), &v.assets, t_ms, ahead != 0))) {
+    let r = catch_unwind(AssertUnwindSafe(|| preview(&v, |r, s| r.present(s, &v.assets, t_ms, ahead != 0))));
+    to_c(match r {
         Ok(Ok(skipped)) => json!({ "ok": true, "skipped": skipped }),
         Ok(Err(e)) => error(e),
         Err(_) => error("internal error"),
@@ -141,6 +145,7 @@ fn open(bytes: &[u8], assets_dir: PathBuf, media: Option<PathBuf>) -> Result<(Vi
         assets,
         renderer,
         solo: (0, Vec::new()),
+        camera_view: false,
         #[cfg(target_os = "android")]
         window: None,
     };
@@ -286,7 +291,7 @@ pub unsafe extern "C" fn am_viewer_render(viewer: *mut Viewer, t_ms: i64, w: u32
     }
     // SAFETY: guaranteed by the caller.
     let v = unsafe { lock(viewer) };
-    let value = match catch_unwind(AssertUnwindSafe(|| v.renderer.render_sized(&preview_scene(&v), &v.assets, t_ms, w, h))) {
+    let value = match catch_unwind(AssertUnwindSafe(|| preview(&v, |r, s| r.render_sized(s, &v.assets, t_ms, w, h)))) {
         Ok(Ok(frame)) if frame.rgba.len() == len => {
             // SAFETY: `rgba` has `len` writable bytes, and `len` is the frame's size.
             unsafe { std::ptr::copy_nonoverlapping(frame.rgba.as_ptr(), rgba, len) };
@@ -621,6 +626,28 @@ pub unsafe extern "C" fn am_viewer_play(viewer: *mut Viewer, t_ms: i64) -> *mut 
     // SAFETY: guaranteed by the caller.
     let mut sound = unsafe { &*viewer }.1.lock().unwrap_or_else(|e| e.into_inner());
     *sound = Some(crate::audio::Playback::start(scene, files, t_ms));
+    to_c(json!({ "ok": true }))
+}
+
+/// Draws the preview with `draw`: the Solo mode's scene, seen as the camera view button says.
+fn preview<T>(v: &Inner, draw: impl FnOnce(&Renderer, &am_core::model::scene::Scene) -> T) -> T {
+    v.renderer.camera_view.set(v.camera_view);
+    let out = draw(&v.renderer, &preview_scene(v));
+    v.renderer.camera_view.set(true);
+    out
+}
+
+/// Turns AM's camera view on or off for the preview.
+///
+/// # Safety
+/// `viewer` comes from `am_viewer_open` and is not closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_viewer_camera_view(viewer: *mut Viewer, on: u8) -> *mut c_char {
+    if viewer.is_null() {
+        return to_c(error("null argument"));
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe { lock(viewer) }.camera_view = on != 0;
     to_c(json!({ "ok": true }))
 }
 

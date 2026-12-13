@@ -498,12 +498,33 @@ class AmSlider extends StatefulWidget {
     required this.onChanged,
     this.origin = 0,
     this.ticks = const [],
+    this.snaps = const [],
+    this.thumb = 18,
     this.onStart,
     this.onEnd,
   });
 
   final double value, min, max, step, origin;
   final List<double> ticks;
+
+  /// AS snapValues: each owns a flat [_snapMargin] zone, and a finger within half of it lands
+  /// exactly on the value.
+  final List<double> snaps;
+
+  /// The thumb's diameter: the effect sliders' layouts set 18 dp, alightSliderNormal is 25.
+  final double thumb;
+
+  static const _snapMargin = 8.0;
+
+  /// AS.x: where [v] sits on a [w] wide slider, snap zones included.
+  double xOf(double v, double w) {
+    final u = w - thumb - snaps.length * _snapMargin;
+    return thumb / 2 +
+        (v - min) * u / math.max(1e-9, max - min) +
+        _snapMargin * snaps.where((s) => s < v).length +
+        (snaps.contains(v) ? _snapMargin / 2 : 0);
+  }
+
   final ValueChanged<double> onChanged;
   final VoidCallback? onStart, onEnd;
 
@@ -512,16 +533,24 @@ class AmSlider extends StatefulWidget {
 }
 
 class _AmSliderState extends State<AmSlider> {
-  static const _thumb = 18.0;
   double? _start;
   bool _dragging = false;
 
-  /// AS.k2h with no snap values: the value under x, floored to the step, clamped.
+  /// AS.k2h: a snap value when x is in its zone, else the value under x floored to the step
+  /// (v - v % step, so from 0, not from min) and clamped.
   double _at(double x, double w) {
     final b = widget;
-    final v = (b.min + (x - _thumb / 2) * (b.max - b.min) / (w - _thumb))
+    const m = AmSlider._snapMargin;
+    for (final s in b.snaps) {
+      final sx = b.xOf(s, w);
+      if (x >= sx - m / 2 && x <= sx + m / 2 + 1) return s;
+    }
+    final passed = b.snaps.where((s) => b.xOf(s, w) < x).length;
+    final u = w - b.thumb - b.snaps.length * m;
+    final v = (b.min + (x - b.thumb / 2 - m * passed) * (b.max - b.min) / u)
         .clamp(b.min, b.max);
-    return (b.min + ((v - b.min) / b.step).floor() * b.step).clamp(b.min, b.max);
+    // A rounding nudge so 0.15 / 0.05 floors to 3, not 2.
+    return ((v / b.step + 1e-6).floor() * b.step).clamp(b.min, b.max);
   }
 
   @override
@@ -562,10 +591,9 @@ class _SliderPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    const thumb = _AmSliderState._thumb;
+    final thumb = s.thumb;
     final w = size.width, h = size.height;
-    double x(double v) =>
-        thumb / 2 + (v - s.min) * (w - thumb) / math.max(1e-9, s.max - s.min);
+    double x(double v) => s.xOf(v, w);
     final p = Paint()
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
@@ -579,7 +607,11 @@ class _SliderPainter extends CustomPainter {
     canvas.drawLine(Offset(thumb / 2, h / 2), Offset(w - thumb / 2, h / 2), p);
     p.color = AmColors.y1;
     // AS.omz raises a value below min to min.
-    canvas.drawLine(Offset(x(math.max(s.origin, s.min)), h / 2), Offset(x(s.value), h / 2), p);
+    canvas.drawLine(
+      Offset(x(math.max(s.origin, s.min)), h / 2),
+      Offset(x(s.value), h / 2),
+      p,
+    );
     canvas.drawCircle(
       Offset(x(s.value), h / 2),
       thumb / 2,
@@ -593,7 +625,8 @@ class _SliderPainter extends CustomPainter {
       old.s.min != s.min ||
       old.s.max != s.max ||
       old.s.origin != s.origin ||
-      !listEquals(old.s.ticks, s.ticks);
+      !listEquals(old.s.ticks, s.ticks) ||
+      !listEquals(old.s.snaps, s.snaps);
 }
 
 /// swm.BTh for FLOAT and ANGLE values: the decimals follow [step]; an angle ends in º and, past

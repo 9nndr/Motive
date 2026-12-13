@@ -250,9 +250,32 @@ fn unsupported_parts_are_reported() {
             "shape ``: effect com.alightcreative.effects.blur: not in assets",
             "shape ``: effect com.alightcreative.effects.drawing.stroketaper: app-code effect, not run yet",
             "shape ``: effect com.alightcreative.effect.growparts: built-in script com.alightcreative.script.growparts, not run yet",
-            "text `hello`: font missing.ttf not in the assets' fonts folder",
         ]
     );
+}
+
+/// A font that is not loaded draws in Roboto, as AM's null typeface falls back to Android's
+/// default, instead of the text going missing.
+#[test]
+fn text_in_a_missing_font_falls_back_to_roboto() {
+    let Some(assets) = assets() else { return };
+    if !assets.fonts.contains_key("Roboto-400.ttf") {
+        return;
+    }
+    let frame = |font: &str| {
+        let src = format!(
+            r##"<scene width="200" height="100" fps="30" bgcolor="#ff000000">
+              <text id="1" startTime="0" endTime="1000" fillType="color" size="10" font="{font}" wrapWidth="200" align="center">
+                <transform><location value="100.0,50.0,0.0" /></transform>
+                <fillColor value="#ffffffff" /><content>Hello</content></text></scene>"##
+        );
+        let (scene, _) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+        Renderer::new().unwrap().render(&scene, &assets, 0).unwrap()
+    };
+    let (missing, roboto) = (frame("googlefonts?name=Nope&amp;weight=400"), frame(""));
+    assert!(missing.skipped.is_empty(), "{:?}", missing.skipped);
+    assert!(roboto.rgba.chunks(4).any(|p| p[0] > 128), "Roboto draws");
+    assert_eq!(missing.rgba, roboto.rgba);
 }
 
 /// AM runs these with V8; every asset script must also run under QuickJS with default parameters.
@@ -363,7 +386,7 @@ fn viewer_c_abi_opens_renders_and_edits() {
       <shape id="1" startTime="0" endTime="500" fillType="color" s=".rect">
         <transform><location value="1.0,1.0,0.0" /></transform>
         <fillColor value="#ffff0000" /><property name="size" type="vec2" value="1.0,1.0" /></shape>
-      <text id="2" startTime="0" endTime="800" fillType="color" font="imported?name=missing.ttf"><content>x</content></text></scene>"##;
+      <text id="2" startTime="0" endTime="800" fillType="none"><content>x</content></text></scene>"##;
     let assets = CString::new(dir.to_str().unwrap()).unwrap();
     let mut viewer = std::ptr::null_mut();
     let info = json(unsafe { am_viewer_open(src.as_ptr(), src.len(), assets.as_ptr(), std::ptr::null(), &mut viewer) });
@@ -372,7 +395,6 @@ fn viewer_c_abi_opens_renders_and_edits() {
     let mut rgba = vec![0u8; 4 * 2 * 4];
     let r = json(unsafe { am_viewer_render(viewer, 100, 4, 2, rgba.as_mut_ptr(), rgba.len()) });
     assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(r["skipped"][0], "text ``: font missing.ttf not in the assets' fonts folder");
     assert_eq!((&rgba[0..4], &rgba[12..16]), (&[255, 0, 0, 255][..], &[0, 0, 255, 255][..]));
     let r = json(unsafe { am_viewer_render(viewer, 100, 4, 2, rgba.as_mut_ptr(), 3) });
     assert_eq!(r["ok"], false);
@@ -1286,4 +1308,33 @@ fn gif_and_frame_zip_exports_cover_the_range() {
     assert_eq!(names.lines().count(), 8);
     assert!(std::process::Command::new("unzip").arg("-tq").arg(&zip).status().unwrap().success());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Fog mixes a layer toward the fog color by its distance from the camera (CEK:121-129); the
+/// editor's camera view off looks through AM's default camera, which has no fog.
+#[test]
+fn camera_fog_and_camera_view_off() {
+    let Some(assets) = assets() else { return };
+    // The camera sits 200 / tan(30°) / 2 = 173.2 in front of z = 0, the default camera's place,
+    // so only its fog shows.
+    let src = r##"<scene width="200" height="100" fps="30" bgcolor="#ff000000">
+      <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+        <transform><location value="50.0,50.0,0.0" /></transform>
+        <fillColor value="#ffff0000" /><property name="size" type="vec2" value="10.0,10.0" /></shape>
+      <camera id="2" startTime="0" endTime="1000" type="perspective">
+        <transform><location value="100.0,50.0,-173.20508" /></transform>
+        <fov value="60.0" />
+        <fog><color value="#ff00ff00" /><near-z value="0.0" /><far-z value="346.41016" /></fog>
+      </camera>
+    </scene>"##;
+    let (scene, unread) = read_project(&Document::parse(src.as_bytes()).unwrap()).unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
+    let r = Renderer::new().unwrap();
+    let f = r.render(&scene, &assets, 0).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    // Half way from near to far: half red, half the fog's green.
+    let p = f.pixel(50, 50);
+    assert!(p[0].abs_diff(128) <= 2 && p[1].abs_diff(128) <= 2 && p[2] == 0, "{p:?}");
+    r.camera_view.set(false);
+    assert_eq!(r.render(&scene, &assets, 0).unwrap().pixel(50, 50), [255, 0, 0, 255], "default camera: no fog");
 }

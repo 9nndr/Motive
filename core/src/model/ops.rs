@@ -36,6 +36,10 @@ pub enum Prop {
     Gain,
     /// Color and size on every edge; opacity and offset on the shadow only, as AM writes them.
     Edge(Edge, EdgeField),
+    /// A camera's `camera.fov` (degrees), `camera.focus_distance`, `camera.depth_of_field`,
+    /// `camera.blur_strength`, `camera.fog_color` (`[r, g, b, a]`), `camera.fog_near` or
+    /// `camera.fog_far`.
+    Camera(String),
     /// An animatable parameter of the effect at an index.
     Effect(usize, String),
     /// An animatable parameter of a live shape.
@@ -150,6 +154,7 @@ impl TryFrom<String> for Prop {
             "speed" => Prop::Speed,
             "gain" => Prop::Gain,
             _ if s.starts_with("shape.") => Prop::Shape(s["shape.".len()..].to_owned()),
+            _ if s.starts_with("camera.") => Prop::Camera(s["camera.".len()..].to_owned()),
             _ if s.starts_with("knot.") => {
                 let bad = || format!("bad knot `{s}`");
                 let mut it = s["knot.".len()..].split('.');
@@ -296,6 +301,9 @@ pub enum Op {
     /// AM's Object tab Camera (pT.NLH): "Camera N" looking at the scene from the distance where
     /// one unit shows at scale 1 for a 60 degree view, focus and fog set from that distance.
     AddCamera { parent: Vec<i64>, start_ms: i32, end_ms: i32 },
+    /// Camera Options' switches, which are not keyable: the view tab's perspective button
+    /// (lq:1772) and the Focus Blur and Fog switches. A missing one stays as it is.
+    SetCamera { path: Vec<i64>, orthographic: Option<bool>, focus_blur: Option<bool>, fog: Option<bool> },
     /// AM's Object tab Empty Group (pT.EPL): "Group N" holding an empty scene the size of the
     /// one it is added to, transparent, at its middle.
     AddEmptyGroup { parent: Vec<i64>, start_ms: i32, end_ms: i32 },
@@ -435,6 +443,14 @@ pub enum Op {
     /// `action_split`, `action_align_*`) on the layers `paths` names, with the playhead at
     /// `now` ms in the frame `frame_start`..`frame_end`: see [`time_ops`].
     TimeAction { paths: Vec<Vec<i64>>, action: String, now: i32, frame_start: i32, frame_end: i32 },
+    /// The Time Remapping slider (xz.Zw, BC.BIh): one constant `speed`, and the layer's end
+    /// moved so it plays the source span it played at `from` (speed, length in ms), the state
+    /// at touch-down, as AM rebuilds every step from that.
+    SetSpeed { path: Vec<i64>, speed: f32, from: (f32, i32) },
+    /// A Time Remapping retime button (xz k, H31, Wu, qvw): the start, or the end with `end`,
+    /// moves to `ms` and every speed value scales by old length / new length, so the same
+    /// source span fills the new length.
+    Retime { path: Vec<i64>, end: bool, ms: i32 },
     /// One step of a live shape handle drag (gLa.X.S on MOVE): handle `handle` of the layer
     /// moves from `from` to `to` in scene pixels, with the handles read at `ms` on the main
     /// timeline and the playhead at `t` in the layer; `lock` and `from_center` are the top bar's
@@ -670,6 +686,24 @@ macro_rules! on_prop {
             Prop::FillColor => { let $k = &mut $e.fill_color; $body }
             Prop::Speed => { let $k = &mut $e.speed_map; $body }
             Prop::Gain => { let $k = &mut $e.gain; $body }
+            Prop::Camera(name) => {
+                let ElementKind::Camera(c) = &mut $e.kind else { return Err("not a camera".into()) };
+                match name.as_str() {
+                    "fog_color" => { let $k = &mut c.fog_color; $body }
+                    _ => {
+                        let $k = match name.as_str() {
+                            "fov" => &mut c.fov,
+                            "focus_distance" => &mut c.focus_distance,
+                            "depth_of_field" => &mut c.depth_of_field,
+                            "blur_strength" => &mut c.blur_strength,
+                            "fog_near" => &mut c.fog_near,
+                            "fog_far" => &mut c.fog_far,
+                            _ => return Err(format!("no camera value `{name}`")),
+                        };
+                        $body
+                    }
+                }
+            }
             Prop::Edge(edge, field) => {
                 let d = edge_mut($e, *edge)?;
                 match field {
@@ -1013,6 +1047,28 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             let e = element(scene, path)?;
             (e.start_time, e.end_time) = (*start_ms, *end_ms);
         }
+        Op::SetSpeed { path, speed, from: (s0, d0) } => {
+            if !(speed.is_finite() && *speed > 0.0) {
+                return Err("speed must be above 0".into());
+            }
+            let e = element(scene, path)?;
+            let len = (*d0 as f64 * *s0 as f64 / *speed as f64).round();
+            e.speed_map = Keyable::constant(*speed);
+            if len >= 1.0 && len < i32::MAX as f64 {
+                e.end_time = e.start_time + len as i32;
+            }
+        }
+        Op::Retime { path, end, ms } => {
+            let e = element(scene, path)?;
+            let (old, new) = (e.end_time - e.start_time, if *end { ms - e.start_time } else { e.end_time - ms });
+            let ratio = old as f32 / new as f32;
+            if new >= 1 && ratio.is_finite() {
+                for k in &mut e.speed_map.keyframes {
+                    k.value *= ratio;
+                }
+                if *end { e.end_time = *ms } else { e.start_time = *ms }
+            }
+        }
         Op::TrimStart { path, ms } => trim_start(element(scene, path)?, *ms)?,
         Op::TrimEnd { path, ms } => trim_end(element(scene, path)?, *ms)?,
         Op::ScaleBy { path, by, about } => {
@@ -1091,6 +1147,14 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
             e.transform.location = Keyable::constant([target.width as f32 / 2.0, target.height as f32 / 2.0, 0.0]);
             e.kind = ElementKind::NullObject;
             target.elements.push(e);
+        }
+        Op::SetCamera { path, orthographic, focus_blur, fog } => {
+            let ElementKind::Camera(c) = &mut element(scene, path)?.kind else { return Err("not a camera".into()) };
+            for (to, v) in [(&mut c.orthographic, orthographic), (&mut c.focus_blur, focus_blur), (&mut c.fog, fog)] {
+                if let Some(v) = v {
+                    *to = *v;
+                }
+            }
         }
         Op::AddCamera { parent, start_ms, end_ms } => {
             let id = max_id(scene) + 1;
@@ -2090,6 +2154,20 @@ pub fn outline(scene: &Scene, t_ms: f64) -> Value {
                     "in_ms": e.in_time,
                     "out_ms": e.out_time,
                 });
+                if let ElementKind::Camera(c) = &e.kind {
+                    for (k, kf) in [
+                        ("fov", &c.fov),
+                        ("focus_distance", &c.focus_distance),
+                        ("depth_of_field", &c.depth_of_field),
+                        ("blur_strength", &c.blur_strength),
+                        ("fog_near", &c.fog_near),
+                        ("fog_far", &c.fog_far),
+                    ] {
+                        v["props"][format!("camera.{k}")] = prop(kf, t);
+                    }
+                    v["props"]["camera.fog_color"] = prop(&c.fog_color, t);
+                    v["camera"] = json!({ "orthographic": c.orthographic, "focus_blur": c.focus_blur, "fog": c.fog });
+                }
                 if let ElementKind::Shape { live, path, .. } = &e.kind {
                     v["live"] = live.is_some().into();
                     v["shape"] = live.clone().into();
@@ -2255,6 +2333,23 @@ mod tests {
         group.kind = ElementKind::Nested { link: None, properties: Vec::new(), scene: Box::new(inner) };
         scene.elements.push(group);
         Project::new(scene)
+    }
+
+    #[test]
+    fn speed_sets_the_length_and_retime_scales_the_speed() {
+        let mut p = project();
+        let span = |p: &Project| (p.scene.elements[0].start_time, p.scene.elements[0].end_time, p.scene.elements[0].speed_map.keyframes[0].value);
+        // Each drag step starts from the touch-down state, 1x over 2000 ms.
+        p.apply(&op(r#"{"op":"set_speed","path":[7],"speed":4,"from":[1,2000]}"#)).unwrap();
+        p.apply(&op(r#"{"op":"set_speed","path":[7],"speed":0.5,"from":[1,2000]}"#)).unwrap();
+        assert_eq!(span(&p), (0, 4000, 0.5));
+        p.apply(&op(r#"{"op":"retime","path":[7],"end":true,"ms":2000}"#)).unwrap();
+        assert_eq!(span(&p), (0, 2000, 1.0));
+        p.apply(&op(r#"{"op":"retime","path":[7],"end":false,"ms":1000}"#)).unwrap();
+        assert_eq!(span(&p), (1000, 2000, 2.0));
+        p.apply(&op(r#"{"op":"retime","path":[7],"end":false,"ms":2000}"#)).unwrap();
+        assert_eq!(span(&p), (1000, 2000, 2.0), "no length left");
+        assert!(p.apply(&op(r#"{"op":"set_speed","path":[7],"speed":0,"from":[1,2000]}"#)).is_err());
     }
 
     #[test]
@@ -2605,6 +2700,16 @@ mod tests {
         let ElementKind::Camera(c) = &cam.kind else { panic!("not a camera") };
         assert_eq!(c.fog_far.keyframes[0].value, zoom * 2.0);
         assert!(matches!(p.scene.elements[n - 3].kind, ElementKind::NullObject));
+        // Camera Options: keyable values through set_value, the switches through set_camera.
+        let id = cam.id as i64;
+        p.apply(&op(&format!(r#"{{"op":"set_value","path":[{id}],"prop":"camera.fov","value":[45]}}"#))).unwrap();
+        p.apply(&op(&format!(r#"{{"op":"set_value","path":[{id}],"prop":"camera.fog_color","value":[1,0,0,1]}}"#))).unwrap();
+        p.apply(&op(&format!(r#"{{"op":"set_camera","path":[{id}],"fog":true}}"#))).unwrap();
+        let o = outline(&p.scene, 0.0);
+        let o = o.as_array().unwrap().iter().find(|l| l["id"] == id).unwrap();
+        assert_eq!((o["props"]["camera.fov"]["value"].clone(), o["props"]["camera.fog_color"]["value"].clone()), (json!([45.0]), json!([1.0, 0.0, 0.0, 1.0])));
+        assert_eq!(o["camera"], json!({ "orthographic": false, "focus_blur": false, "fog": true }));
+        assert!(p.apply(&op(r#"{"op":"set_value","path":[7],"prop":"camera.fov","value":[45]}"#)).is_err());
         p.apply(&op(r#"{"op":"add_empty_group","parent":[],"start_ms":0,"end_ms":2000}"#)).unwrap();
         let g = p.scene.elements.last().unwrap();
         assert_eq!(g.label, "Group 1");

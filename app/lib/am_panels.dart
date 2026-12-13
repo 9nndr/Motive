@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'am_blending.dart';
 import 'am_editor_bars.dart';
 import 'am_ui.dart';
 import 'core/am_render.dart';
@@ -27,6 +28,7 @@ enum AmTool {
   editDrawing,
   editText,
   editGroup,
+  cameraOptions,
 }
 
 /// The 42 dp bar that replaces the project bar while a layer is selected
@@ -215,7 +217,6 @@ class AmElementPanel extends StatelessWidget {
     required this.onTrimStart,
     required this.onTrimEnd,
     required this.onSplit,
-    required this.onNoAudio,
     this.place = 0,
     this.onMoveToPlayhead,
     this.onExpandToPlayhead,
@@ -235,7 +236,7 @@ class AmElementPanel extends StatelessWidget {
   /// Whether the playhead is inside the layer, where AM offers trimming.
   final bool inRange;
   final ValueChanged<AmTool> onTool;
-  final VoidCallback onTrimStart, onTrimEnd, onSplit, onNoAudio;
+  final VoidCallback onTrimStart, onTrimEnd, onSplit;
 
   @override
   Widget build(BuildContext context) {
@@ -365,22 +366,41 @@ class AmElementPanel extends StatelessWidget {
                     ),
                   ),
                 gap,
+                // Df:865-895: a layer without sound gets ic_no_audio, disabled.
                 Expanded(
-                  child: layer.props.containsKey('gain')
-                      ? _PanelButton(
-                          icon: 'ac_ic_audio',
-                          label: null,
-                          tooltip: 'Volume',
-                          iconSize: 22,
-                          onPressed: () => onTool(AmTool.volume),
-                        )
-                      : _PanelButton(
-                          icon: 'ic_no_audio',
-                          label: null,
-                          tooltip: 'No audio',
-                          iconSize: 22,
-                          onPressed: onNoAudio,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      layer.props.containsKey('gain')
+                          ? _PanelButton(
+                              icon: 'ac_ic_audio',
+                              label: null,
+                              tooltip: 'Volume',
+                              iconSize: 22,
+                              onPressed: () => onTool(AmTool.volume),
+                            )
+                          : const _PanelButton(
+                              icon: 'ic_no_audio',
+                              label: null,
+                              tooltip: 'No audio',
+                              iconSize: 22,
+                              onPressed: null,
+                            ),
+                      // buttonAudioCue: the 4 dp corner mark under the card's green one.
+                      if (layer.props.containsKey('gain'))
+                        const Positioned(
+                          left: 5,
+                          bottom: 3,
+                          child: IgnorePointer(
+                            child: AmIcon(
+                              'ac_audio_cue_normal',
+                              width: 4,
+                              height: 4,
+                            ),
+                          ),
                         ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -456,6 +476,7 @@ class AmElementPanel extends StatelessWidget {
                           'text' => () => onTool(AmTool.editText),
                           'group' => () => onTool(AmTool.editGroup),
                           'drawing' => () => onTool(AmTool.editDrawing),
+                          'camera' => () => onTool(AmTool.cameraOptions),
                           _ => null,
                         },
                       ),
@@ -607,46 +628,12 @@ class AmSettingsFrame extends StatelessWidget {
                 color: AmColors.w1,
               ),
             ),
-            // lOk.L: with fewer than two keyframes AM asks for them; else its graph editor opens.
-            // shortcut: the preset menu stands in for the graph editor (OT2).
             Opacity(
               opacity: onKeyframe == null ? 0.5 : 1,
-              child: Builder(
-                builder: (anchor) => AmIconButton(
-                  icon: 'ac_ic_anim_curve',
-                  tooltip: 'Easing',
-                  color: AmColors.w1,
-                  onPressed: onKeyframe == null
-                      ? null
-                      : easing == null
-                      ? () => showDialog<void>(
-                          context: anchor,
-                          builder: (c) => AlertDialog(
-                            backgroundColor: AmColors.s8,
-                            title: const Text(
-                              'Keyframes Required',
-                              style: TextStyle(color: AmColors.w1),
-                            ),
-                            content: const Text(
-                              'Before adjusting animation easing you must first create at '
-                              'least two keyframes.\n\nIf you already have keyframes on '
-                              'another property, select that property before adjusting '
-                              'easing.',
-                              style: TextStyle(color: AmColors.w1),
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.of(c).pop(),
-                                child: const Text('OK'),
-                              ),
-                            ],
-                          ),
-                        )
-                      : () => showAmPopupMenu(anchor, [
-                          for (final e in {...amEasings.keys, ?easing})
-                            (amEasings[e] ?? 'Custom', () => onEasing(e)),
-                        ]),
-                ),
+              child: AmEasingButton(
+                easing: easing,
+                enabled: onKeyframe != null,
+                onEasing: onEasing,
               ),
             ),
             if (more case final more?)
@@ -742,6 +729,289 @@ class AmSettingsFrame extends StatelessWidget {
       ),
     );
   }
+}
+
+/// AM's volume card (wGw/ji, fragment_volume_custom_base + fragment_volume_edit;
+/// re/notes/volume-spec.md): it grows out of the layer panel's Audio button over the panel's
+/// three button rows, and holds one 0..150 SeekBar. Its green Audio button closes it again.
+class AmVolumeCard extends StatefulWidget {
+  const AmVolumeCard({
+    super.key,
+    required this.gain,
+    required this.onChanged,
+    required this.onEnd,
+    required this.onValueTap,
+    required this.keyframeHere,
+    required this.onKeyframe,
+    required this.easing,
+    required this.onEasing,
+    required this.onClosed,
+  });
+
+  final double gain;
+
+  /// A drag step, in percent (SeekBar progress).
+  final ValueChanged<int> onChanged;
+  final VoidCallback onEnd, onValueTap, onKeyframe, onClosed;
+  final bool keyframeHere;
+  final String? easing;
+  final ValueChanged<String> onEasing;
+
+  @override
+  State<AmVolumeCard> createState() => _AmVolumeCardState();
+}
+
+class _AmVolumeCardState extends State<AmVolumeCard>
+    with SingleTickerProviderStateMixin {
+  // ji.oU / ji.o: a 200 ms clip that grows from, and shrinks back into, the top-right corner.
+  late final _reveal = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 200),
+  )..forward();
+
+  @override
+  void dispose() {
+    _reveal.dispose();
+    super.dispose();
+  }
+
+  Future<void> _close() async {
+    await _reveal.reverse();
+    if (mounted) widget.onClosed();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final w = widget;
+    final percent = (w.gain * 100).round();
+    Widget cell() => const Expanded(child: SizedBox());
+    return AnimatedBuilder(
+      animation: _reveal,
+      builder: (context, child) => ClipRect(
+        clipper: _CornerReveal(Curves.easeInOut.transform(_reveal.value)),
+        child: child,
+      ),
+      child: Container(
+        decoration: BoxDecoration(
+          color: AmColors.a10,
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Column(
+          children: [
+            // The 38 dp S8 strip copies row 0, so the Audio cell sits on the Audio button.
+            Container(
+              height: 38,
+              decoration: const BoxDecoration(
+                color: AmColors.s8,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(4)),
+              ),
+              child: Row(
+                children: [
+                  cell(),
+                  const SizedBox(width: 6),
+                  cell(),
+                  const SizedBox(width: 1),
+                  cell(),
+                  const SizedBox(width: 1),
+                  cell(),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Tooltip(
+                      message: 'Close volume',
+                      child: InkWell(
+                        onTap: _close,
+                        child: Stack(
+                          children: [
+                            const Center(
+                              child: AmIcon(
+                                'ac_ic_audio',
+                                height: 22,
+                                color: AmColors.y1,
+                              ),
+                            ),
+                            const Positioned(
+                              left: 5,
+                              bottom: 3,
+                              child: AmIcon(
+                                'ac_audio_cue_press',
+                                width: 4,
+                                height: 4,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Row(
+                children: [
+                  // The left column starts at the card's top (42 dp cells), so its keyframe
+                  // and easing buttons are its 2nd and 3rd cells, partly under the strip.
+                  SizedBox(
+                    width: 50,
+                    child: Transform.translate(
+                      offset: const Offset(0, 4),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            height: 42,
+                            child: AmIconButton(
+                              icon: w.keyframeHere
+                                  ? 'ac_ic_delete_keyframe'
+                                  : 'ac_ic_add_keyframe',
+                              tooltip: w.keyframeHere
+                                  ? 'Remove keyframe'
+                                  : 'Add keyframe',
+                              color: AmColors.w1,
+                              onPressed: w.onKeyframe,
+                            ),
+                          ),
+                          SizedBox(
+                            height: 42,
+                            child: AmEasingButton(
+                              easing: w.easing,
+                              enabled: true,
+                              onEasing: w.onEasing,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.all(15),
+                      child: Row(
+                        children: [
+                          const SizedBox(width: 8),
+                          const AmIcon(
+                            'ac_ic_audiolevel',
+                            width: 15,
+                            height: 12,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: SizedBox(
+                              height: 40,
+                              child: AmSeekBar(
+                                progress: percent.clamp(0, 150),
+                                max: 150,
+                                onChanged: w.onChanged,
+                                onEnd: w.onEnd,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Semantics(
+                            button: true,
+                            label: 'Volume',
+                            child: InkWell(
+                              onTap: w.onValueTap,
+                              borderRadius: BorderRadius.circular(4),
+                              child: Container(
+                                width: 56,
+                                height: 36,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: const Color(0x0cffffff),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  '$percent',
+                                  style: const TextStyle(
+                                    color: AmColors.w1,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CornerReveal extends CustomClipper<Rect> {
+  _CornerReveal(this.f);
+  final double f;
+
+  @override
+  Rect getClip(Size s) =>
+      Rect.fromLTRB(s.width * (1 - f), 0, s.width, s.height * f);
+
+  @override
+  bool shouldReclip(_CornerReveal old) => old.f != f;
+}
+
+/// lOk.L's easing button: with fewer than two keyframes AM asks for them; else its graph
+/// editor opens.
+// shortcut: the preset menu stands in for the graph editor (OT2).
+class AmEasingButton extends StatelessWidget {
+  const AmEasingButton({
+    super.key,
+    required this.easing,
+    required this.enabled,
+    required this.onEasing,
+  });
+
+  /// The easing the button edits, or null when the value has fewer than two keyframes.
+  final String? easing;
+  final bool enabled;
+  final ValueChanged<String> onEasing;
+
+  @override
+  Widget build(BuildContext context) => Builder(
+    builder: (anchor) => AmIconButton(
+      icon: 'ac_ic_anim_curve',
+      tooltip: 'Easing',
+      color: AmColors.w1,
+      onPressed: !enabled
+          ? null
+          : easing == null
+          ? () => showDialog<void>(
+              context: anchor,
+              builder: (c) => AlertDialog(
+                backgroundColor: AmColors.s8,
+                title: const Text(
+                  'Keyframes Required',
+                  style: TextStyle(color: AmColors.w1),
+                ),
+                content: const Text(
+                  'Before adjusting animation easing you must first create at '
+                  'least two keyframes.\n\nIf you already have keyframes on '
+                  'another property, select that property before adjusting '
+                  'easing.',
+                  style: TextStyle(color: AmColors.w1),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(c).pop(),
+                    child: const Text('OK'),
+                  ),
+                ],
+              ),
+            )
+          : () => showAmPopupMenu(anchor, [
+              for (final e in {...amEasings.keys, ?easing})
+                (amEasings[e] ?? 'Custom', () => onEasing(e)),
+            ]),
+    ),
+  );
 }
 
 /// AM's popup menu (kxO with alight_popup_menu): [width] dp wide on S9 (popup_menu_bg_s9, 8 dp

@@ -408,8 +408,8 @@ void main() {
 
     await t.tap(find.byTooltip('Speed'));
     await t.pump();
-    await t.tap(find.byTooltip('Edit SPEED'));
-    await answer(t, '2');
+    // Time Remapping has no keypad: the slider sets the speed, and the length follows.
+    await t.drag(find.byType(AmSlider), const Offset(120, 0));
     await settle(t, () => kept.length == 3);
     expect(kept.last, contains('speed'));
     // AM's Speed panel has no More menu (only Move & Transform and Effects do).

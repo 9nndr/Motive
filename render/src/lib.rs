@@ -79,6 +79,9 @@ struct At {
     fphs: i32,
     root_fphs: i32,
     nested: bool,
+    /// Whether the scene's camera layers are looked through: AM's preview with camera view off
+    /// uses its default camera instead (SceneRenderingKt:311).
+    cameras: bool,
 }
 
 #[repr(C)]
@@ -358,7 +361,12 @@ struct Layer<'a> {
     /// A text's glyphs as AM rasterizes them (`getTextBitmap`): outlines in a bitmap of this size,
     /// which is the fill texture.
     glyphs: Option<(Vec<Outline>, [u32; 2])>,
+    /// The active camera's focus blur and fog, appended to the layer's effects (CEK:121-159).
+    camera_fx: Vec<InternalFx>,
 }
+
+/// An internal effect AM appends to a layer, with the parameters it sets.
+type InternalFx = (&'static str, Vec<(String, UValue)>);
 
 /// One copy of a layer's paint.
 struct Part {
@@ -437,6 +445,9 @@ pub struct Renderer {
     pending: RefCell<Option<(TexKey, wgpu::Texture)>>,
     /// The driver's compiled pipelines and the file they are saved to.
     pipeline_cache: Option<(wgpu::PipelineCache, std::path::PathBuf)>,
+    /// AM's camera view (UserPreviewMode.cameraPreview): on, frames are seen through the active
+    /// camera layer, as export always does; off, the editor's default, through AM's default camera.
+    pub camera_view: Cell<bool>,
 }
 
 impl Renderer {
@@ -542,6 +553,7 @@ impl Renderer {
             readback: Default::default(),
             pending: Default::default(),
             pipeline_cache,
+            camera_view: Cell::new(true),
         })
     }
 
@@ -580,7 +592,7 @@ impl Renderer {
         let clear = wgpu::Color { r: (bg.r * bg.a) as f64, g: (bg.g * bg.a) as f64, b: (bg.b * bg.a) as f64, a: bg.a as f64 };
         let mut enc = self.device.create_command_encoder(&Default::default());
         let mut skipped = Vec::new();
-        let at = At { ms: time_ms, fphs: scene.fphs, root_fphs: scene.fphs, nested: false };
+        let at = At { ms: time_ms, fphs: scene.fphs, root_fphs: scene.fphs, nested: false, cameras: self.camera_view.get() };
         let canvas = self.draw_scene(&mut enc, scene, assets, at, clear, &mut skipped)?;
         Ok((enc, canvas, skipped))
     }
@@ -743,7 +755,7 @@ impl Renderer {
         // Only effects that are pure shaders.
         el.effects.retain(|f| assets.effects.get(&f.id).is_some_and(|d| !d.groups.is_empty() && d.scripts.is_empty() && d.external.is_empty()));
         let mut alone = Scene { elements: vec![el], background: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, ..holder.clone() };
-        let at = At { ms: 500, fphs: alone.fphs, root_fphs: alone.fphs, nested: false };
+        let at = At { ms: 500, fphs: alone.fphs, root_fphs: alone.fphs, nested: false, cameras: false };
         let b = bounds_at(&alone, 0, assets, at);
         let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
         let loc = &mut alone.elements[0].transform.location;
@@ -771,7 +783,7 @@ impl Renderer {
         for (n, id) in path.iter().enumerate() {
             let i = holder.elements.iter().position(|x| x.id == *id).ok_or(format!("no layer {id}"))?;
             if n + 1 == path.len() {
-                return Ok(bounds_at(holder, i, assets, At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: n > 0 }));
+                return Ok(bounds_at(holder, i, assets, At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: n > 0, cameras: true }));
             }
             let ElementKind::Nested { scene: inner, .. } = &holder.elements[i].kind else { return Err(format!("layer {id} is not a group")) };
             holder = inner;
@@ -786,7 +798,7 @@ impl Renderer {
     // shortcut: the camera is left out, as in `handles`; add it with a camera hit fixture.
     pub fn hits(&self, scene: &Scene, assets: &Assets, parent: &[i64], x: f32, y: f32, time_ms: i64) -> Result<Vec<i64>, String> {
         let holder = scene_at(scene, parent)?;
-        let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: !parent.is_empty() };
+        let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: !parent.is_empty(), cameras: true };
         let mut out = Vec::new();
         for (i, e) in holder.elements.iter().enumerate() {
             if time_ms < e.start_time as i64 || time_ms >= e.end_time as i64 {
@@ -814,7 +826,7 @@ impl Renderer {
         if time_ms < e.start_time as i64 || time_ms >= e.end_time as i64 {
             return Ok((Vec::new(), None));
         }
-        let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: !parent.is_empty() };
+        let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: !parent.is_empty(), cameras: true };
         Ok(selection_shape(holder, i, assets, at).map_or((Vec::new(), None), |(p, d)| (p, Some(d))))
     }
 
@@ -839,7 +851,7 @@ impl Renderer {
                 ElementKind::Drawing(_) => (&None, &[][..]),
                 _ => return Ok(serde_json::Value::Null),
             };
-            let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: n > 0 };
+            let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: n > 0, cameras: true };
             let env = Env::for_element(e, at.ms, at.root_fphs);
             let mut st = ElState { tv: e.transform.at(&env), fill: e.fill_color.at(&env), disabled: HashMap::new(), text: content(e) };
             if has_scripts(e, assets) {
@@ -1414,7 +1426,8 @@ impl Renderer {
             }
         }
         // Borders and the drop shadow follow the layer's own effects (`OT2.endLayer`).
-        for (id, given) in edge_effects(layer.e, &layer.env) {
+        // The camera's effects join the end of the layer's own list, before the edges.
+        for (id, given) in layer.camera_fx.iter().cloned().chain(edge_effects(layer.e, &layer.env)) {
             let Some(def) = assets.effects.get(id) else {
                 skipped.push(format!("{}: {id} not in assets", layer.name));
                 continue;
@@ -2005,7 +2018,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     let group_at = |frame: i32| match &e.kind {
         ElementKind::Nested { scene: inner, .. } => {
             let r = retime_nested(e, inner, frame_middle_ms(frame, at.fphs), at.fphs);
-            r.render.then(|| At { ms: r.frame as i64 * 100_000 / r.fphs.max(1) as i64, fphs: r.fphs, root_fphs: at.root_fphs, nested: true })
+            r.render.then(|| At { ms: r.frame as i64 * 100_000 / r.fphs.max(1) as i64, fphs: r.fphs, root_fphs: at.root_fphs, nested: true, cameras: false })
         }
         _ => None,
     };
@@ -2061,10 +2074,19 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
             return Ok(None);
         }
         Some(t) => {
+            // A font not loaded (missing, or not downloaded yet) draws in Android's default, as
+            // AM's renderer gets a null typeface then (fonts-spec 72).
             let file = text::font_file(&t.font);
-            let Some(font) = assets.fonts.get(&file) else {
-                skip(format!("font {file} not in the assets' fonts folder"));
-                return Ok(None);
+            let (file, font) = match assets.fonts.get(&file) {
+                Some(f) => (file, f),
+                None => {
+                    let roboto = text::font_file("");
+                    let Some(f) = assets.fonts.get(&roboto) else {
+                        skip(format!("font {file} not in the assets' fonts folder"));
+                        return Ok(None);
+                    };
+                    (roboto, f)
+                }
             };
             Some((t, file, font))
         }
@@ -2159,7 +2181,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         // AM views the scripted previous frame through the parent and the camera; without scripts
         // only through the parent.
         prev = parented(scene, e, before.tv, assets, at_prev, &mut Vec::new(), &mut |_| {}).unwrap_or(before.tv);
-        prev = through_camera(scene, assets, at_prev, prev, &mut |_| {}).unwrap_or(prev);
+        prev = through_camera(scene, assets, at_prev, prev, &mut |_| {}, None).unwrap_or(prev);
         let report = &mut |why: String| skipped.push(format!("{name}: {why}"));
         let now = Clock { time: raw.time, prev_time: raw.time, frame, fphs };
         assets.run_scripts(scene, e, Group::BeforeRepeat, &now, &prev, size, &mut state, report);
@@ -2184,7 +2206,8 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     // the camera is hidden.
     let report = &mut |why: String| skipped.push(format!("{name}: {why}"));
     let tv = parented(scene, e, state.tv, assets, at_held, &mut Vec::new(), report).unwrap_or(state.tv);
-    let Some(tv) = through_camera(scene, assets, at_held, tv, report) else { return Ok(None) };
+    let mut camera_fx = Vec::new();
+    let Some(tv) = through_camera(scene, assets, at_held, tv, report, Some(&mut camera_fx)) else { return Ok(None) };
     // A copy the repeats drew at another time takes the layer's transform and fill there.
     let base = |t: Option<&repeat::Time>| match t {
         None => (state.tv, state.fill),
@@ -2270,7 +2293,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
         let (btv, own_fill) = base(copy.time.as_ref());
         let own = copy.mods.apply(btv);
         let ctv = parented(scene, e, own, assets, cat, &mut Vec::new(), &mut |_| {}).unwrap_or(own);
-        let Some(ctv) = through_camera(scene, assets, cat, ctv, &mut |_| {}) else { continue };
+        let Some(ctv) = through_camera(scene, assets, cat, ctv, &mut |_| {}, None) else { continue };
         let ratio = if tv.opacity > 0.0 { ctv.opacity / tv.opacity } else { copy.mods.opacity };
         let (c, o) = (copy.fill.unwrap_or(own_fill), o * ratio);
         let at_time;
@@ -2417,7 +2440,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
     // `renderMediaFill` spans text's glyph path bounds (`computeBounds` for media and gradient fills).
     let span = if text.is_some() { text::hull_bounds(&outlines) } else { bounds };
     let image = image.map(|(uri, video, mode)| (uri, video, mode, (span[2] - span[0]) / (span[3] - span[1])));
-    Ok(Some(Layer { e, name, parts, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, group, drawing, glyphs }))
+    Ok(Some(Layer { e, name, parts, env, tv, prev, bounds, disabled: state.disabled, mode, blend_fx, image, group, drawing, glyphs, camera_fx }))
 }
 
 const PROGRESS: &str = "com.alightcreative.effects.drawing.progress";
@@ -2784,16 +2807,18 @@ fn camera_zoom(scene: &Scene, fov: f32) -> f32 {
 
 /// `bakeCameraInternal`: `tv` as the active camera sees it at `at`, or `None` when the layer is not
 /// in front of the camera. Without a camera layer, or inside a group, AM uses a default perspective
-/// camera with a 60 degree field of view, which leaves layers at z = 0 as they are.
-fn through_camera(scene: &Scene, assets: &Assets, at: At, tv: TransformValue, report: &mut dyn FnMut(String)) -> Option<TransformValue> {
+/// camera with a 60 degree field of view, which leaves layers at z = 0 as they are. `fx` gets the
+/// camera's focus blur and fog for the layer.
+fn through_camera(scene: &Scene, assets: &Assets, at: At, tv: TransformValue, report: &mut dyn FnMut(String), fx: Option<&mut Vec<InternalFx>>) -> Option<TransformValue> {
     let center = [scene.width as f32 / 2.0, scene.height as f32 / 2.0];
     // `getActiveCameraAtTime`: the first visible camera, replaced by any later one whose span holds the time.
     let mut active = None;
-    for c in scene.elements.iter().filter(|c| matches!(c.kind, ElementKind::Camera(_)) && !c.hidden && !at.nested) {
+    for c in scene.elements.iter().filter(|c| matches!(c.kind, ElementKind::Camera(_)) && !c.hidden && !at.nested && at.cameras) {
         if active.is_none() || (c.start_time as i64 <= at.ms && at.ms <= c.end_time as i64) {
             active = Some(c);
         }
     }
+    let mut looks = None;
     let (location, rotation, zoom) = match active {
         Some(c @ SceneElement { kind: ElementKind::Camera(props), .. }) => {
             let env = Env::for_element(c, at.ms, at.root_fphs);
@@ -2803,9 +2828,10 @@ fn through_camera(scene: &Scene, assets: &Assets, at: At, tv: TransformValue, re
                 let clock = Clock { time: env.time, prev_time: env.previous_time, frame: at.ms * at.fphs as i64 / 100_000, fphs: at.fphs };
                 assets.run_scripts(scene, c, Group::BeforeRepeat, &clock, &prev, [0.0; 2], &mut st, report);
             }
-            if props.fog || props.focus_blur || c.effects.iter().any(|f| !f.hidden && f.id == "com.alightcreative.effects.motionblur4") {
-                report("camera fog, focus blur or motion blur, not drawn yet".into());
+            if c.effects.iter().any(|f| !f.hidden && f.id == "com.alightcreative.effects.motionblur4") {
+                report("camera motion blur, not drawn yet".into());
             }
+            looks = Some((props, env));
             let ct = parented(scene, c, st.tv, assets, at, &mut Vec::new(), report).unwrap_or(st.tv);
             (ct.location, ct.rotation, (!props.orthographic).then(|| camera_zoom(scene, props.fov.at(&env))))
         }
@@ -2820,6 +2846,26 @@ fn through_camera(scene: &Scene, assets: &Assets, at: At, tv: TransformValue, re
         return None;
     }
     let z = tv.location[2] - cam[2];
+    if let (Some(fx), Some((c, env))) = (fx, looks) {
+        let f = |v: f32| UValue::F(vec![v]);
+        // CEK:130-152: blur grows with the distance from the focus plane beyond the depth of field.
+        if c.focus_blur {
+            let (dof, focus) = (c.depth_of_field.at(&env), c.focus_distance.at(&env));
+            let blur = ((focus - z).abs() - dof).max(0.0) * c.blur_strength.at(&env) / (z + dof / 2.0);
+            if blur > 0.0 {
+                fx.push(("com.alightcreative.effects.gaussianblur", vec![("strength".into(), f(blur))]));
+            }
+        }
+        // CEK:121-129: the solid color effect mixes toward the fog color, more with distance.
+        if c.fog {
+            let (col, near, far) = (c.fog_color.at(&env), c.fog_near.at(&env), c.fog_far.at(&env));
+            let a = col.a * ((z - near) / (far - near)).clamp(0.0, 1.0);
+            if a > 0.0 {
+                let color = UValue::F(vec![col.r, col.g, col.b, 1.0]);
+                fx.push(("com.alightcreative.solidcolor", vec![("color".into(), color), ("alpha".into(), f(a)), ("blendMode".into(), UValue::Int(0))]));
+            }
+        }
+    }
     let k = zoom.map_or(1.0, |zoom| zoom / z);
     let d = rot2d([tv.location[0] + tv.pivot[0] - center[0] - cam[0], tv.location[1] + tv.pivot[1] - center[1] - cam[1]], -rotation);
     Some(TransformValue {
@@ -3081,7 +3127,7 @@ fn move_along_path(scene: &Scene, e: &SceneElement, assets: &Assets, script: &st
             up = scene.elements.iter().find(|x| x.id == id).and_then(|x| x.parent);
         }
         let penv = Env::for_element(parent, scene_ms, clock.fphs);
-        let at = At { ms: scene_ms, fphs: clock.fphs, root_fphs: clock.fphs, nested: false };
+        let at = At { ms: scene_ms, fphs: clock.fphs, root_fphs: clock.fphs, nested: false, cameras: true };
         let own = parent.transform.at(&penv);
         let ptv = parented(scene, parent, own, assets, at, &mut Vec::new(), &mut |_| {}).unwrap_or(own);
         first_contour(parent, &ptv.matrix(), assets, &penv)

@@ -103,6 +103,11 @@ final _solo = _lib
       Pointer<Utf8> Function(Pointer<Void>, Int32, Pointer<Utf8>),
       Pointer<Utf8> Function(Pointer<Void>, int, Pointer<Utf8>)
     >('am_viewer_solo');
+final _cameraView = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Void>, Uint8),
+      Pointer<Utf8> Function(Pointer<Void>, int)
+    >('am_viewer_camera_view');
 final _selection = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Int64),
@@ -361,6 +366,7 @@ class Layer {
       text = j['text'] as Map<String, dynamic>?,
       edges = j['edges'] as Map<String, dynamic>? ?? const {},
       fill = j['fill'] as Map<String, dynamic>? ?? const {},
+      camera = j['camera'] as Map<String, dynamic>? ?? const {},
       parent = j['parent'] as int?,
       tag = j['tag'] as String?,
       clippingMask = j['clipping_mask'] as bool? ?? false,
@@ -452,6 +458,10 @@ class Layer {
   /// (`kind`, `start_color`, `end_color`, `start`, `end`), `media_mode`, `media` (a uri) and
   /// `media_video` (the media is a video, not an image).
   final Map<String, dynamic> fill;
+
+  /// A camera's switches: `orthographic`, `focus_blur` and `fog` (empty for other layers); its
+  /// keyable values are in [props] as `camera.fov` and the rest.
+  final Map<String, dynamic> camera;
 
   /// The id of the layer this one is linked to, in the same list.
   final int? parent;
@@ -743,6 +753,11 @@ class Viewer {
       malloc.free(p);
     }
   }
+
+  /// AM's camera view button (preview only): look through the camera layer, or, off, through
+  /// AM's default camera as the editor does at first. Export always looks through the camera.
+  void cameraView(bool on) =>
+      _take(_cameraView(Pointer.fromAddress(_address), on ? 1 : 0));
 
   /// AM's `hitTestAtTime` at point ([x], [y]) of the scene at [parent] (group ids; empty for
   /// the root) at [ms]: ids of the layers there, bottom first.
