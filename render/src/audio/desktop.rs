@@ -4,7 +4,6 @@
 use super::Pcm;
 use std::path::Path;
 use std::sync::Arc;
-use std::process::Command;
 
 /// The first audio track at its own rate and channel count, handed to `publish` whole; never
 /// without one.
@@ -15,7 +14,7 @@ pub fn pcm(file: &Path, publish: &mut dyn FnMut(Arc<Pcm>)) {
 }
 
 fn decode(file: &Path) -> Option<Pcm> {
-    let probe = Command::new(crate::ff_tool("ffprobe"))
+    let probe = crate::ff_command("ffprobe")
         .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate,channels", "-of", "default=nw=1"])
         .arg(file)
         .output()
@@ -23,7 +22,7 @@ fn decode(file: &Path) -> Option<Pcm> {
     let text = String::from_utf8_lossy(&probe.stdout);
     let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')?.parse::<u32>().ok());
     let (rate, channels) = (get("sample_rate")?, get("channels")? as usize);
-    let out = Command::new(crate::ff_tool("ffmpeg"))
+    let out = crate::ff_command("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(file)
         .args(["-map", "0:a:0", "-f", "s16le", "-acodec", "pcm_s16le", "-"])

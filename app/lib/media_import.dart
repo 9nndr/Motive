@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:video_player/video_player.dart';
 
+import 'core/am_render.dart' show probeMediaFile;
+
 /// Lets the user pick an image or video, or a sound when [sound]; null if they cancel.
 typedef MediaPicker =
     Future<({String name, Stream<List<int>> data})?> Function(bool sound);
@@ -51,6 +53,7 @@ Future<({int width, int height, int? ms})> probeMedia(
     buffer.dispose();
     return size;
   }
+  if (Platform.isWindows) return probeMediaFile(path);
   final p = VideoPlayerController.file(File(path));
   try {
     await p.initialize();

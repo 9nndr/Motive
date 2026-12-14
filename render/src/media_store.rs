@@ -126,7 +126,7 @@ fn symlink(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
-// shortcut: no links where unix ones are missing; Motive ships on unix systems only.
+// shortcut: no links on Windows (they need Developer Mode), so media there is copied per project.
 #[cfg(not(unix))]
 fn symlink(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "no symbolic links"))

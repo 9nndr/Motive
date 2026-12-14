@@ -305,6 +305,23 @@ pub unsafe extern "C" fn am_media_link(from: *const c_char, to: *const c_char, p
     })
 }
 
+/// A media file's display size and length, read with ffprobe: `{ok, width, height, ms}`.
+///
+/// # Safety
+/// `file` is null or a NUL-terminated path.
+#[cfg(not(target_os = "android"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn am_media_probe(file: *const c_char) -> *mut c_char {
+    // SAFETY: guaranteed by the caller.
+    let Some(file) = (unsafe { path(file) }) else {
+        return to_c(error("null argument"));
+    };
+    to_c(match crate::video::probe(&file) {
+        Some((w, h, ms)) => json!({ "ok": true, "width": w, "height": h, "ms": ms }),
+        None => error("ffprobe could not read the file"),
+    })
+}
+
 /// Pools the media files of the projects under `root` in `pool`, one copy per content, and drops
 /// pool files nothing links to (see [`crate::media_store::dedupe`]); answers the bytes freed.
 ///

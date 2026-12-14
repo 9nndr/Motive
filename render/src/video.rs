@@ -12,7 +12,7 @@ mod desktop;
 #[cfg(target_os = "android")]
 pub use android::{Decoder, frame_times};
 #[cfg(not(target_os = "android"))]
-pub use desktop::{Decoder, frame_times};
+pub use desktop::{Decoder, frame_times, probe};
 
 /// `SceneElementKt.sceneFrameToMediaTimeMillis(el, frame, fphs, 0)`: the media time of scene
 /// frame `frame`, from the frame's middle, held at the trim's end or wrapped when looping. AM's

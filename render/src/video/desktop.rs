@@ -1,16 +1,16 @@
 //! Desktop decoding with the `ffmpeg` and `ffprobe` command-line tools.
-// shortcut: needs ffmpeg and ffprobe on PATH; swap in a decoder library to drop them.
+// shortcut: needs ffmpeg and ffprobe beside the app or on PATH; swap in the OS decoders (Media Foundation, AVFoundation) to drop them.
 
 use super::{Planes, Yuv};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::io::Read;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Stdio};
 use std::sync::Mutex;
 
 /// The presentation time of every video packet in `file`, in µs, sorted.
 pub fn frame_times(file: &Path) -> Option<Vec<i64>> {
-    let out = Command::new(crate::ff_tool("ffprobe"))
+    let out = crate::ff_command("ffprobe")
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"])
         .arg(file)
         .output()
@@ -40,7 +40,7 @@ fn info(file: &Path) -> Option<Info> {
     if let Some(i) = cache.get_or_insert_default().get(file) {
         return Some(*i);
     }
-    let out = Command::new(crate::ff_tool("ffprobe"))
+    let out = crate::ff_command("ffprobe")
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,color_space,color_range:stream_side_data=rotation"])
         .args(["-of", "default=nw=1"])
         .arg(file)
@@ -59,6 +59,29 @@ fn info(file: &Path) -> Option<Info> {
     };
     cache.get_or_insert_default().insert(file.to_owned(), i);
     Some(i)
+}
+
+/// A media file's display size (turned as it shows; 0×0 for a sound) and length in ms, for the
+/// add menu where no player reads them (Windows has no video_player).
+pub fn probe(file: &Path) -> Option<(usize, usize, Option<i64>)> {
+    let out = crate::ff_command("ffprobe")
+        .args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1"])
+        .arg(file)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let ms = text
+        .lines()
+        .find_map(|l| l.strip_prefix("duration="))
+        .and_then(|s| s.parse::<f64>().ok())
+        .map(|s| (s * 1000.0).round() as i64);
+    let (w, h) = info(file).map_or((0, 0), |i| {
+        if i.rotation.rem_euclid(180) == 90 { (i.height, i.width) } else { (i.width, i.height) }
+    });
+    Some((w, h, ms))
 }
 
 /// One ffmpeg per file that keeps decoding frames in order from its last seek, so playback
@@ -87,7 +110,7 @@ impl Stream {
     fn start(file: &Path, times: &[i64], index: usize) -> Option<Stream> {
         // Half a millisecond early: ffmpeg drops frames before the seek point, and `pts_time` is rounded.
         let seek = format!("{:.6}", (times[index] - 500).max(0) as f64 / 1e6);
-        let mut child = Command::new(crate::ff_tool("ffmpeg"))
+        let mut child = crate::ff_command("ffmpeg")
             .args(["-v", "error", "-noautorotate", "-ss", &seek, "-i"])
             .arg(file)
             // Every frame once, none repeated or dropped, so the n-th out is times[index + n].
@@ -149,7 +172,7 @@ fn frame(file: &Path, pts: i64) -> Option<Planes> {
     let i = info(file)?;
     // Half a millisecond early: ffmpeg drops frames before the seek point, and `pts_time` is rounded.
     let seek = format!("{:.6}", (pts - 500).max(0) as f64 / 1e6);
-    let out = Command::new(crate::ff_tool("ffmpeg"))
+    let out = crate::ff_command("ffmpeg")
         .args(["-v", "error", "-noautorotate", "-ss", &seek, "-i"])
         .arg(file)
         .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
@@ -187,7 +210,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("ramp.mp4");
         // Frame n is grey n * 8; lossless H.264 with B-frames, so decode and display order differ.
-        let made = Command::new(crate::ff_tool("ffmpeg"))
+        let made = crate::ff_command("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x32:r=30:d=1,format=yuv420p,geq=lum='N*8':cb=128:cr=128"])
             .args(["-c:v", "libx264", "-qp", "0", "-bf", "2", "-g", "12"])
             .arg(&file)
@@ -202,6 +225,31 @@ mod tests {
         for n in [0, 1, 2, 3, 10, 29, 5, 6] {
             assert!((grey(&mut d, n) - n as i32 * 8).abs() <= 1, "frame {n}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn probes_size_and_length() {
+        if !crate::ff_tool("ffmpeg").is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("am-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (video, sound) = (dir.join("v.mp4"), dir.join("s.m4a"));
+        for (args, out) in [
+            (&["-f", "lavfi", "-i", "color=s=64x32:d=2", "-c:v", "libx264"][..], &video),
+            (&["-f", "lavfi", "-i", "sine=d=1.5", "-c:a", "aac"][..], &sound),
+        ] {
+            let made = crate::ff_command("ffmpeg").args(["-v", "error", "-y"]).args(args).arg(out).status().unwrap();
+            assert!(made.success());
+        }
+        let (w, h, ms) = probe(&video).unwrap();
+        assert_eq!((w, h), (64, 32));
+        assert!((ms.unwrap() - 2000).abs() < 100, "{ms:?}");
+        let (w, h, ms) = probe(&sound).unwrap();
+        assert_eq!((w, h), (0, 0));
+        assert!((ms.unwrap() - 1500).abs() < 100, "{ms:?}");
+        assert!(probe(&dir.join("missing.mp4")).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

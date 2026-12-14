@@ -26,6 +26,16 @@ DynamicLibrary _open() {
           : '../render/target/release/libam_render.dylib',
     );
   }
+  if (Platform.isWindows) {
+    // Beside motive.exe (tools/build_windows.ps1), else the cargo build for host test runs.
+    final bundled =
+        '${File(Platform.resolvedExecutable).parent.path}\\am_render.dll';
+    return DynamicLibrary.open(
+      File(bundled).existsSync()
+          ? bundled
+          : '..\\render\\target\\release\\am_render.dll',
+    );
+  }
   throw UnsupportedError(
     'am_render is not built for ${Platform.operatingSystem}',
   );
@@ -59,6 +69,11 @@ final _mediaLink = _lib
       Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>),
       Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>)
     >('am_media_link');
+final _mediaProbe = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Utf8>)
+    >('am_media_probe');
 final _mediaDedupe = _lib
     .lookupFunction<
       Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>),
@@ -1089,6 +1104,23 @@ Future<void> linkMedia(String from, String to, String pool) => Isolate.run(() {
     malloc.free(p);
   }
 });
+
+/// A video's display size and length, or a sound's length (size 0), read by ffprobe on a
+/// background isolate. Desktop only: Windows has no video_player to read them.
+Future<({int width, int height, int? ms})> probeMediaFile(String path) =>
+    Isolate.run(() {
+      final p = path.toNativeUtf8();
+      try {
+        final j = _take(_mediaProbe(p));
+        return (
+          width: j['width'] as int,
+          height: j['height'] as int,
+          ms: j['ms'] as int?,
+        );
+      } finally {
+        malloc.free(p);
+      }
+    });
 
 /// Keeps each media file of the projects under [root] once, in [pool], and drops pool files no
 /// project uses; the bytes freed.

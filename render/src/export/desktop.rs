@@ -6,7 +6,7 @@
 use super::{RATE, Settings};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 
 pub struct Encoder {
     ffmpeg: Child,
@@ -18,18 +18,31 @@ pub struct Encoder {
     audio_bitrate: i32,
 }
 
+/// An NVIDIA GPU encodes here: ffmpeg's NVENC encoder takes one small frame. Asked once.
+fn nvenc() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::ff_command("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=s=256x256", "-frames:v", "1", "-c:v", "h264_nvenc", "-f", "null", "-"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
 impl Encoder {
     pub fn new(path: &Path, s: &Settings) -> Result<Encoder, String> {
         let video = path.with_extension("video.mp4");
         let pcm_path = path.with_extension("pcm");
         let pcm = std::fs::File::create(&pcm_path).map_err(|e| e.to_string())?;
-        let codec = match (s.hevc, cfg!(target_os = "macos")) {
-            (true, true) => "hevc_videotoolbox",
-            (false, true) => "h264_videotoolbox",
-            (true, false) => "libx265",
-            (false, false) => "libx264",
+        let codec = match (s.hevc, cfg!(target_os = "macos"), !cfg!(target_os = "macos") && nvenc()) {
+            (true, true, _) => "hevc_videotoolbox",
+            (false, true, _) => "h264_videotoolbox",
+            (true, false, true) => "hevc_nvenc",
+            (false, false, true) => "h264_nvenc",
+            (true, false, false) => "libx265",
+            (false, false, false) => "libx264",
         };
-        let mut cmd = Command::new(crate::ff_tool("ffmpeg"));
+        let mut cmd = crate::ff_command("ffmpeg");
         cmd.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12"])
             .args(["-s", &format!("{}x{}", s.width, s.height)])
             .args(["-framerate", &format!("{}/100", s.fphs)])
@@ -85,7 +98,7 @@ impl Encoder {
             }
             flushed.map_err(|e| e.to_string())?;
             let has_sound = std::fs::metadata(&pcm_path).map(|m| m.len() > 0).unwrap_or(false);
-            let mut cmd = Command::new(crate::ff_tool("ffmpeg"));
+            let mut cmd = crate::ff_command("ffmpeg");
             cmd.args(["-v", "error", "-y"]).arg("-i").arg(&self.video);
             if has_sound {
                 cmd.args(["-f", "s16le", "-ar", &RATE.to_string(), "-ac", "2"]).arg("-i").arg(&pcm_path);
@@ -123,7 +136,7 @@ mod tests {
         }
         e.audio(&vec![0i16; RATE as usize * 2], 0).unwrap();
         e.finish().unwrap();
-        let probe = Command::new(crate::ff_tool("ffprobe"))
+        let probe = crate::ff_command("ffprobe")
             .args(["-v", "error", "-show_entries", "stream=codec_type,width,height", "-of", "csv=p=0"])
             .arg(&path)
             .output()

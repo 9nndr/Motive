@@ -23,6 +23,16 @@ DynamicLibrary _open() {
           : '../core/target/release/libam_core.dylib',
     );
   }
+  if (Platform.isWindows) {
+    // Beside motive.exe (tools/build_windows.ps1), else the cargo build for host test runs.
+    final bundled =
+        '${File(Platform.resolvedExecutable).parent.path}\\am_core.dll';
+    return DynamicLibrary.open(
+      File(bundled).existsSync()
+          ? bundled
+          : '..\\core\\target\\release\\am_core.dll',
+    );
+  }
   throw UnsupportedError(
     'am_core is not built for ${Platform.operatingSystem}',
   );

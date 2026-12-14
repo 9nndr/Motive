@@ -124,7 +124,11 @@ class _ExportResultPageState extends State<ExportResultPage> {
           if (mounted) setState(() {});
         },
         onError: (Object e) {
-          if (mounted) setState(() => _playError = 'Cannot play the video: $e');
+          // shortcut: video_player has no Windows player; the Share button shows the file.
+          final why = Platform.isWindows
+              ? 'No video preview on Windows yet: Share opens its folder.'
+              : 'Cannot play the video: $e';
+          if (mounted) setState(() => _playError = why);
         },
       );
       p.addListener(() {
