@@ -166,42 +166,49 @@ class _TitleFieldState extends State<_TitleField> {
   @override
   Widget build(BuildContext context) {
     final focused = _focus.hasFocus;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Stack(
-        children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextField(
-              controller: _text,
-              focusNode: _focus,
-              maxLines: 1,
-              textInputAction: TextInputAction.done,
-              onSubmitted: (_) => _focus.unfocus(),
-              onTapOutside: (_) => _focus.unfocus(),
-              cursorColor: _accent,
-              style: const TextStyle(fontSize: 14, color: AmColors.w1),
-              textAlignVertical: TextAlignVertical.center,
-              decoration: const InputDecoration(
-                isCollapsed: true,
-                border: InputBorder.none,
-                hintText: '(No Title)',
-                hintStyle: TextStyle(fontSize: 14, color: AmColors.d2),
+    // A desk window is wide; the field keeps a phone's width.
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 320),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Stack(
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextField(
+                  controller: _text,
+                  focusNode: _focus,
+                  maxLines: 1,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _focus.unfocus(),
+                  onTapOutside: (_) => _focus.unfocus(),
+                  cursorColor: _accent,
+                  style: const TextStyle(fontSize: 14, color: AmColors.w1),
+                  textAlignVertical: TextAlignVertical.center,
+                  decoration: const InputDecoration(
+                    isCollapsed: true,
+                    border: InputBorder.none,
+                    hintText: '(No Title)',
+                    hintStyle: TextStyle(fontSize: 14, color: AmColors.d2),
+                  ),
+                ),
               ),
-            ),
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            top: 32.7,
-            height: focused ? 2 : 1,
-            child: IgnorePointer(
-              child: ColoredBox(
-                color: focused ? _accent : const Color(0xff0a0b10),
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 32.7,
+                height: focused ? 2 : 1,
+                child: IgnorePointer(
+                  child: ColoredBox(
+                    color: focused ? _accent : const Color(0xff0a0b10),
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

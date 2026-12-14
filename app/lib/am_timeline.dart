@@ -2,7 +2,7 @@
 // drawn in Flutter. The playhead stays in the middle and the tracks scroll under it.
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:typed_data' show Int8List;
+import 'dart:typed_data' show Float32List, Int8List;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart'
@@ -96,6 +96,7 @@ class _Drag {
   bool landed = false;
   double scrolled = 0; // px the timeline auto-scrolled under the finger
   double dy = 0; // reorder offset
+  double scrollY0 = 0; // the rows' scroll when the drag began
   int? snap; // the bookmark an edge sits on, for one tick per new snap
 }
 
@@ -291,10 +292,30 @@ class _AmTimelineState extends State<AmTimeline>
           upDown) {
         d.mode = _Mode.reorder;
       }
+      d.scrollY0 = _scrollY;
       setState(() => d.active = true);
     }
     if (d.mode == _Mode.reorder) {
-      setState(() => d.dy = moved.dy);
+      // Within 38 dp of the top or bottom the rows scroll under the dragged one, as a move
+      // scrolls sideways; the offset counts the scroll so the row stays under the pointer.
+      void follow() => setState(() => d.dy = moved.dy + _scrollY - d.scrollY0);
+      final y = e.localPosition.dy - _rulerHeight;
+      final over = y > _viewH - 38
+          ? y - (_viewH - 38)
+          : (y < 38 ? y - 38 : 0.0);
+      follow();
+      _autoScroll?.cancel();
+      if (over != 0) {
+        _autoScroll = Timer.periodic(const Duration(milliseconds: 16), (_) {
+          final k = (over.abs() / (38 / 5)).clamp(1, 5);
+          final max = math.max(
+            0.0,
+            _rows.length * _rowHeight - _viewH + _addRoom,
+          );
+          _scrollY = (_scrollY + 120 * k / 60 * over.sign).clamp(0, max);
+          follow();
+        });
+      }
       return;
     }
     _retime(d, moved.dx + d.scrolled);
@@ -1171,10 +1192,13 @@ class _BarsPainter extends CustomPainter {
     final wave = m.wave(uri);
     if (wave != null && outMs > inMs) {
       final perPx = (outMs - inMs) * 0.96 / card.width; // values per logical px
-      final bars = Path();
+      // Two triangles a bar in one vertex list: a path of thousands of rects is tessellated
+      // again each frame and backs the raster up while playing.
+      final bars = <double>[];
       void bar(double x, double w, int v) {
         final hh = v == 0 ? 0.5 / devicePixelRatio : v.abs() * (h / 256) / 2;
-        bars.addRect(Rect.fromLTWH(x, card.center.dy - hh, w, hh * 2));
+        final (t, b, r) = (card.center.dy - hh, card.center.dy + hh, x + w);
+        bars.addAll([x, t, r, t, r, b, x, t, r, b, x, b]);
       }
 
       final x0 = math.max(card.left, 0.0), x1 = math.min(card.right, width);
@@ -1206,7 +1230,11 @@ class _BarsPainter extends CustomPainter {
           bar(x, math.max(step, 1 / perPx), top);
         }
       }
-      canvas.drawPath(bars, Paint()..color = const Color(0xffeaeaea));
+      canvas.drawVertices(
+        ui.Vertices.raw(ui.VertexMode.triangles, Float32List.fromList(bars)),
+        BlendMode.srcOver,
+        Paint()..color = const Color(0xffeaeaea),
+      );
     }
     final fade = Rect.fromLTWH(card.left, card.top, 15 * h, h);
     canvas.drawRect(

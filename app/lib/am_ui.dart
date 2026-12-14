@@ -248,3 +248,104 @@ void showAmToast(BuildContext context, String text) {
   _shownToast = entry;
   overlay.insert(entry);
 }
+
+/// Widest a phone screen (home, export, settings) draws on a desk; only the editor has a desk layout.
+const phoneMaxWidth = 480.0;
+
+/// A desk window's shape: each phone screen asks for a phone-sized window and the editor for a
+/// desk one; the screen that asked last wins, so leaving one gives back the shape below it.
+abstract final class DeskWindow {
+  static final desk =
+      Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+  static const _channel = MethodChannel('motive/window');
+  static final _asks = <Object, bool>{};
+  static bool? _shown;
+
+  /// The window answered a reshape: this desk's runner resizes it (only the Mac's so far).
+  static bool resizes = false;
+
+  @visibleForTesting
+  static bool? get shown => _shown;
+
+  static void want(Object owner, {required bool phone}) {
+    _asks.remove(owner);
+    _asks[owner] = phone;
+    _apply();
+  }
+
+  /// Reshapes the window now and waits for its resize to end, so the screen about to open
+  /// shows up in its own shape instead of in the old window.
+  static Future<void> reshapeFirst({required bool phone}) async {
+    if (!resizes || _shown == phone) return;
+    _shown = phone;
+    await _channel.invokeMethod('setPhone', phone).catchError((_) => null);
+  }
+
+  static void drop(Object owner) {
+    if (_asks.remove(owner) != null) _apply();
+  }
+
+  static void _apply() {
+    if (!desk || _asks.isEmpty || _asks.values.last == _shown) return;
+    _shown = _asks.values.last;
+    // shortcut: only the Mac runner answers, Windows and Linux keep one window size; add theirs with the Windows port.
+    _channel
+        .invokeMethod('setPhone', _shown)
+        .then((_) => resizes = true, onError: (_) => false);
+  }
+}
+
+/// A phone screen on a desk: it asks for a phone-sized window ([DeskWindow]), and if the window
+/// is made wider anyway it stays a phone-wide column in the middle, so its cards and bars do
+/// not stretch. Phones and tablets get [child] as it is.
+class PhoneWidth extends StatefulWidget {
+  const PhoneWidth({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<PhoneWidth> createState() => _PhoneWidthState();
+}
+
+class _PhoneWidthState extends State<PhoneWidth> {
+  @override
+  void initState() {
+    super.initState();
+    DeskWindow.want(this, phone: true);
+  }
+
+  @override
+  void dispose() {
+    DeskWindow.drop(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    if (!DeskWindow.desk || mq.size.width <= phoneMaxWidth) return widget.child;
+    return ColoredBox(
+      color: AmColors.a11,
+      child: Center(
+        child: SizedBox(
+          width: phoneMaxWidth,
+          // Screens that size things from the window see the column instead.
+          child: MediaQuery(
+            data: mq.copyWith(size: Size(phoneMaxWidth, mq.size.height)),
+            child: widget.child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A route to a screen of the other window shape. Where the window reshapes, its resize is the
+/// transition, so the page does not slide in as well.
+PageRoute<T> reshapeRoute<T>(WidgetBuilder builder) => DeskWindow.resizes
+    ? PageRouteBuilder<T>(
+        pageBuilder: (context, _, _) => builder(context),
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+      )
+    : MaterialPageRoute<T>(builder: builder);

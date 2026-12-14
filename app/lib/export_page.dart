@@ -409,70 +409,72 @@ class _ExportPageState extends State<ExportPage> {
   @override
   Widget build(BuildContext context) {
     final page = _page;
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.dark,
-      child: Theme(
-        data: ThemeData(
-          brightness: Brightness.light,
-          fontFamily: 'SpaceGrotesk',
-          colorScheme: ColorScheme.fromSeed(seedColor: _C.ht, primary: _C.ht),
-        ),
-        child: PopScope(
-          canPop: page == null,
-          onPopInvokedWithResult: (popped, _) {
-            if (!popped) setState(() => _page = null);
-          },
-          child: Scaffold(
-            backgroundColor: _C.w4,
-            body: SafeArea(
-              child: Column(
-                children: [
-                  _header(page),
-                  const Divider(height: 0.7, thickness: 0.7, color: _C.g3),
-                  Expanded(
-                    // AM slides the incoming panel 135 dp in over 200 ms (DU.Tb).
-                    child: TweenAnimationBuilder<double>(
-                      key: ValueKey(page),
-                      tween: Tween(begin: page == null ? -135 : 135, end: 0),
-                      duration: const Duration(milliseconds: 200),
-                      curve: Curves.decelerate,
-                      builder: (_, x, child) => Transform.translate(
-                        offset: Offset(x, 0),
-                        child: child,
-                      ),
-                      child: page == null ? _list() : _settingsPage(page),
-                    ),
-                  ),
-                  Container(
-                    color: AmColors.w1,
-                    padding: const EdgeInsets.fromLTRB(15, 12, 15, 15),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (page == null && _kind(_item) != null) _rangeRow(),
-                        SizedBox(
-                          width: double.infinity,
-                          child: TextButton(
-                            onPressed: _export,
-                            style: TextButton.styleFrom(
-                              backgroundColor: _C.ht,
-                              foregroundColor: AmColors.y1,
-                              padding: const EdgeInsets.all(12),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              textStyle: const TextStyle(
-                                fontFamily: 'SpaceGrotesk',
-                                fontSize: 20,
-                              ),
-                            ),
-                            child: const Text('Export'),
-                          ),
+    return PhoneWidth(
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.dark,
+        child: Theme(
+          data: ThemeData(
+            brightness: Brightness.light,
+            fontFamily: 'SpaceGrotesk',
+            colorScheme: ColorScheme.fromSeed(seedColor: _C.ht, primary: _C.ht),
+          ),
+          child: PopScope(
+            canPop: page == null,
+            onPopInvokedWithResult: (popped, _) {
+              if (!popped) setState(() => _page = null);
+            },
+            child: Scaffold(
+              backgroundColor: _C.w4,
+              body: SafeArea(
+                child: Column(
+                  children: [
+                    _header(page),
+                    const Divider(height: 0.7, thickness: 0.7, color: _C.g3),
+                    Expanded(
+                      // AM slides the incoming panel 135 dp in over 200 ms (DU.Tb).
+                      child: TweenAnimationBuilder<double>(
+                        key: ValueKey(page),
+                        tween: Tween(begin: page == null ? -135 : 135, end: 0),
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.decelerate,
+                        builder: (_, x, child) => Transform.translate(
+                          offset: Offset(x, 0),
+                          child: child,
                         ),
-                      ],
+                        child: page == null ? _list() : _settingsPage(page),
+                      ),
                     ),
-                  ),
-                ],
+                    Container(
+                      color: AmColors.w1,
+                      padding: const EdgeInsets.fromLTRB(15, 12, 15, 15),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (page == null && _kind(_item) != null) _rangeRow(),
+                          SizedBox(
+                            width: double.infinity,
+                            child: TextButton(
+                              onPressed: _export,
+                              style: TextButton.styleFrom(
+                                backgroundColor: _C.ht,
+                                foregroundColor: AmColors.y1,
+                                padding: const EdgeInsets.all(12),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                textStyle: const TextStyle(
+                                  fontFamily: 'SpaceGrotesk',
+                                  fontSize: 20,
+                                ),
+                              ),
+                              child: const Text('Export'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

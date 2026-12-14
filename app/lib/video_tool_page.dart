@@ -719,167 +719,170 @@ class _VideoToolPageState extends State<VideoToolPage>
           ),
         ),
     ];
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light,
-      child: PopScope(
-        canPop: !busy,
-        child: Scaffold(
-          backgroundColor: _ht,
-          body: SafeArea(
-            child: Column(
-              children: [
-                SizedBox(
-                  height: 48,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      Text(
-                        tr(tool.title),
-                        style: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: AmColors.w1,
-                        ),
-                      ),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: IconButton(
-                          tooltip: tr('Back'),
-                          onPressed: busy
-                              ? null
-                              : () => Navigator.maybePop(context),
-                          icon: const Icon(
-                            Icons.arrow_back,
+    return PhoneWidth(
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: PopScope(
+          canPop: !busy,
+          child: Scaffold(
+            backgroundColor: _ht,
+            body: SafeArea(
+              child: Column(
+                children: [
+                  SizedBox(
+                    height: 48,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Text(
+                          tr(tool.title),
+                          style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
                             color: AmColors.w1,
                           ),
                         ),
-                      ),
-                    ],
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: IconButton(
+                            tooltip: tr('Back'),
+                            onPressed: busy
+                                ? null
+                                : () => Navigator.maybePop(context),
+                            icon: const Icon(
+                              Icons.arrow_back,
+                              color: AmColors.w1,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                SizedBox(
-                  height: MediaQuery.sizeOf(context).height * 0.36,
-                  child: ColoredBox(
-                    color: AmColors.a11,
-                    child: Center(
-                      child: AspectRatio(
-                        aspectRatio: sw / sh,
-                        child: _frame == null || _viewer == null
-                            ? const Center(
-                                child: CircularProgressIndicator(
-                                  color: AmColors.y1,
+                  SizedBox(
+                    height: MediaQuery.sizeOf(context).height * 0.36,
+                    child: ColoredBox(
+                      color: AmColors.a11,
+                      child: Center(
+                        child: AspectRatio(
+                          aspectRatio: sw / sh,
+                          child: _frame == null || _viewer == null
+                              ? const Center(
+                                  child: CircularProgressIndicator(
+                                    color: AmColors.y1,
+                                  ),
+                                )
+                              : GestureDetector(
+                                  onTap: ready ? _togglePlay : null,
+                                  child: RawImage(
+                                    image: _frame,
+                                    fit: BoxFit.contain,
+                                  ),
                                 ),
-                              )
-                            : GestureDetector(
-                                onTap: ready ? _togglePlay : null,
-                                child: RawImage(
-                                  image: _frame,
-                                  fit: BoxFit.contain,
-                                ),
-                              ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-                _player(ready),
-                Expanded(
-                  child: ListView(
+                  _player(ready),
+                  Expanded(
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(15, 12, 15, 12),
+                      children: [
+                        Text(
+                          info,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            height: 1.4,
+                            color: _grey,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        ...rows,
+                        if (_error case final e?)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Text(
+                              e,
+                              style: const TextStyle(color: Color(0xffff8a80)),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    color: AmColors.s8,
                     padding: const EdgeInsets.fromLTRB(15, 12, 15, 12),
-                    children: [
-                      Text(
-                        info,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          height: 1.4,
-                          color: _grey,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          '${w}x$h · ${_fps}fps'
+                          '${bytes == null ? '' : ' · ${tr('about')} ${sizeLabel(bytes)}'}',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 14, color: _grey),
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      ...rows,
-                      if (_error case final e?)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 12),
-                          child: Text(
-                            e,
-                            style: const TextStyle(color: Color(0xffff8a80)),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                Container(
-                  color: AmColors.s8,
-                  padding: const EdgeInsets.fromLTRB(15, 12, 15, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        '${w}x$h · ${_fps}fps'
-                        '${bytes == null ? '' : ' · ${tr('about')} ${sizeLabel(bytes)}'}',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 14, color: _grey),
-                      ),
-                      const SizedBox(height: 10),
-                      if (_progress case (final done, final total))
-                        SizedBox(
-                          height: 52,
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    LinearProgressIndicator(
-                                      value: total > 0 ? done / total : null,
-                                      color: AmColors.y1,
-                                      backgroundColor: AmColors.s9,
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      total > 0
-                                          ? '${done * 100 ~/ total}%'
-                                          : tr('Starting...'),
-                                      style: const TextStyle(
-                                        color: AmColors.w1,
+                        const SizedBox(height: 10),
+                        if (_progress case (final done, final total))
+                          SizedBox(
+                            height: 52,
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      LinearProgressIndicator(
+                                        value: total > 0 ? done / total : null,
+                                        color: AmColors.y1,
+                                        backgroundColor: AmColors.s9,
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        total > 0
+                                            ? '${done * 100 ~/ total}%'
+                                            : tr('Starting...'),
+                                        style: const TextStyle(
+                                          color: AmColors.w1,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              TextButton(
-                                onPressed: _viewer?.cancelExport,
-                                style: TextButton.styleFrom(
-                                  foregroundColor: AmColors.y1,
+                                TextButton(
+                                  onPressed: _viewer?.cancelExport,
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: AmColors.y1,
+                                  ),
+                                  child: Text(tr('CANCEL')),
                                 ),
-                                child: Text(tr('CANCEL')),
+                              ],
+                            ),
+                          )
+                        else
+                          FilledButton(
+                            onPressed: ready ? _export : null,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AmColors.y1,
+                              foregroundColor: _ht,
+                              disabledBackgroundColor: AmColors.s9,
+                              disabledForegroundColor: _grey,
+                              minimumSize: const Size.fromHeight(52),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(5),
                               ),
-                            ],
-                          ),
-                        )
-                      else
-                        FilledButton(
-                          onPressed: ready ? _export : null,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: AmColors.y1,
-                            foregroundColor: _ht,
-                            disabledBackgroundColor: AmColors.s9,
-                            disabledForegroundColor: _grey,
-                            minimumSize: const Size.fromHeight(52),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(5),
+                              textStyle: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
-                            textStyle: const TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                            ),
+                            child: Text(tr(tool.action)),
                           ),
-                          child: Text(tr(tool.action)),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

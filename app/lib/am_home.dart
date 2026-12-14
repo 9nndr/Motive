@@ -489,8 +489,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
       return;
     }
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => EditorPage(
+      reshapeRoute<void>(
+        (_) => EditorPage(
           viewer: viewer,
           name: '${e.title}.xml',
           bytes: e.bytes,
@@ -755,85 +755,87 @@ class _ProjectsPageState extends State<ProjectsPage> {
     // the app with the drawer open.
     final busy = _menuFor != null || _sortOpen || _selecting || _drawerOpen;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.dark.copyWith(
-        statusBarColor: _H.background,
-        systemNavigationBarColor: Colors.transparent,
-      ),
-      child: Theme(
-        data: _H.theme,
-        child: PopScope(
-          canPop: !busy,
-          onPopInvokedWithResult: (didPop, _) {
-            if (didPop) return;
-            setState(() {
-              if (_drawerOpen) {
-                _scaffold.currentState?.closeDrawer();
-              } else if (_menuFor != null) {
-                _menuFor = null;
-              } else if (_sortOpen) {
-                _sortOpen = false;
-              } else {
-                _selected.clear();
-              }
-            });
-          },
-          child: Scaffold(
-            key: _scaffold,
-            backgroundColor: _H.background,
-            drawer: _SettingsDrawer(store: widget.store, onRestored: _list),
-            onDrawerChanged: (open) => setState(() => _drawerOpen = open),
-            // The bars run down under the gesture strip, so no grey band shows below them.
-            body: SafeArea(
-              bottom: false,
-              child: Stack(
-                children: [
-                  Column(
-                    children: [
-                      _selecting
-                          ? _SelectionHeader(
-                              count: _selected.length,
-                              onCancel: _clearSelection,
-                            )
-                          : _TopBar(
-                              onMenu: () =>
-                                  _scaffold.currentState?.openDrawer(),
-                            ),
-                      Expanded(
-                        child: IndexedStack(
-                          index: _tab.index,
-                          children: [_projectsTab(), _toolsTab()],
-                        ),
-                      ),
-                      SizedBox(height: 72 + bottomInset),
-                    ],
-                  ),
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
+    return PhoneWidth(
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.dark.copyWith(
+          statusBarColor: _H.background,
+          systemNavigationBarColor: Colors.transparent,
+        ),
+        child: Theme(
+          data: _H.theme,
+          child: PopScope(
+            canPop: !busy,
+            onPopInvokedWithResult: (didPop, _) {
+              if (didPop) return;
+              setState(() {
+                if (_drawerOpen) {
+                  _scaffold.currentState?.closeDrawer();
+                } else if (_menuFor != null) {
+                  _menuFor = null;
+                } else if (_sortOpen) {
+                  _sortOpen = false;
+                } else {
+                  _selected.clear();
+                }
+              });
+            },
+            child: Scaffold(
+              key: _scaffold,
+              backgroundColor: _H.background,
+              drawer: _SettingsDrawer(store: widget.store, onRestored: _list),
+              onDrawerChanged: (open) => setState(() => _drawerOpen = open),
+              // The bars run down under the gesture strip, so no grey band shows below them.
+              body: SafeArea(
+                bottom: false,
+                child: Stack(
+                  children: [
+                    Column(
                       children: [
                         _selecting
-                            ? _SelectionBar(
-                                onExport: _exportSelected,
-                                onDuplicate: _duplicateSelected,
-                                onDelete: _deleteSelected,
+                            ? _SelectionHeader(
+                                count: _selected.length,
+                                onCancel: _clearSelection,
                               )
-                            : _TabBar(
-                                tab: _tab,
-                                onTab: _showTab,
-                                onCreate: _create,
+                            : _TopBar(
+                                onMenu: () =>
+                                    _scaffold.currentState?.openDrawer(),
                               ),
-                        Container(
-                          height: bottomInset,
-                          color: _selecting ? _H.selectionBar : Colors.white,
+                        Expanded(
+                          child: IndexedStack(
+                            index: _tab.index,
+                            children: [_projectsTab(), _toolsTab()],
+                          ),
                         ),
+                        SizedBox(height: 72 + bottomInset),
                       ],
                     ),
-                  ),
-                ],
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _selecting
+                              ? _SelectionBar(
+                                  onExport: _exportSelected,
+                                  onDuplicate: _duplicateSelected,
+                                  onDelete: _deleteSelected,
+                                )
+                              : _TabBar(
+                                  tab: _tab,
+                                  onTab: _showTab,
+                                  onCreate: _create,
+                                ),
+                          Container(
+                            height: bottomInset,
+                            color: _selecting ? _H.selectionBar : Colors.white,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -2601,92 +2603,101 @@ class _AboutPageState extends State<AboutPage> {
             .join(','),
       ),
     ];
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light,
-      child: Scaffold(
-        backgroundColor: Colors.white,
-        body: Column(
-          children: [
-            Container(
-              color: text,
-              child: SafeArea(
-                bottom: false,
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        SizedBox.square(
-                          dimension: 50,
-                          child: IconButton(
-                            tooltip: 'Back',
-                            onPressed: () => Navigator.of(context).pop(),
-                            icon: const AmIcon(
-                              'ac_ic_back',
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    // AM's logo stands here; Motive has none yet.
-                    const SizedBox(
-                      height: 166,
-                      child: Center(
-                        child: Text(
-                          'Motive',
-                          style: TextStyle(
-                            fontFamily: 'SpaceGrotesk',
-                            fontSize: 48,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 42),
-            if (i == null && _error == null)
-              const CircularProgressIndicator()
-            else if (_error != null)
-              Text(_error!, style: const TextStyle(color: _H.error))
-            else
-              Padding(
-                padding: const EdgeInsets.only(left: 32, right: 20),
-                child: Table(
-                  columnWidths: const {0: IntrinsicColumnWidth()},
-                  defaultVerticalAlignment: TableCellVerticalAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    for (final (label, value) in rows)
-                      TableRow(
+    return PhoneWidth(
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: Scaffold(
+          backgroundColor: Colors.white,
+          body: Column(
+            children: [
+              Container(
+                color: text,
+                child: SafeArea(
+                  bottom: false,
+                  child: Column(
+                    children: [
+                      Row(
                         children: [
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 5),
-                            child: Text(
-                              label,
-                              style: const TextStyle(fontSize: 12, color: text),
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.only(left: 20, bottom: 5),
-                            child: Text(
-                              value,
-                              maxLines: label == 'Version' ? 1 : null,
-                              style: TextStyle(
-                                fontSize: label == 'Version' ? 18 : 12,
-                                color: text,
+                          SizedBox.square(
+                            dimension: 50,
+                            child: IconButton(
+                              tooltip: 'Back',
+                              onPressed: () => Navigator.of(context).pop(),
+                              icon: const AmIcon(
+                                'ac_ic_back',
+                                color: Colors.white,
                               ),
                             ),
                           ),
                         ],
                       ),
-                  ],
+                      // AM's logo stands here; Motive has none yet.
+                      const SizedBox(
+                        height: 166,
+                        child: Center(
+                          child: Text(
+                            'Motive',
+                            style: TextStyle(
+                              fontFamily: 'SpaceGrotesk',
+                              fontSize: 48,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-          ],
+              const SizedBox(height: 42),
+              if (i == null && _error == null)
+                const CircularProgressIndicator()
+              else if (_error != null)
+                Text(_error!, style: const TextStyle(color: _H.error))
+              else
+                Padding(
+                  padding: const EdgeInsets.only(left: 32, right: 20),
+                  child: Table(
+                    columnWidths: const {0: IntrinsicColumnWidth()},
+                    defaultVerticalAlignment:
+                        TableCellVerticalAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      for (final (label, value) in rows)
+                        TableRow(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 5),
+                              child: Text(
+                                label,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: text,
+                                ),
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                left: 20,
+                                bottom: 5,
+                              ),
+                              child: Text(
+                                value,
+                                maxLines: label == 'Version' ? 1 : null,
+                                style: TextStyle(
+                                  fontSize: label == 'Version' ? 18 : 12,
+                                  color: text,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

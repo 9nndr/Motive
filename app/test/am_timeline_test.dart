@@ -27,6 +27,7 @@ void main() {
     Duration hold = const Duration(milliseconds: 450),
     Set<int> multi = const {},
     PointerDeviceKind kind = PointerDeviceKind.touch,
+    Duration wait = Duration.zero, // held still at the end before letting go
   }) async {
     final got = <Object>[];
     await t.pumpWidget(
@@ -66,6 +67,7 @@ void main() {
     await t.pump(hold);
     await g.moveBy(by);
     await t.pump();
+    await t.pump(wait);
     await g.up();
     await t.pump();
     return got;
@@ -150,6 +152,29 @@ void main() {
       isNotEmpty,
       reason: '$got',
     );
+  });
+
+  testWidgets('a reorder held at the bottom edge scrolls the rows down', (
+    t,
+  ) async {
+    final layers = [for (var i = 1; i <= 30; i++) layer(i, 1000, 1500)];
+    Future<int> landed(Duration wait) async {
+      final got = await drag(
+        t,
+        layers: layers,
+        from: const Offset(320, row0),
+        by: const Offset(0, 270 - row0),
+        hold: Duration.zero,
+        kind: PointerDeviceKind.mouse,
+        wait: wait,
+      );
+      final r = got.lastWhere((x) => '$x'.startsWith('reorder'));
+      return int.parse('$r'.split(' ').last);
+    }
+
+    final still = await landed(Duration.zero);
+    final held = await landed(const Duration(seconds: 1));
+    expect(held, greaterThan(still + 5));
   });
 
   testWidgets('a mouse beside the bars reorders up or down, scrolls sideways', (

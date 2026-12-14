@@ -165,99 +165,101 @@ class _ExportResultPageState extends State<ExportResultPage> {
 
   @override
   Widget build(BuildContext context) {
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light,
-      child: Scaffold(
-        backgroundColor: _C.ht,
-        body: SafeArea(
-          child: Column(
-            children: [
-              SizedBox(
-                height: 42,
-                child: Center(
-                  child: Text(
-                    switch (widget.mime) {
-                      'video/mp4' => 'Share Video',
-                      'image/gif' => 'Share Gif',
-                      'application/zip' => 'Share Image Sequence',
-                      amprojMime => 'Share Project Package',
-                      _ => 'Share',
-                    },
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                      color: AmColors.w1,
+    return PhoneWidth(
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: Scaffold(
+          backgroundColor: _C.ht,
+          body: SafeArea(
+            child: Column(
+              children: [
+                SizedBox(
+                  height: 42,
+                  child: Center(
+                    child: Text(
+                      switch (widget.mime) {
+                        'video/mp4' => 'Share Video',
+                        'image/gif' => 'Share Gif',
+                        'application/zip' => 'Share Image Sequence',
+                        amprojMime => 'Share Project Package',
+                        _ => 'Share',
+                      },
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: AmColors.w1,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              Expanded(
-                child: ColoredBox(
-                  color: AmColors.a11,
-                  child: switch (widget.mime) {
-                    'video/mp4' => _videoPreview(),
-                    'application/zip' => _ZipFrames(widget.file),
-                    amprojMime => _packagePreview(),
-                    _ => _imagePreview(),
-                  },
+                Expanded(
+                  child: ColoredBox(
+                    color: AmColors.a11,
+                    child: switch (widget.mime) {
+                      'video/mp4' => _videoPreview(),
+                      'application/zip' => _ZipFrames(widget.file),
+                      amprojMime => _packagePreview(),
+                      _ => _imagePreview(),
+                    },
+                  ),
                 ),
-              ),
-              // AM gives this 30% of the height; its own height keeps short screens from clipping.
-              Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _Button(
-                            icon: _saving
-                                ? const SizedBox.square(
-                                    dimension: 20,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
+                // AM gives this 30% of the height; its own height keeps short screens from clipping.
+                Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _Button(
+                              icon: _saving
+                                  ? const SizedBox.square(
+                                      dimension: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: AmColors.w1,
+                                      ),
+                                    )
+                                  : const AmIcon(
+                                      'ic_share_download_wh',
+                                      width: 20,
+                                      height: 20,
                                       color: AmColors.w1,
                                     ),
-                                  )
-                                : const AmIcon(
-                                    'ic_share_download_wh',
-                                    width: 20,
-                                    height: 20,
-                                    color: AmColors.w1,
-                                  ),
-                            label: _saved ? 'Saved' : 'Save',
-                            onTap: _saving || _saved ? null : _save,
-                          ),
-                        ),
-                        const SizedBox(width: 18),
-                        Expanded(
-                          child: _Button(
-                            icon: const AmIcon(
-                              'ic_share',
-                              width: 20,
-                              height: 20,
-                              color: AmColors.w1,
+                              label: _saved ? 'Saved' : 'Save',
+                              onTap: _saving || _saved ? null : _save,
                             ),
-                            label: 'Share',
-                            onTap: _share,
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 15),
-                    TextButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      style: TextButton.styleFrom(
-                        foregroundColor: AmColors.w1,
-                        minimumSize: const Size(120, 57),
+                          const SizedBox(width: 18),
+                          Expanded(
+                            child: _Button(
+                              icon: const AmIcon(
+                                'ic_share',
+                                width: 20,
+                                height: 20,
+                                color: AmColors.w1,
+                              ),
+                              label: 'Share',
+                              onTap: _share,
+                            ),
+                          ),
+                        ],
                       ),
-                      child: const Text('CLOSE'),
-                    ),
-                  ],
+                      const SizedBox(height: 15),
+                      TextButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        style: TextButton.styleFrom(
+                          foregroundColor: AmColors.w1,
+                          minimumSize: const Size(120, 57),
+                        ),
+                        child: const Text('CLOSE'),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

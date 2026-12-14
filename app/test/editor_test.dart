@@ -701,10 +701,15 @@ void main() {
         size: const Size(1400, 900),
       );
       await settle(t, () => tip('Hide'));
-      final view = t.getRect(find.byType(AspectRatio).first);
-      await t.tapAt(view.center);
+      // Nothing selected: no inspector, only the timeline's splitter.
+      expect(find.byType(AmSplitter), findsOneWidget);
+      await t.tapAt(t.getRect(find.byType(AspectRatio).first).center);
       await settle(t, () => shows('Edit Shape'));
+      await t.pump(
+        const Duration(milliseconds: 300),
+      ); // the inspector slides in
       // The panel sits right of the preview, over the timeline's top, which stays visible.
+      final view = t.getRect(find.byType(AspectRatio).first);
       final panel = t.getRect(find.byType(AmElementPanel));
       final timeline = t.getRect(find.byType(AmTimeline));
       expect(panel.left, greaterThan(view.right));
@@ -717,7 +722,46 @@ void main() {
       expect(t.getRect(find.byType(AmElementPanel)).width, 560);
 
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pump();
+      await t.pump(
+        const Duration(milliseconds: 300),
+      ); // the inspector slides out
       await settle(t, () => !shows('Edit Shape'));
+
+      await t.pumpWidget(const SizedBox());
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+    },
+    skip:
+        skip != false ||
+        !(Platform.isMacOS || Platform.isWindows || Platform.isLinux),
+  );
+
+  testWidgets(
+    'types Backspace and Space into the title instead of running desk keys',
+    (t) async {
+      await open(
+        t,
+        scene(
+          '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect">'
+          '<property name="size" type="vec2" value="5.0,5.0" /></shape>',
+        ),
+        size: const Size(1400, 900),
+      );
+      await settle(t, () => tip('Hide'));
+      final field = find.byType(TextField).first;
+      expect(t.getRect(field).width, lessThanOrEqualTo(320));
+      await t.tap(field);
+      await t.pump();
+      final text = t.widget<TextField>(field).controller!;
+      text.selection = TextSelection.collapsed(offset: text.text.length);
+      await t.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await t.pump();
+      expect(text.text, '', reason: "'t' loses its last letter");
+      await t.sendKeyEvent(LogicalKeyboardKey.space);
+      await t.pump();
+      expect(tip('Pause'), isFalse, reason: 'Space does not start playback');
 
       await t.pumpWidget(const SizedBox());
       await t.runAsync(

@@ -356,6 +356,7 @@ class _EditorPageState extends State<EditorPage>
   @override
   void initState() {
     super.initState();
+    DeskWindow.want(this, phone: false);
     _lifecycle;
     _editTimeFile
         ?.readAsString()
@@ -412,6 +413,7 @@ class _EditorPageState extends State<EditorPage>
 
   @override
   void dispose() {
+    DeskWindow.drop(this);
     _disposed = true;
     if (AmColorPickerPage.frames == _pickerFrame) {
       AmColorPickerPage.frames = null;
@@ -2970,9 +2972,11 @@ class _EditorPageState extends State<EditorPage>
       final end = math.min(r.endMs, v.durationMs);
       _exportRange = r.startMs < end ? (startMs: r.startMs, endMs: end) : null;
     }
+    await DeskWindow.reshapeFirst(phone: true);
+    if (!mounted) return;
     final choice = await Navigator.of(context).push<ExportChoice>(
-      MaterialPageRoute(
-        builder: (_) => ExportPage(
+      reshapeRoute(
+        (_) => ExportPage(
           canVideo: Platform.isAndroid || _desktopOs,
           width: v.width,
           height: v.height,
@@ -4564,9 +4568,12 @@ class _EditorPageState extends State<EditorPage>
                     )
                   : CallbackShortcuts(
                       bindings: {
-                        const SingleActivator(LogicalKeyboardKey.space):
-                            _togglePlay,
-                        if (_desktopOs) ..._deskKeys(),
+                        for (final k in {
+                          const SingleActivator(LogicalKeyboardKey.space):
+                              _togglePlay,
+                          if (_desktopOs) ..._deskKeys(),
+                        }.entries)
+                          _NotTyping(k.key): k.value,
                       },
                       child: Focus(autofocus: true, child: _editor(viewer)),
                     ),
@@ -4587,6 +4594,7 @@ class _EditorPageState extends State<EditorPage>
 
   // shortcut: the pane sizes reset with each editor; AbsentMotion keeps them in prefs.
   double _deskInspector = 400, _deskTimeline = 0.34;
+  Widget? _lastInspector;
 
   /// What [_deskKeys] binds, for the shortcut list; Mod is Cmd on a Mac, Ctrl elsewhere.
   static const deskKeyList = [
@@ -4614,10 +4622,7 @@ class _EditorPageState extends State<EditorPage>
     SingleActivator mod(LogicalKeyboardKey k, {bool shift = false}) =>
         SingleActivator(k, meta: mac, control: !mac, shift: shift);
     VoidCallback bare(VoidCallback f) => () {
-      if (FocusManager.instance.primaryFocus?.context?.widget
-          is! EditableText) {
-        f();
-      }
+      if (!_typing()) f();
     };
     Layer? sel() => _selected == null ? null : _find(_selected!);
     List<Layer> targets() => sel() != null ? [sel()!] : _picked();
@@ -4733,9 +4738,20 @@ class _EditorPageState extends State<EditorPage>
     Viewer v,
     Widget playBar,
     Widget timeline,
-    Widget inspector,
+    Widget? inspector,
   ) => LayoutBuilder(
     builder: (context, c) {
+      // While the window reshapes past 900 dp, the layout keeps 900 and is cut at the right.
+      if (c.maxWidth < _deskMinWidth) {
+        return ClipRect(
+          child: OverflowBox(
+            alignment: Alignment.topLeft,
+            minWidth: _deskMinWidth,
+            maxWidth: _deskMinWidth,
+            child: _deskBody(topBar, v, playBar, timeline, inspector),
+          ),
+        );
+      }
       final h = c.maxHeight;
       final timelineH = (h * _deskTimeline).clamp(180.0, h * 0.6);
       return Column(
@@ -4753,16 +4769,38 @@ class _EditorPageState extends State<EditorPage>
                     ],
                   ),
                 ),
-                AmSplitter(
-                  vertical: true,
-                  onDrag: (d) => setState(
-                    () => _deskInspector = (_deskInspector - d).clamp(
-                      384.0,
-                      560.0,
-                    ),
-                  ),
+                // Slides in and out; the last panel stays drawn while it slides out.
+                TweenAnimationBuilder<double>(
+                  tween: Tween(end: inspector == null ? 0 : 1),
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.easeInOut,
+                  builder: (context, k, _) => k == 0 && inspector == null
+                      ? const SizedBox.shrink()
+                      : ClipRect(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            widthFactor: k,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                AmSplitter(
+                                  vertical: true,
+                                  onDrag: (d) => setState(
+                                    () => _deskInspector = (_deskInspector - d)
+                                        .clamp(384.0, 560.0),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: _deskInspector,
+                                  child: _lastInspector =
+                                      inspector ?? _lastInspector,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                 ),
-                SizedBox(width: _deskInspector, child: inspector),
               ],
             ),
           ),
@@ -4778,39 +4816,22 @@ class _EditorPageState extends State<EditorPage>
     },
   );
 
-  /// The inspector: the selected layer's panel at full height, the add popup while it is
-  /// open, or a note with an Add layer button.
-  Widget _inspector(Layer? selected, AmTool? tool, Viewer v) => ColoredBox(
-    color: AmColors.a9,
-    child: LayoutBuilder(
-      builder: (context, c) {
-        if (selected != null) {
-          return Align(
-            alignment: Alignment.topCenter,
-            child: _layerPanel(selected, tool, v, height: c.maxHeight),
-          );
-        }
-        if (_addOpen) return _addPopup(height: c.maxHeight);
-        return Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Select a layer to edit it here',
-                style: TextStyle(color: AmColors.s1, fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              TextButton(
-                onPressed: _openAdd,
-                style: TextButton.styleFrom(foregroundColor: AmColors.y1),
-                child: const Text('Add layer'),
-              ),
-            ],
+  /// The inspector: the selected layer's panel at full height, or the add popup while it is
+  /// open. With neither it is hidden and the preview takes its room.
+  Widget? _inspector(Layer? selected, AmTool? tool, Viewer v) =>
+      selected == null && !_addOpen
+      ? null
+      : ColoredBox(
+          color: AmColors.a9,
+          child: LayoutBuilder(
+            builder: (context, c) => selected != null
+                ? Align(
+                    alignment: Alignment.topCenter,
+                    child: _layerPanel(selected, tool, v, height: c.maxHeight),
+                  )
+                : _addPopup(height: c.maxHeight),
           ),
         );
-      },
-    ),
-  );
 
   /// The system font size, for the title: actionBarTextSize is AM's one sp text here.
   TextScaler _titleScaler = TextScaler.noScaling;
@@ -4895,7 +4916,10 @@ class _EditorPageState extends State<EditorPage>
             ),
           };
     final desk =
-        _desktopOs && MediaQuery.sizeOf(context).width >= _deskMinWidth;
+        _desktopOs &&
+        // A reshaping window is a desk one even while it grows or shrinks past 900.
+        (MediaQuery.sizeOf(context).width >= _deskMinWidth ||
+            DeskWindow.resizes);
     final playBar = AmPlayBar(
       playing: _playing,
       level: () => _viewer?.level ?? 0,
@@ -9521,3 +9545,27 @@ class _SelOutline extends CustomPainter {
   bool shouldRepaint(_SelOutline old) =>
       !identical(old.sel, sel) || old.k != k || old.zoom != zoom;
 }
+
+/// An editor key that leaves a focused text field (the title) alone: CallbackShortcuts takes
+/// every key it matches, so without this Backspace, Space, S or M never reach the field.
+class _NotTyping extends ShortcutActivator {
+  const _NotTyping(this.key);
+
+  final ShortcutActivator key;
+
+  @override
+  Iterable<LogicalKeyboardKey>? get triggers => key.triggers;
+
+  @override
+  bool accepts(KeyEvent event, HardwareKeyboard state) =>
+      !_typing() && key.accepts(event, state);
+
+  @override
+  String debugDescribeKeys() => key.debugDescribeKeys();
+}
+
+/// A text field has the keys: its focus node sits on a Focus inside the EditableText.
+bool _typing() =>
+    FocusManager.instance.primaryFocus?.context
+        ?.findAncestorStateOfType<EditableTextState>() !=
+    null;

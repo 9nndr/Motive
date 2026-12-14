@@ -681,46 +681,48 @@ Replace with a longer video for best results.''',
   @override
   Widget build(BuildContext context) {
     final selected = _selected == null ? null : _cards[_selected!];
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (popped, _) {
-        if (!popped) _exit();
-      },
-      child: Scaffold(
-        backgroundColor: _white,
-        body: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, box) => Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _header(),
-                Expanded(child: _preview(selected)),
-                const SizedBox(height: 12),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: _TimelineStrip(
-                    ms: _ms,
-                    durationMs: _v.durationMs,
-                    highlights: _highlights,
-                    dragging: _dragging,
-                    playingSince: _playing ? _playStarted : null,
-                    onSeek: _seek,
-                    onDrag: (d) => setState(() => _dragging = d),
+    return PhoneWidth(
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (popped, _) {
+          if (!popped) _exit();
+        },
+        child: Scaffold(
+          backgroundColor: _white,
+          body: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, box) => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _header(),
+                  Expanded(child: _preview(selected)),
+                  const SizedBox(height: 12),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: _TimelineStrip(
+                      ms: _ms,
+                      durationMs: _v.durationMs,
+                      highlights: _highlights,
+                      dragging: _dragging,
+                      playingSince: _playing ? _playStarted : null,
+                      onSeek: _seek,
+                      onDrag: (d) => setState(() => _dragging = d),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 24),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Text(
-                    'Replace media',
-                    style: _sg(20, FontWeight.w700).copyWith(height: 26 / 20),
+                  const SizedBox(height: 24),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Text(
+                      'Replace media',
+                      style: _sg(20, FontWeight.w700).copyWith(height: 26 / 20),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                // 3.25 cards across a phone; a desk window keeps them phone-sized.
-                _mediaRow(math.min((box.maxWidth - 16 - 3 * 12) / 3.25, 120)),
-                const SizedBox(height: 16),
-              ],
+                  const SizedBox(height: 12),
+                  // 3.25 cards across a phone; a desk window keeps them phone-sized.
+                  _mediaRow(math.min((box.maxWidth - 16 - 3 * 12) / 3.25, 120)),
+                  const SizedBox(height: 16),
+                ],
+              ),
             ),
           ),
         ),
