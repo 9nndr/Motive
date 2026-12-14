@@ -1,5 +1,6 @@
 // Picking an image, video or sound for the add menu, and reading its size and length.
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -80,9 +81,19 @@ typedef DeviceMedia = ({
 
 const _channel = MethodChannel('motive/media');
 
-/// The phone's photos and videos, or sounds when [audio], newest first (gLa/kU0). Empty off
-/// Android; throws when media access is refused.
+/// The phone's photos and videos, or sounds when [audio], newest first (gLa/kU0). On a desk,
+/// the files in the user's standard folders instead ([listDeskMedia]); empty on iOS. Throws
+/// when media access is refused.
 Future<List<DeviceMedia>> listDeviceMedia({required bool audio}) async {
+  if (Platform.isMacOS || Platform.isWindows || Platform.isLinux) {
+    final home =
+        Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
+    // Widget tests must not read (or ask macOS for) the user's real folders.
+    if (home == null || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return const [];
+    }
+    return Isolate.run(() => listDeskMedia(home, audio: audio));
+  }
   if (!Platform.isAndroid) return const [];
   final list = await _channel.invokeListMethod<Map<Object?, Object?>>(
     'listMedia',
@@ -101,15 +112,73 @@ Future<List<DeviceMedia>> listDeviceMedia({required bool audio}) async {
   ];
 }
 
+/// A desk's stand-in for the phone's MediaStore: the usable files under [home]'s Pictures,
+/// Movies or Videos and Downloads, or Music and Downloads when [audio], newest first. Hidden
+/// folders and packages (a Photos library) are skipped. [DeviceMedia.uri] is the file's path;
+/// size and length are 0, read on import.
+// shortcut: at most 4 folders deep and 500 files, so a huge Downloads stays quick; index in the
+// background if users keep more there.
+final _package = RegExp(
+  r'\.(photoslibrary|aplibrary|imovielibrary|fcpbundle|musiclibrary|tvlibrary|app|bundle)$',
+);
+
+List<DeviceMedia> listDeskMedia(String home, {required bool audio}) {
+  final sep = Platform.pathSeparator;
+  final found = <(File, DateTime, String)>[];
+  void walk(Directory d, int depth) {
+    final List<FileSystemEntity> items;
+    try {
+      items = d.listSync(followLinks: false);
+    } on FileSystemException {
+      return; // a folder the user has not let Motive read
+    }
+    for (final e in items) {
+      final name = e.path.split(sep).last;
+      if (name.startsWith('.')) continue;
+      if (e is Directory) {
+        if (depth < 4 && !_package.hasMatch(name)) walk(e, depth + 1);
+      } else if (e is File) {
+        final mime = mediaMime(name);
+        if (mime == null || mime.startsWith('audio/') != audio) continue;
+        try {
+          found.add((e, e.lastModifiedSync(), mime));
+        } on FileSystemException {
+          continue;
+        }
+      }
+    }
+  }
+
+  final folders = audio
+      ? ['Music', 'Downloads']
+      : ['Pictures', 'Movies', 'Videos', 'Downloads'];
+  for (final f in folders) {
+    walk(Directory('$home$sep$f'), 0);
+  }
+  found.sort((a, b) => b.$2.compareTo(a.$2));
+  return [
+    for (final (f, _, mime) in found.take(500))
+      (
+        uri: f.path,
+        name: f.path.split(sep).last,
+        mime: mime,
+        width: 0,
+        height: 0,
+        ms: 0,
+      ),
+  ];
+}
+
 /// A JPEG thumbnail of [uri] about [size] px, or null when the phone gives none.
 Future<Uint8List?> deviceThumb(String uri, {int size = 240}) =>
     Platform.isAndroid
     ? _channel.invokeMethod<Uint8List>('thumb', {'uri': uri, 'size': size})
     : Future.value();
 
-/// Copies MediaStore item [uri] to [path], natively.
-Future<void> copyDeviceMedia(String uri, String path) =>
-    _channel.invokeMethod<void>('copyUri', {'uri': uri, 'path': path});
+/// Copies MediaStore item [uri] to [path], natively; on a desk [uri] is a file path.
+Future<void> copyDeviceMedia(String uri, String path) => Platform.isAndroid
+    ? _channel.invokeMethod<void>('copyUri', {'uri': uri, 'path': path})
+    : File(uri).copy(path);
 
 /// Plays [uri] as the audio tab's preview, replacing any; null stops it.
 Future<void> previewDeviceAudio(String? uri) async {

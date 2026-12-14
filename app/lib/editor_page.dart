@@ -1812,9 +1812,9 @@ class _EditorPageState extends State<EditorPage>
     });
   }
 
-  Widget _pointsPanel(Layer l) {
+  Widget _pointsPanel(Layer l, {double height = 200}) {
     final cs = _epOutline(l);
-    if (cs.isEmpty) return const SizedBox(height: 200);
+    if (cs.isEmpty) return SizedBox(height: height);
     final c = cs[math.min(_ep.contour, cs.length - 1)];
     final n = c.knots.length;
     final h = _ep.handle;
@@ -1884,6 +1884,7 @@ class _EditorPageState extends State<EditorPage>
     return Stack(
       children: [
         AmEditPointsPanel(
+          height: height,
           slots: slots,
           guide: _atOpenEnd(c)
               ? 'Swipe here to position next point, then tap here to place it'
@@ -2726,16 +2727,61 @@ class _EditorPageState extends State<EditorPage>
   /// Motive's Bookmark Beats (not in AM), on an audio layer's panel: finds the beats of [l]'s
   /// file and makes the chosen ones the bookmarks of the scene holding [l]. The hardest hits
   /// come first, since JJ edits cut on them.
+  /// The desk inspector's Bookmark Beats section: the layer it is open on, and its choices
+  /// (null while the sound is read). Null when closed.
+  (int, List<(String, List<int>)>?)? _deskBeats;
+
+  /// Bookmark Beats' dialog on a phone.
   Future<void> _bookmarkBeats(Layer l) async {
+    final choices = await _beatChoices(l);
+    if (choices == null || !mounted) return;
+    final pick = await showDialog<List<int>>(
+      context: context,
+      builder: (d) => SimpleDialog(
+        backgroundColor: AmColors.s8,
+        title: const Text(
+          'Bookmark Beats',
+          style: TextStyle(color: AmColors.w1),
+        ),
+        children: [
+          for (final (label, marks) in choices)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(d).pop(marks),
+              child: Text(label, style: const TextStyle(color: AmColors.w1)),
+            ),
+        ],
+      ),
+    );
+    if (pick != null && mounted) await _setBeats(l, pick);
+  }
+
+  /// Opens or closes the desk inspector's Bookmark Beats section, reading the sound on open.
+  Future<void> _toggleDeskBeats(Layer l) async {
+    if (_deskBeats?.$1 == l.id) return setState(() => _deskBeats = null);
+    setState(() => _deskBeats = (l.id, null));
+    final choices = await _beatChoices(l);
+    if (!mounted || _deskBeats?.$1 != l.id) return;
+    setState(() => _deskBeats = choices == null ? null : (l.id, choices));
+  }
+
+  Future<void> _setBeats(Layer l, List<int> ms) => _edit({
+    'op': 'set_bookmarks',
+    'parent': l.path.sublist(0, l.path.length - 1),
+    'ms': ms,
+  });
+
+  /// The ways to bookmark [l]'s beats: a label and the scene times each; null (with a
+  /// message) when the sound cannot be read or has no beats.
+  Future<List<(String, List<int>)>?> _beatChoices(Layer l) async {
     _message('Finding beats...');
     final Map<String, dynamic> b;
     try {
       b = await _call((v) => v.beats(l.src!));
     } catch (e) {
       _message('Could not read the sound: $e');
-      return;
+      return null;
     }
-    if (!mounted) return;
+    if (!mounted) return null;
     // File time to the scene's clock, inside the layer.
     // shortcut: ignores the layer's speed, as the waveform does; map through speed when a
     // retimed song needs it.
@@ -2763,7 +2809,7 @@ class _EditorPageState extends State<EditorPage>
     final beats = all('beats'), kicks = all('kicks'), hits = all('onsets');
     if (hits.isEmpty) {
       _message('No beats found in this sound');
-      return;
+      return null;
     }
     final bpm = (b['bpm'] as num).round();
     final choices = <(String, List<int>)>[
@@ -2788,30 +2834,7 @@ class _EditorPageState extends State<EditorPage>
         ),
       ('Every hit (${hits.length})', hits),
     ];
-    final pick = await showDialog<List<int>>(
-      context: context,
-      builder: (d) => SimpleDialog(
-        backgroundColor: AmColors.s8,
-        title: const Text(
-          'Bookmark Beats',
-          style: TextStyle(color: AmColors.w1),
-        ),
-        children: [
-          for (final (label, marks) in choices)
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(d).pop(marks),
-              child: Text(label, style: const TextStyle(color: AmColors.w1)),
-            ),
-        ],
-      ),
-    );
-    if (pick != null && mounted) {
-      await _edit({
-        'op': 'set_bookmarks',
-        'parent': l.path.sublist(0, l.path.length - 1),
-        'ms': pick,
-      });
-    }
+    return choices;
   }
 
   /// EditActivity.B6: skip to the nearest of the scene's start and end, its bookmarks and,
@@ -3936,6 +3959,7 @@ class _EditorPageState extends State<EditorPage>
     );
     await showAmProjectSettings(
       context,
+      desk: _desktopOs && MediaQuery.sizeOf(context).width >= _deskMinWidth,
       current: was,
       editTime: () => _editMs,
       onStats: () async {
@@ -4816,21 +4840,137 @@ class _EditorPageState extends State<EditorPage>
     },
   );
 
-  /// The inspector: the selected layer's panel at full height, or the add popup while it is
-  /// open. With neither it is hidden and the preview takes its room.
+  /// The inspector, After Effects style: the layer's top row, then every tool as a section
+  /// that opens its panel in place. Edit Points and Edit Drawing still take the whole
+  /// inspector. With no layer it is hidden and the preview takes its room; the add popup
+  /// floats over the + button instead, as on a phone.
+  // shortcut: one section open at a time, since the tools share one tab and row state
+  // (_tool, _tab, _border, ...); give each section its own state to open several.
   Widget? _inspector(Layer? selected, AmTool? tool, Viewer v) =>
-      selected == null && !_addOpen
+      selected == null
       ? null
       : ColoredBox(
           color: AmColors.a9,
-          child: LayoutBuilder(
-            builder: (context, c) => selected != null
-                ? Align(
-                    alignment: Alignment.topCenter,
-                    child: _layerPanel(selected, tool, v, height: c.maxHeight),
-                  )
-                : _addPopup(height: c.maxHeight),
-          ),
+          child: tool == AmTool.editPoints || tool == AmTool.editDrawing
+              ? LayoutBuilder(
+                  builder: (context, c) =>
+                      _layerPanel(selected, tool, v, height: c.maxHeight),
+                )
+              : ListView(
+                  children: [
+                    AmElementPanel(
+                      sections: false,
+                      layer: selected,
+                      inRange:
+                          _msIn(selected) > selected.startMs &&
+                          _msIn(selected) < selected.endMs,
+                      place: _msIn(selected) < selected.startMs
+                          ? -1
+                          : _msIn(selected) > selected.endMs
+                          ? 1
+                          : 0,
+                      onMoveToPlayhead: () => _toPlayhead(selected, move: true),
+                      onExpandToPlayhead: () =>
+                          _toPlayhead(selected, move: false),
+                      onTool: (t) => tool == t
+                          ? setState(() => _tool = null)
+                          : _openTool(selected, t),
+                      // A section below instead of the phone's tile and dialog.
+                      onBeats: null,
+                      onTrimStart: () => _edit({
+                        'op': 'trim_start',
+                        'path': selected.path,
+                        'ms': _msIn(selected),
+                      }),
+                      onTrimEnd: () => _edit({
+                        'op': 'trim_end',
+                        'path': selected.path,
+                        'ms': _msIn(selected),
+                      }),
+                      onSplit: () => _edit({
+                        'op': 'split',
+                        'path': selected.path,
+                        'ms': _msIn(selected),
+                      }),
+                    ),
+                    if (tool == AmTool.volume)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
+                        child: SizedBox(
+                          height: 168,
+                          child: _volumeCard(selected),
+                        ),
+                      ),
+                    if (tool == AmTool.speed)
+                      _toolPanel(selected, AmTool.speed, v, height: 260),
+                    if (selected.kind == 'audio' && selected.src != null)
+                      AmInspectorSection(
+                        icon: 'ic_bookmark_add',
+                        label: 'Bookmark Beats',
+                        open: _deskBeats?.$1 == selected.id,
+                        onTap: () => _toggleDeskBeats(selected),
+                        child: switch (_deskBeats?.$2) {
+                          null => const Padding(
+                            padding: EdgeInsets.all(14),
+                            child: Center(
+                              child: SizedBox.square(
+                                dimension: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: AmColors.y1,
+                                ),
+                              ),
+                            ),
+                          ),
+                          final choices => Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (final (label, marks) in choices)
+                                InkWell(
+                                  onTap: () => _setBeats(selected, marks),
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      50,
+                                      11,
+                                      12,
+                                      11,
+                                    ),
+                                    child: Text(
+                                      label,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        color: AmColors.w1,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        },
+                      ),
+                    for (final (t, icon, label, on)
+                        in AmElementPanel.deskSections(selected))
+                      AmInspectorSection(
+                        icon: icon,
+                        label: label,
+                        open: tool == t,
+                        onTap: !on
+                            ? null
+                            : () => tool == t
+                                  ? setState(() => _tool = null)
+                                  : _openTool(selected, t),
+                        child: tool == t
+                            ? _toolPanel(
+                                selected,
+                                t,
+                                v,
+                                height: 260,
+                                back: false,
+                              )
+                            : null,
+                      ),
+                  ],
+                ),
         );
 
   /// The system font size, for the title: actionBarTextSize is AM's one sp text here.
@@ -4967,6 +5107,10 @@ class _EditorPageState extends State<EditorPage>
         _tool = null;
         _addOpen = false;
       }),
+      // A desk click beside the bars closes the inspector, as Back does.
+      onEmptyTap: desk && selected != null && _multi.isEmpty
+          ? () => setState(_deselect)
+          : null,
       onToggleHidden: (l) =>
           _edit({'op': 'set_hidden', 'path': l.path, 'hidden': !l.hidden}),
       // One drag is one edit, so one undo step (spec 5).
@@ -5060,8 +5204,11 @@ class _EditorPageState extends State<EditorPage>
             bottom: 0,
             child: _layerPanel(selected, tool, v),
           ),
-        if (_addOpen && selected == null && !desk)
-          Positioned(left: 0, right: 0, bottom: 0, child: _addPopup()),
+        if (_addOpen && selected == null)
+          desk
+              // A phone's popup, phone-wide, at the bottom right where the + button is.
+              ? Positioned(right: 0, bottom: 0, width: 412, child: _addPopup())
+              : Positioned(left: 0, right: 0, bottom: 0, child: _addPopup()),
       ],
     );
   }
@@ -5424,7 +5571,13 @@ class _EditorPageState extends State<EditorPage>
     );
   }
 
-  Widget _toolPanel(Layer l, AmTool tool, Viewer v, {double height = 200}) {
+  Widget _toolPanel(
+    Layer l,
+    AmTool tool,
+    Viewer v, {
+    double height = 200,
+    bool back = true,
+  }) {
     var tabs = _toolTabs[tool]!;
     if (tool == AmTool.borderShadow && !l.edges.containsKey('stroke')) {
       tabs = tabs.sublist(1);
@@ -5468,10 +5621,12 @@ class _EditorPageState extends State<EditorPage>
         _border = null;
         _endPicker = null;
       }),
-      onBack: () => setState(() {
-        _tool = null;
-        _endPicker = null;
-      }),
+      onBack: !back
+          ? null
+          : () => setState(() {
+              _tool = null;
+              _endPicker = null;
+            }),
       keyframeHere: here >= 0,
       onKeyframe: tool == AmTool.colorFill && l.fill['type'] != 'color'
           ? null
@@ -8540,7 +8695,7 @@ class _EditorPageState extends State<EditorPage>
           ],
         )
       : tool == AmTool.editPoints
-      ? _pointsPanel(selected)
+      ? _pointsPanel(selected, height: height)
       : tool == AmTool.editDrawing
       ? _drawingPanel(height: height)
       : _toolPanel(selected, tool, v, height: height);
@@ -8604,8 +8759,26 @@ class _EditorPageState extends State<EditorPage>
   );
 
   /// AM's add-layer popup (EditActivity's add menu).
-  Widget _addPopup({double height = 251}) => AmAddPopup(
-    height: height,
+  /// A desk add popup tile: the picture of an image or video file, as PNG.
+  Future<Uint8List?> _deskThumb(String path) async {
+    final mime = mediaMime(path);
+    final v = _viewer;
+    if (v == null || mime == null || mime.startsWith('audio/')) return null;
+    final f = await v.mediaThumb(
+      'file://$path',
+      0,
+      video: mime.startsWith('video/'),
+      max: 240,
+    );
+    if (f == null) return null;
+    final image = await f.toImage();
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    return png?.buffer.asUint8List();
+  }
+
+  Widget _addPopup() => AmAddPopup(
+    thumb: _desktopOs ? _deskThumb : null,
     shapes: _menuShapes,
     onClose: () => setState(() => _addOpen = false),
     onText: () {

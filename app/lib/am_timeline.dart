@@ -117,6 +117,7 @@ class AmTimeline extends StatefulWidget {
     required this.selected,
     required this.onSeek,
     required this.onSelect,
+    this.onEmptyTap,
     this.onRetime,
     this.onReorder,
     this.multi = const {},
@@ -147,6 +148,9 @@ class AmTimeline extends StatefulWidget {
   final Layer? selected;
   final ValueChanged<int> onSeek;
   final ValueChanged<Layer> onSelect;
+
+  /// A tap in the rows that hits no bar (Motive's desk deselect; AM's timeline ignores it).
+  final VoidCallback? onEmptyTap;
 
   /// A finished trim or move (re/notes/timeline-edit-spec.md 1-2): the layer's new span.
   final void Function(Layer layer, TimelineEdit edit, int startMs, int endMs)?
@@ -669,10 +673,14 @@ class _AmTimelineState extends State<AmTimeline>
     final p = d.localPosition;
     if (p.dy < _rulerHeight) return _onRulerTap(p.dx, width);
     final row = ((p.dy + _scrollY - _rulerHeight) / _rowHeight).floor();
-    if (row < 0 || row >= _rows.length) return;
+    if (row < 0 || row >= _rows.length) return widget.onEmptyTap?.call();
     final l = _rows[row];
     final x0 = _x(l.startMs, width), x1 = _x(l.endMs, width);
-    if (p.dx >= x0 && p.dx <= x1 && p.dx > _headerWidth - 8) widget.onSelect(l);
+    if (p.dx >= x0 && p.dx <= x1 && p.dx > _headerWidth - 8) {
+      widget.onSelect(l);
+    } else if (p.dx > _headerWidth - 8) {
+      widget.onEmptyTap?.call();
+    }
   }
 
   /// EditActivity.m8a: a tap on the ruler goes to the bookmark under it (within 21 dp), else to

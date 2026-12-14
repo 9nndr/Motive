@@ -225,7 +225,11 @@ class AmEditPointsPanel extends StatefulWidget {
     required this.onPadMove,
     required this.onPadUp,
     required this.scroller,
+    this.height = 200,
   });
+
+  /// 200 dp under a phone's timeline; a desk's inspector gives its whole height.
+  final double height;
 
   /// Back, then the three buttons below it; null leaves the slot empty (INVISIBLE).
   final List<EpSlot?> slots;
@@ -278,14 +282,17 @@ class _PanelState extends State<AmEditPointsPanel> {
       ),
     );
     return Container(
-      height: 200,
+      height: w.height,
       color: AmColors.a9,
       child: Row(
         children: [
           SizedBox(
             width: 60,
             child: Column(
-              children: [for (final s in w.slots) Expanded(child: slot(s))],
+              // 50 dp each, a phone's 200 dp shared four ways, at the top of a taller one.
+              children: [
+                for (final s in w.slots) SizedBox(height: 50, child: slot(s)),
+              ],
             ),
           ),
           const VerticalDivider(

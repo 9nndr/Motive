@@ -221,7 +221,57 @@ class AmElementPanel extends StatelessWidget {
     this.onMoveToPlayhead,
     this.onExpandToPlayhead,
     this.onBeats,
+    this.sections = true,
   });
+
+  /// False on a desk: only the top row (and Bookmark Beats), at its own height; the desk
+  /// inspector lists the tools as [AmInspectorSection]s under it instead of tiles.
+  final bool sections;
+
+  /// The tools a desk inspector lists for [layer], as the tiles below would offer them: tool,
+  /// icon, label and whether it is enabled.
+  static List<(AmTool, String, String, bool)> deskSections(Layer layer) {
+    final k = layer.kind;
+    final visual = !const ['audio', 'camera', 'null'].contains(k);
+    return [
+      if (k != 'audio')
+        (AmTool.moveTransform, 'ac_ic_movetransform', 'Move & Transform', true),
+      if (visual) ...[
+        (
+          AmTool.colorFill,
+          'ac_ic_colorfill',
+          'Color & Fill',
+          layer.props.containsKey('fill_color'),
+        ),
+        (
+          AmTool.borderShadow,
+          'ac_ic_bordersh',
+          'Border & Shadow',
+          layer.edges.containsKey('shadow'),
+        ),
+        (AmTool.blendingOpacity, 'ac_ic_blendop', 'Blending & Opacity', true),
+      ],
+      if (k != 'audio')
+        ...switch (k) {
+          'shape' when layer.live => [
+            (AmTool.editShape, 'ac_add_shape', 'Edit Shape', true),
+          ],
+          'shape' => [
+            (AmTool.editPoints, 'ac_ic_editpoint', 'Edit Points', true),
+          ],
+          'text' => [(AmTool.editText, 'ac_edit_text', 'Edit Text', true)],
+          'drawing' => [
+            (AmTool.editDrawing, 'ac_ic_edit_freedraw', 'Edit Drawing', true),
+          ],
+          'group' => [(AmTool.editGroup, 'ac_ic_editcomp', 'Edit Group', true)],
+          'camera' => [
+            (AmTool.cameraOptions, 'ic_camera_options', 'Camera Options', true),
+          ],
+          _ => <(AmTool, String, String, bool)>[],
+        },
+      if (k != 'audio') (AmTool.effects, 'ac_ic_effects', 'Effects', true),
+    ];
+  }
 
   /// Motive's Bookmark Beats, shown on audio layers (not in AM).
   final VoidCallback? onBeats;
@@ -261,7 +311,7 @@ class AmElementPanel extends StatelessWidget {
     );
     const gap = SizedBox(width: 6);
     return Container(
-      height: height,
+      height: sections ? height : null,
       color: AmColors.a9,
       padding: const EdgeInsets.fromLTRB(22, 15, 22, 17),
       child: Column(
@@ -427,7 +477,7 @@ class AmElementPanel extends StatelessWidget {
               ),
             ),
           ],
-          if (visual) ...[
+          if (sections && visual) ...[
             const SizedBox(height: 10),
             SizedBox(
               height: 57,
@@ -467,9 +517,9 @@ class AmElementPanel extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 6),
-          ] else
+          ] else if (sections)
             const SizedBox(height: 10),
-          if (transform)
+          if (sections && transform)
             SizedBox(
               height: visual ? 57 : 120,
               child: Row(
@@ -518,6 +568,80 @@ class AmElementPanel extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+/// One tool in a desk inspector, After Effects style: a header that opens the tool's panel
+/// under it. Motive's own; AM has only the phone tiles.
+class AmInspectorSection extends StatelessWidget {
+  const AmInspectorSection({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.open,
+    required this.onTap,
+    this.child,
+  });
+
+  final String icon, label;
+  final bool open;
+
+  /// Null when the layer cannot use this tool.
+  final VoidCallback? onTap;
+
+  /// The panel, shown while [open].
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = onTap != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Material(
+          color: open ? AmColors.s8 : AmColors.a9,
+          child: InkWell(
+            onTap: onTap,
+            child: Container(
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: const BoxDecoration(
+                border: Border(top: BorderSide(color: AmColors.a11)),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    open
+                        ? Icons.keyboard_arrow_down
+                        : Icons.keyboard_arrow_right,
+                    size: 20,
+                    color: on ? AmColors.w1 : _s3,
+                  ),
+                  const SizedBox(width: 6),
+                  SizedBox(
+                    width: 24,
+                    child: AmIcon(
+                      icon,
+                      height: 20,
+                      color: on ? AmColors.w1 : _s3,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: on ? AmColors.w1 : _s3,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (open && child != null) child!,
+      ],
     );
   }
 }
@@ -600,7 +724,9 @@ class AmSettingsFrame extends StatelessWidget {
   final List<AmSettingTab> tabs;
   final int tab;
   final ValueChanged<int> onTab;
-  final VoidCallback onBack;
+
+  /// Null hides Back, as in a desk inspector section, whose header closes the panel.
+  final VoidCallback? onBack;
 
   /// Whether the current tab's value has a keyframe at the playhead.
   final bool keyframeHere;
@@ -633,11 +759,12 @@ class AmSettingsFrame extends StatelessWidget {
       child: Row(
         children: [
           column([
-            AmIconButton(
-              icon: 'ac_ic_back',
-              tooltip: 'Back',
-              onPressed: onBack,
-            ),
+            if (onBack != null)
+              AmIconButton(
+                icon: 'ac_ic_back',
+                tooltip: 'Back',
+                onPressed: onBack,
+              ),
             // lOk.IpL: with nothing keyable both buttons go to alpha 0.15.
             Opacity(
               opacity: onKeyframe == null ? 0.5 : 1,

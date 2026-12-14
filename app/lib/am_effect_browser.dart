@@ -1614,7 +1614,11 @@ class _Card extends StatelessWidget {
         child: FractionalTranslation(
           translation: Offset(0, slide),
           child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: size.height * 0.8),
+            // A phone's width at most, so a desk window does not blow the card up.
+            constraints: BoxConstraints(
+              maxHeight: size.height * 0.8,
+              maxWidth: 480,
+            ),
             child: GestureDetector(
               onTap: () {},
               child: Container(

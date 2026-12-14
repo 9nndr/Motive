@@ -1,5 +1,6 @@
 // AM's add-layer popup (activity_edit_addpopup.xml) with its Shape tab, whose thumbnails are
 // drawn the way gLa/hLr.java draws them.
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -17,7 +18,6 @@ enum AmAddTab { shape, media, audio, object }
 class AmAddPopup extends StatefulWidget {
   const AmAddPopup({
     super.key,
-    this.height = 251,
     required this.shapes,
     required this.onShape,
     required this.onText,
@@ -31,10 +31,11 @@ class AmAddPopup extends StatefulWidget {
     required this.onFreehand,
     this.onDeviceMedia,
     this.listMedia = listDeviceMedia,
+    this.thumb,
   });
 
-  /// 251 dp over a phone's timeline; a desk's inspector gives its whole height.
-  final double height;
+  /// A tile's picture, encoded; null uses the phone's ([deviceThumb]).
+  final Future<Uint8List?> Function(String uri)? thumb;
 
   /// A photo, video or sound picked from the mini browser, added at once.
   final void Function(DeviceMedia media, bool audio)? onDeviceMedia;
@@ -55,9 +56,6 @@ class AmAddPopup extends StatefulWidget {
 }
 
 class _AmAddPopupState extends State<AmAddPopup> {
-  /// In a desk's inspector, taller than the phone's 251 dp.
-  bool get _tall => widget.height > 251;
-
   // The popup always opens on Shape (EA:6146).
   var _tab = AmAddTab.shape;
   final _pages = PageController();
@@ -95,8 +93,8 @@ class _AmAddPopupState extends State<AmAddPopup> {
         );
   }
 
-  Future<Uint8List?> _thumb(String uri) =>
-      _thumbs[uri] ??= deviceThumb(uri).catchError((Object _) => null);
+  Future<Uint8List?> _thumb(String uri) => _thumbs[uri] ??=
+      (widget.thumb ?? deviceThumb)(uri).catchError((Object _) => null);
 
   void _preview(String uri) {
     final again = _playing == uri;
@@ -166,15 +164,10 @@ class _AmAddPopupState extends State<AmAddPopup> {
     return Stack(
       children: [
         GridView.builder(
-          // A desk's tall inspector scrolls 110 dp tiles down instead of two rows sideways.
-          scrollDirection: _tall ? Axis.vertical : Axis.horizontal,
-          gridDelegate: _tall
-              ? const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 110,
-                )
-              : const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 2,
-                ),
+          scrollDirection: Axis.horizontal,
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+          ),
           itemCount: list.length + 1,
           itemBuilder: (context, i) {
             if (i == 0) return _viewAllTile(widget.onMedia);
@@ -197,17 +190,19 @@ class _AmAddPopupState extends State<AmAddPopup> {
                     const ColoredBox(color: Color(0x11000000)),
                     if (video) ...[
                       const Center(child: AmIcon('ac_ic_play')),
-                      Positioned(
-                        right: 3,
-                        bottom: 2,
-                        child: Text(
-                          _clock(m.ms),
-                          style: const TextStyle(
-                            fontSize: 10,
-                            color: AmColors.w1,
+                      // A desk lists files unread, with no length yet.
+                      if (m.ms > 0)
+                        Positioned(
+                          right: 3,
+                          bottom: 2,
+                          child: Text(
+                            _clock(m.ms),
+                            style: const TextStyle(
+                              fontSize: 10,
+                              color: AmColors.w1,
+                            ),
                           ),
                         ),
-                      ),
                     ],
                   ],
                 ),
@@ -217,8 +212,7 @@ class _AmAddPopupState extends State<AmAddPopup> {
         ),
         if (list.isEmpty)
           Align(
-            // Under the View All tile, not over it.
-            alignment: _tall ? const Alignment(0, -0.5) : Alignment.center,
+            alignment: Alignment.center,
             child: const Text(
               'No photos or videos were found',
               style: TextStyle(fontSize: 15, color: AmColors.w1),
@@ -234,47 +228,47 @@ class _AmAddPopupState extends State<AmAddPopup> {
     final waiting = _state(true, '');
     if (waiting != null) return waiting;
     final list = _lists[true]!;
-    if (_tall) {
-      return GridView.builder(
-        padding: const EdgeInsets.all(8.5),
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-          maxCrossAxisExtent: 80,
-        ),
-        itemCount: list.length + 1,
-        itemBuilder: (context, i) => Padding(
-          padding: const EdgeInsets.all(2.5),
-          child: i == 0
-              ? _viewAllTile(widget.onSound)
-              : _audioCard(list[i - 1]),
-        ),
-      );
-    }
-    return ListView.builder(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.only(left: 8.5),
-      itemCount: list.length + 1,
-      itemBuilder: (context, i) => Center(
-        child: SizedBox.square(
-          dimension: 80,
-          child: Padding(
-            padding: const EdgeInsets.all(2.5),
-            child: i == 0
-                ? _viewAllTile(widget.onSound)
-                : _audioCard(list[i - 1]),
+    return Stack(
+      children: [
+        // The Media tab's two sideways rows, View All first (Motive's; AM has one row).
+        GridView.builder(
+          scrollDirection: Axis.horizontal,
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
           ),
+          itemCount: list.length + 1,
+          itemBuilder: (context, i) => i == 0
+              ? _viewAllTile(widget.onSound)
+              // A sound has no picture; a 1 dp gap keeps the cards apart.
+              : Padding(
+                  padding: const EdgeInsets.all(0.5),
+                  child: _audioCard(list[i - 1]),
+                ),
         ),
-      ),
+        if (list.isEmpty)
+          const Align(
+            child: Text(
+              'No music or sounds were found',
+              style: TextStyle(fontSize: 15, color: AmColors.w1),
+            ),
+          ),
+      ],
     );
   }
 
   Widget _audioCard(DeviceMedia m) {
     final playing = _playing == m.uri;
+    void add() {
+      if (_playing != null) previewDeviceAudio(null);
+      widget.onDeviceMedia?.call(m, true);
+    }
+
     return GestureDetector(
-      onTap: () => _preview(m.uri),
+      // Only the phone plays a preview; a desk adds the sound at once.
+      onTap: Platform.isAndroid ? () => _preview(m.uri) : add,
       child: Container(
         decoration: BoxDecoration(
           color: AmColors.s8,
-          borderRadius: BorderRadius.circular(2),
           border: playing ? Border.all(color: AmColors.y1, width: 2) : null,
         ),
         clipBehavior: Clip.antiAlias,
@@ -298,10 +292,11 @@ class _AmAddPopupState extends State<AmAddPopup> {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 11, color: AmColors.w1),
                   ),
-                  Text(
-                    _clock(m.ms),
-                    style: const TextStyle(fontSize: 9, color: AmColors.w1),
-                  ),
+                  if (m.ms > 0)
+                    Text(
+                      _clock(m.ms),
+                      style: const TextStyle(fontSize: 9, color: AmColors.w1),
+                    ),
                 ],
               ),
             ),
@@ -313,10 +308,7 @@ class _AmAddPopupState extends State<AmAddPopup> {
               child: Tooltip(
                 message: 'Add ${m.name}',
                 child: InkWell(
-                  onTap: () {
-                    if (_playing != null) previewDeviceAudio(null);
-                    widget.onDeviceMedia?.call(m, true);
-                  },
+                  onTap: add,
                   child: const ColoredBox(
                     color: Color(0x32000000),
                     child: Center(
@@ -401,7 +393,7 @@ class _AmAddPopupState extends State<AmAddPopup> {
       borderRadius: const BorderRadius.vertical(top: Radius.circular(13.5)),
       clipBehavior: Clip.antiAlias,
       child: SizedBox(
-        height: widget.height,
+        height: 251,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -452,7 +444,6 @@ class _AmAddPopupState extends State<AmAddPopup> {
               width: 58,
               child: Column(
                 children: [
-                  // A desk's tall popup keeps the phone's spacing, at the top.
                   for (final (icon, label, onTap) in [
                     (
                       'ic_add_freehanddrawing',
@@ -461,18 +452,11 @@ class _AmAddPopupState extends State<AmAddPopup> {
                     ),
                     ('ic_add_vectordrawing', 'Vector Drawing', widget.onVector),
                   ])
-                    if (_tall)
-                      SizedBox(
-                        height: 72,
-                        child: _item(icon, label, onTap: onTap),
-                      )
-                    else
-                      Expanded(child: _item(icon, label, onTap: onTap)),
+                    Expanded(child: _item(icon, label, onTap: onTap)),
                   SizedBox(
                     height: 58,
                     child: _item('ic_add_text', 'Text', onTap: widget.onText),
                   ),
-                  if (_tall) const Spacer(),
                   SizedBox(
                     height: 50,
                     child: Tooltip(
@@ -590,8 +574,7 @@ class _AmAddPopupState extends State<AmAddPopup> {
         final w = box.maxWidth - 18;
         final cols = (w / 48).floor().clamp(4, 99);
         final gap = (w - 48 * cols) / cols;
-        // Three rows on a phone; as many as fit in a taller desk inspector.
-        final rows = ((box.maxHeight - 10) / 61).floor().clamp(3, 99);
+        const rows = 3;
         final per = cols * rows;
         final pages = (list.length / per).ceil();
         return Stack(
@@ -615,13 +598,8 @@ class _AmAddPopupState extends State<AmAddPopup> {
                                 height: 61,
                                 child: Align(
                                   alignment: Alignment.topCenter,
-                                  // Down the columns page by page on a phone; across
-                                  // the rows in a desk's tall grid.
-                                  child: _cell(
-                                    list,
-                                    p * per +
-                                        (_tall ? r * cols + c : c * rows + r),
-                                  ),
+                                  // Down the columns, page by page.
+                                  child: _cell(list, p * per + c * rows + r),
                                 ),
                               ),
                           ],

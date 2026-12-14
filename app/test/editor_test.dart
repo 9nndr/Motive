@@ -721,11 +721,39 @@ void main() {
       await t.pump();
       expect(t.getRect(find.byType(AmElementPanel)).width, 560);
 
+      // Each tool is a section: its header opens the panel under it, a second tap closes it.
+      final header = find.descendant(
+        of: find.byType(AmInspectorSection),
+        matching: find.text('Move & Transform'),
+      );
+      expect(find.byType(AmInspectorSection), findsWidgets);
+      expect(find.byType(AmSettingsFrame), findsNothing);
+      await t.tap(header);
+      await t.pump();
+      expect(find.byType(AmSettingsFrame), findsOneWidget);
+      expect(
+        t.getRect(find.byType(AmSettingsFrame)).top,
+        greaterThan(t.getRect(header).bottom),
+      );
+      await t.tap(header);
+      await t.pump();
+      expect(find.byType(AmSettingsFrame), findsNothing);
+
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await t.pump();
       await t.pump(
         const Duration(milliseconds: 300),
       ); // the inspector slides out
+      await settle(t, () => !shows('Edit Shape'));
+
+      // A click in the timeline beside the bars closes it too.
+      await t.pump(const Duration(seconds: 1)); // not a double tap
+      await t.tapAt(t.getRect(find.byType(AspectRatio).first).center);
+      await settle(t, () => shows('Edit Shape'));
+      final rows = t.getRect(find.byType(AmTimeline));
+      await t.tapAt(Offset(rows.center.dx, rows.bottom - 40));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 300));
       await settle(t, () => !shows('Edit Shape'));
 
       await t.pumpWidget(const SizedBox());

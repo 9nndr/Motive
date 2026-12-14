@@ -446,27 +446,53 @@ String amEditTimeText(int ms) {
 
 /// AM's Project Settings in the editor (project_settings_fragment.xml, wGw/Kj4): a 330 dp S9
 /// panel on the Bl1_a30 shade. Every pick changes the project at once through [onChanged].
+/// On a [desk] it is a popover under the top bar's settings button instead, so the preview
+/// stays in view while the ratio changes.
 Future<void> showAmProjectSettings(
   BuildContext context, {
   required ProjectSettings current,
   required ValueChanged<ProjectSettings> onChanged,
   required int Function() editTime,
   VoidCallback? onStats,
-}) => showModalBottomSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  barrierColor: const Color(0x4c000000),
-  backgroundColor: AmColors.s9,
-  shape: const RoundedRectangleBorder(
-    borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-  ),
-  builder: (_) => AmProjectSettings(
+  bool desk = false,
+}) {
+  Widget panel(BuildContext _) => AmProjectSettings(
     current: current,
     onChanged: onChanged,
     editTime: editTime,
     onStats: onStats,
-  ),
-);
+  );
+  if (desk) {
+    return showDialog<void>(
+      context: context,
+      barrierColor: Colors.transparent,
+      builder: (c) => Align(
+        alignment: Alignment.topRight,
+        // Under the 42 dp top bar, its right edge under the settings button.
+        child: Padding(
+          padding: const EdgeInsets.only(top: 46, right: 44),
+          child: Material(
+            color: AmColors.s9,
+            elevation: 8,
+            borderRadius: BorderRadius.circular(16),
+            clipBehavior: Clip.antiAlias,
+            child: SizedBox(width: 400, child: panel(c)),
+          ),
+        ),
+      ),
+    );
+  }
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    barrierColor: const Color(0x4c000000),
+    backgroundColor: AmColors.s9,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: panel,
+  );
+}
 
 /// The panel [showAmProjectSettings] opens.
 /// shortcut: AM's Element and group settings (precompose, retiming) are left out; add them with
