@@ -465,6 +465,8 @@ pub struct Renderer {
     pending: RefCell<Option<(TexKey, wgpu::Texture)>>,
     /// The driver's compiled pipelines and the file they are saved to.
     pipeline_cache: Option<(wgpu::PipelineCache, std::path::PathBuf)>,
+    /// Programs and effect images `warm` builds on another thread, taken in before each lookup.
+    warmed: RefCell<Option<std::sync::mpsc::Receiver<Warmed>>>,
     /// AM's camera view (UserPreviewMode.cameraPreview): on, frames are seen through the active
     /// camera layer, as export always does; off, the editor's default, through AM's default camera.
     pub camera_view: Cell<bool>,
@@ -573,6 +575,7 @@ impl Renderer {
             readback: Default::default(),
             pending: Default::default(),
             pipeline_cache,
+            warmed: Default::default(),
             camera_view: Cell::new(true),
         })
     }
@@ -1696,32 +1699,22 @@ impl Renderer {
     /// uploads a bitmap's top row as row 0, which effect shaders here read as the bottom row, as
     /// they read the render targets, so it is turned upside down as well.
     fn effect_image(&self, file: &std::path::Path) -> Option<Rc<wgpu::Texture>> {
-        self.texture(&format!("effect:{}", file.display()), || {
-            let mut px = image::open(file).ok()?.to_rgba8();
-            image::imageops::rotate180_in_place(&mut px);
-            Some(px)
-        })
+        self.texture(&effect_image_key(file), || load_effect_image(file))
     }
 
     /// Cached texture `key`, premultiplied from what `load` decodes.
     fn texture(&self, key: &str, load: impl FnOnce() -> Option<image::RgbaImage>) -> Option<Rc<wgpu::Texture>> {
+        self.take_warmed();
         if let Some(t) = self.images.borrow().get(key) {
             return t.clone();
         }
-        let tex = load().map(|mut px| {
-            for p in px.pixels_mut() {
-                let a = p[3] as u32;
-                for c in 0..3 {
-                    p[c] = ((p[c] as u32 * a + 127) / 255) as u8;
-                }
-            }
-            Rc::new(upload(&self.device, &self.queue, px.width(), px.height(), px.as_raw()))
-        });
+        let tex = load().map(|px| Rc::new(premultiplied_upload(&self.device, &self.queue, px)));
         self.images.borrow_mut().insert(key.to_owned(), tex.clone());
         tex
     }
 
     fn program(&self, def: &EffectDef, group: i32) -> Result<Rc<Compiled>, String> {
+        self.take_warmed();
         let key = (def.id.clone(), group);
         if let Some(r) = self.programs.borrow().get(&key) {
             return r.clone();
@@ -1732,57 +1725,178 @@ impl Renderer {
     }
 
     fn build_program(&self, def: &EffectDef, group: i32) -> Result<Compiled, String> {
-        let mut prog = effects::compile(def, group)?;
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(&def.id),
-            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(std::mem::take(&mut prog.module))),
-        });
-        let frag = wgpu::ShaderStages::FRAGMENT;
-        let l0 = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: frag,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-                count: None,
-            }],
-        });
-        let tex_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..prog.textures.len() as u32)
-            .flat_map(|i| {
-                [
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2 * i,
-                        visibility: frag,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2 * i + 1,
-                        visibility: frag,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ]
-            })
-            .collect();
-        let l1 = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &tex_entries });
-        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(&l0), Some(&l1)],
-            immediate_size: 0,
-        });
-        let blended = pipeline(&self.device, self.pipeline_cache(), Some(&layout), (&self.fullscreen, "fullscreen", &[]), (&module, "main"), PREMUL, 1);
-        if let Some(e) = pollster::block_on(scope.pop()) {
-            return Err(e.to_string());
-        }
-        Ok(Compiled { prog, layouts: [l0, l1], module, layout, blended, plain: Default::default() })
+        build_program(&self.device, &self.fullscreen, self.pipeline_cache(), def, group)
     }
 
+    /// Starts building, on another thread, the effect programs and effect images `scene` uses
+    /// (nested scenes, blending, borders and shadows included), so the first frames that show
+    /// them do not wait for the driver or for image decoding. The same code builds them as on
+    /// first use, so frames are unchanged; whatever is not ready yet is built on first use.
+    /// shortcut: effects added after this call, and camera effects, still build on first use.
+    pub fn warm(&self, scene: &Scene, assets: &Assets) {
+        let mut ids = Vec::new();
+        warm_ids(scene, &mut ids);
+        let mut groups = Vec::new();
+        let mut files = Vec::new();
+        for id in &ids {
+            let Some(def) = assets.effects.get(id) else { continue };
+            if !def.external.is_empty() || def.params.iter().any(|p| matches!(p.kind, ParamKind::Texture { src: TexSrc::User, .. })) {
+                continue;
+            }
+            for &g in def.groups.keys() {
+                groups.push((def.clone(), g));
+                // A pass's own effect runs with the outer group when it has one (`run_effects`).
+                for inner in def.passes.iter().filter_map(|p| p.effect.as_ref()).filter_map(|i| assets.effects.get(i)) {
+                    let ig = if inner.groups.contains_key(&g) { Some(g) } else { inner.groups.keys().next().copied() };
+                    groups.extend(ig.map(|ig| (inner.clone(), ig)));
+                }
+            }
+            for p in &def.params {
+                if let ParamKind::Texture { src: TexSrc::Image, file: Some(f), .. } = &p.kind {
+                    files.push(f.clone());
+                }
+            }
+        }
+        let built = self.programs.borrow();
+        groups.retain(|(d, g)| !built.contains_key(&(d.id.clone(), *g)));
+        groups.dedup_by(|a, b| a.0.id == b.0.id && a.1 == b.1);
+        drop(built);
+        files.sort();
+        files.dedup();
+        files.retain(|f| !self.images.borrow().contains_key(&effect_image_key(f)));
+        if groups.is_empty() && files.is_empty() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.warmed.borrow_mut() = Some(rx);
+        let (device, queue, fullscreen) = (self.device.clone(), self.queue.clone(), self.fullscreen.clone());
+        let cache = self.pipeline_cache().cloned();
+        std::thread::spawn(move || {
+            // Images first: decoding grunge's two took 840 ms on the phone.
+            for f in files {
+                let tex = load_effect_image(&f).map(|px| premultiplied_upload(&device, &queue, px));
+                if tx.send(Warmed::Image(effect_image_key(&f), tex)).is_err() {
+                    return;
+                }
+            }
+            for (def, g) in groups {
+                let r = build_program(&device, &fullscreen, cache.as_ref(), &def, g).map(Box::new);
+                // Every pass but a chain's last draws unblended, with the pipeline first use makes.
+                if let Ok(c) = &r {
+                    c.plain.get_or_init(|| pipeline(&device, cache.as_ref(), Some(&c.layout), (&fullscreen, "fullscreen", &[]), (&c.module, "main"), None, 1));
+                }
+                if tx.send(Warmed::Program((def.id.clone(), g), r)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Moves what `warm` has finished into the caches; what is already there stays.
+    fn take_warmed(&self) {
+        let Ok(mut slot) = self.warmed.try_borrow_mut() else { return };
+        let Some(rx) = slot.as_ref() else { return };
+        loop {
+            match rx.try_recv() {
+                Ok(Warmed::Program(key, r)) => {
+                    self.programs.borrow_mut().entry(key).or_insert_with(|| r.map(Rc::from));
+                }
+                Ok(Warmed::Image(key, t)) => {
+                    self.images.borrow_mut().entry(key).or_insert_with(|| t.map(Rc::new));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    *slot = None;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Whether `warm` has nothing left to build.
+    pub fn warmed(&self) -> bool {
+        self.take_warmed();
+        self.warmed.borrow().is_none()
+    }
+}
+
+/// What `Renderer::warm`'s thread sends back.
+enum Warmed {
+    Program((String, i32), Result<Box<Compiled>, String>),
+    Image(String, Option<wgpu::Texture>),
+}
+
+/// Effect ids in `scene` and the scenes nested in it, as `run_effects` gathers them: the layer's
+/// own, its blending effect, then borders and shadow.
+fn warm_ids(scene: &Scene, ids: &mut Vec<String>) {
+    let env = Env { time: 0.0, previous_time: 0.0, duration_s: 1.0 };
+    for e in &scene.elements {
+        ids.extend(e.effects.iter().filter(|f| !f.hidden).map(|f| f.id.clone()));
+        match e.blending.as_str() {
+            "normal" | "screen" | "mask" | "exclude" | "clipping-mask" => {}
+            "multiply" => ids.push("com.alightcreative.blend.colormultiply".into()),
+            m => ids.push(format!("com.alightcreative.blend.{}", m.replace('-', ""))),
+        }
+        ids.extend(edge_effects(e, &env).into_iter().map(|(id, _)| id.to_owned()));
+        if let ElementKind::Nested { scene, .. } = &e.kind {
+            warm_ids(scene, ids);
+        }
+    }
+}
+
+fn build_program(device: &wgpu::Device, fullscreen: &wgpu::ShaderModule, cache: Option<&wgpu::PipelineCache>, def: &EffectDef, group: i32) -> Result<Compiled, String> {
+    let mut prog = effects::compile(def, group)?;
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(&def.id),
+        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(std::mem::take(&mut prog.module))),
+    });
+    let frag = wgpu::ShaderStages::FRAGMENT;
+    let l0 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: frag,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        }],
+    });
+    let tex_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..prog.textures.len() as u32)
+        .flat_map(|i| {
+            [
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2 * i,
+                    visibility: frag,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2 * i + 1,
+                    visibility: frag,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ]
+        })
+        .collect();
+    let l1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &tex_entries });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&l0), Some(&l1)],
+        immediate_size: 0,
+    });
+    let blended = pipeline(device, cache, Some(&layout), (fullscreen, "fullscreen", &[]), (&module, "main"), PREMUL, 1);
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        return Err(e.to_string());
+    }
+    Ok(Compiled { prog, layouts: [l0, l1], module, layout, blended, plain: Default::default() })
+}
+
+impl Renderer {
     fn buffer(&self, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
         self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
     }
@@ -3400,6 +3514,26 @@ fn media_uv(n: [f32; 2], ta: f32, ba: f32, mode: MediaFillMode) -> [f32; 2] {
             [0.5 - hu + n[0] * 2.0 * hu, 0.5 - hv + n[1] * 2.0 * hv]
         }
     }
+}
+
+fn effect_image_key(file: &std::path::Path) -> String {
+    format!("effect:{}", file.display())
+}
+
+fn load_effect_image(file: &std::path::Path) -> Option<image::RgbaImage> {
+    let mut px = image::open(file).ok()?.to_rgba8();
+    image::imageops::rotate180_in_place(&mut px);
+    Some(px)
+}
+
+fn premultiplied_upload(device: &wgpu::Device, queue: &wgpu::Queue, mut px: image::RgbaImage) -> wgpu::Texture {
+    for p in px.pixels_mut() {
+        let a = p[3] as u32;
+        for c in 0..3 {
+            p[c] = ((p[c] as u32 * a + 127) / 255) as u8;
+        }
+    }
+    upload(device, queue, px.width(), px.height(), px.as_raw())
 }
 
 fn upload(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, rgba: &[u8]) -> wgpu::Texture {

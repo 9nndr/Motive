@@ -130,6 +130,7 @@ fn open(bytes: &[u8], assets_dir: PathBuf, media: Option<PathBuf>) -> Result<(Vi
     let mut renderer = Renderer::with_pipeline_cache(assets_dir.parent())?;
     renderer.media_dir = media;
     renderer.premultiplied = true;
+    renderer.warm(&scene, &assets);
     let info = json!({
         "ok": true,
         "width": scene.width,

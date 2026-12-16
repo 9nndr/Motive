@@ -1338,3 +1338,27 @@ fn camera_fog_and_camera_view_off() {
     r.camera_view.set(false);
     assert_eq!(r.render(&scene, &assets, 0).unwrap().pixel(50, 50), [255, 0, 0, 255], "default camera: no fog");
 }
+
+/// `Renderer::warm` builds programs and effect images on another thread with the same code as
+/// first use, so frames come out byte for byte the same.
+#[test]
+fn warmed_effects_render_the_same() {
+    let Some(assets) = assets() else { return };
+    let src = br##"<scene width="96" height="96" fps="30" bgcolor="#ff202020">
+      <shape id="1" startTime="0" endTime="2000" fillType="gradient" s=".rect" blending="multiply">
+        <transform><location value="48.0,48.0,0.0" /></transform><property name="size" type="vec2" value="60.0,60.0" />
+        <gradient type="linear" startColor="#ffe53935" endColor="#ff1e88e5" start="0.0,0.0" end="1.0,1.0" />
+        <effect id="com.alightcreative.effects.grunge" /><effect id="com.alightcreative.effects.bumpmap" />
+        <effect id="com.alightcreative.effect.glass2" /><effect id="com.alightcreative.effects.gaussianblur" /></shape>
+    </scene>"##;
+    let (scene, _) = read_project(&Document::parse(src).unwrap()).unwrap();
+    let cold = Renderer::new().unwrap().render(&scene, &assets, 500).unwrap();
+    let r = Renderer::new().unwrap();
+    r.warm(&scene, &assets);
+    while !r.warmed() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let warm = r.render(&scene, &assets, 500).unwrap();
+    assert!(cold.skipped.is_empty() && warm.skipped.is_empty(), "{:?}", cold.skipped);
+    assert!(cold.rgba == warm.rgba);
+}
