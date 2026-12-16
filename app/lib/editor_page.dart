@@ -372,6 +372,7 @@ class _EditorPageState extends State<EditorPage>
     _ticker = createTicker(_tick);
     if (_direct) {
       // The app came back from the background with a new surface.
+      surfaceOwner = this;
       _surface.setMethodCallHandler((call) async {
         if (call.method == 'redraw' && !_disposed && _viewer != null) {
           _show(_ms);
@@ -424,9 +425,13 @@ class _EditorPageState extends State<EditorPage>
     _ticker.dispose();
     _viewer
         ?.stop(); // Silent at once, even while a native call keeps the viewer open.
-    if (_texture != null) {
+    if (surfaceOwner == this) {
+      surfaceOwner = null;
       _surface.setMethodCallHandler(null);
-      _released = _surface.invokeMethod<void>('release');
+    }
+    // By id: a page opened meanwhile may own the surface now.
+    if (_texture != null) {
+      _released = _surface.invokeMethod<void>('release', _texture);
     }
     if (_inFlight == 0 && _viewer != null) _close(_viewer!);
     _image?.dispose();

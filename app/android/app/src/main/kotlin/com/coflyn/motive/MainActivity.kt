@@ -82,8 +82,11 @@ class MainActivity : FlutterActivity() {
                     p.setSize(width, height)
                     result.success(nativeAttach(viewer, p.surface, width, height))
                 }
+                // Only the caller's own texture: a page closing after the next one opened (the
+                // template editor's Next) would otherwise take the new page's surface away.
                 "release" -> {
-                    releasePreview()
+                    val id = (call.arguments as Number?)?.toLong()
+                    if (id == null || producer?.id() == id) releasePreview()
                     result.success(null)
                 }
                 else -> result.notImplemented()

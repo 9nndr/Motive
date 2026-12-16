@@ -349,3 +349,8 @@ PageRoute<T> reshapeRoute<T>(WidgetBuilder builder) => DeskWindow.resizes
         reverseTransitionDuration: Duration.zero,
       )
     : MaterialPageRoute<T>(builder: builder);
+
+/// The page whose preview has Android's one preview surface (the `motive/surface` channel).
+/// A page that closes after another opened (template editor, then Next) must leave the
+/// channel's handler alone; the surface itself is released by texture id.
+Object? surfaceOwner;

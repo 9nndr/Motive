@@ -241,6 +241,7 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
     super.initState();
     if (_direct) {
       // The app came back from the background with a new surface.
+      surfaceOwner = this;
       _surface.setMethodCallHandler((call) async {
         if (call.method == 'redraw' && !_disposed) _show(_ms);
       });
@@ -311,8 +312,14 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
     _ticker.dispose();
     _v.stop();
     if (_direct) {
-      _surface.setMethodCallHandler(null);
-      if (_texture != null) _released = _surface.invokeMethod<void>('release');
+      // Next opens the editor before this page closes: its surface and handler stay.
+      if (surfaceOwner == this) {
+        surfaceOwner = null;
+        _surface.setMethodCallHandler(null);
+      }
+      if (_texture != null) {
+        _released = _surface.invokeMethod<void>('release', _texture);
+      }
     }
     if (_inFlight == 0) _close();
     _frame?.dispose();
