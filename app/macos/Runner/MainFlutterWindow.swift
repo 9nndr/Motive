@@ -7,6 +7,9 @@ class MainFlutterWindow: NSWindow {
   private var phoneSize = NSSize.zero
   private var deskSize = NSSize.zero
   private var phone = true
+  // Counts the reshapes; `resizing` holds the one still moving the window.
+  private var reshapes = 0
+  private var resizing: Int?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -46,7 +49,14 @@ class MainFlutterWindow: NSWindow {
   private func setPhone(_ phone: Bool, done: @escaping () -> Void) {
     if phone == self.phone { return done() }
     self.phone = phone
-    if phone { deskSize = frame.size } else { phoneSize = frame.size }
+    // The shape being left keeps its size, unless a resize to it was still running: that
+    // half-way size would come back as the editor's window.
+    if resizing == nil {
+      if phone { deskSize = frame.size } else { phoneSize = frame.size }
+    }
+    reshapes += 1
+    let reshape = reshapes
+    resizing = reshape
     // The editor's desk layout starts at 900 dp wide.
     minSize = phone ? NSSize(width: 360, height: 560) : NSSize(width: 920, height: 560)
     let size = phone ? phoneSize : deskSize
@@ -62,6 +72,13 @@ class MainFlutterWindow: NSWindow {
       context.duration = 0.35
       context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
       self.animator().setFrame(next, display: true)
-    } completionHandler: { done() }
+    } completionHandler: {
+      if self.resizing == reshape {
+        self.resizing = nil
+        // A resize it took over from may have left the window short of its size.
+        if self.frame != next { self.setFrame(next, display: true) }
+      }
+      done()
+    }
   }
 }
