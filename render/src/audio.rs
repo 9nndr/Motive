@@ -276,6 +276,8 @@ impl Mixer {
 pub struct Playback {
     shared: Arc<Shared>,
     from_ms: i64,
+    /// When Play was pressed, on the platform's `now_ns` clock.
+    started_ns: i64,
 }
 
 struct Shared {
@@ -313,7 +315,7 @@ impl Playback {
                 *s.clock.lock().unwrap_or_else(|e| e.into_inner()) = Clock::Off;
             }
         });
-        Playback { shared, from_ms }
+        Playback { shared, from_ms, started_ns: platform::now_ns() }
     }
 
     /// Where the sound is on the timeline, in ms; None when the preview must keep its own clock.
@@ -321,8 +323,12 @@ impl Playback {
         match *self.shared.clock.lock().unwrap_or_else(|e| e.into_inner()) {
             Clock::Starting => Some(self.from_ms),
             Clock::Played { frame, ns } => {
-                let frames = frame as f64 + (platform::now_ns() - ns) as f64 * RATE as f64 / 1e9;
-                Some(self.from_ms + (frames * 1000.0 / RATE as f64) as i64)
+                let now = platform::now_ns();
+                let frames = frame as f64 + (now - ns) as f64 * RATE as f64 / 1e9;
+                let ms = self.from_ms + (frames * 1000.0 / RATE as f64) as i64;
+                // The speaker cannot be ahead of the time since Play. Some phones' first AAudio
+                // timestamps are off by seconds, which put the playhead past the end and stopped play.
+                Some(ms.clamp(self.from_ms, self.from_ms + (now - self.started_ns) / 1_000_000))
             }
             Clock::Off => None,
         }
@@ -389,6 +395,20 @@ pub fn wav(samples: &[i16]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn play_clock_never_runs_ahead_of_the_time_since_play() {
+        let shared = Arc::new(Shared { stop: AtomicBool::new(false), clock: Mutex::new(Clock::Starting), mixer: OnceLock::new() });
+        let now = platform::now_ns();
+        let p = Playback { shared: shared.clone(), from_ms: 1000, started_ns: now };
+        // A bad timestamp claiming 10 s already played, just after Play.
+        *shared.clock.lock().unwrap() = Clock::Played { frame: 10 * RATE as i64, ns: now };
+        let ms = p.ms().unwrap();
+        assert!((1000..1100).contains(&ms), "{ms}");
+        // A timestamp after the start frame keeps the playhead at the start, not before it.
+        *shared.clock.lock().unwrap() = Clock::Played { frame: -(RATE as i64), ns: now };
+        assert_eq!(p.ms(), Some(1000));
+    }
+
     use super::*;
 
     fn clip(rate: u32, channels: usize, samples: Vec<i16>, start_ms: i64, in_ms: i64, gain: f32) -> Clip {
