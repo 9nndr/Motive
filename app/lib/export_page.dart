@@ -213,17 +213,27 @@ class _ExportPageState extends State<ExportPage> {
   late final int _sceneShort = widget.width < widget.height
       ? widget.width
       : widget.height;
-  late _Item _item = widget.canVideo ? _Item.video : _Item.images;
+
+  /// The item used last, which AM does not keep.
+  late _Item _item = () {
+    final last = _Item.values.asNameMap()[widget.saved['item']] ?? _Item.video;
+    return last == _Item.video && !widget.canVideo ? _Item.images : last;
+  }();
 
   /// The settings page shown, or null for the list.
   _Item? _page;
 
-  /// AM resets the video size to the scene's each time (DU:1405); it keeps the rest.
+  /// The video size picked last, or null for the scene's own. AM resets it to the scene's
+  /// each time (DU:1405) and keeps the rest.
+  late int? _videoShort = switch (widget.saved['videoShort']) {
+    final int s when _videoResolutions.containsKey(s) => s,
+    _ => null,
+  };
   late final _video = () {
     final s =
         ExportSettings.fromJson(widget.saved['video']) ??
         ExportSettings(short: 0);
-    return s..short = _sceneShort;
+    return s..short = _videoShort ?? _sceneShort;
   }();
   late final _images = _clamped('images', 360, ExportRate.reduced, 80);
   late final _gif = _clamped('gif', 180, ExportRate.reduced, 50);
@@ -260,6 +270,8 @@ class _ExportPageState extends State<ExportPage> {
     try {
       await (await _settingsFile()).writeAsString(
         jsonEncode({
+          'item': _item.name,
+          'videoShort': _videoShort,
           'video': _video.toJson(),
           'images': j('images', _images),
           'gif': j('gif', _gif),
@@ -354,6 +366,9 @@ class _ExportPageState extends State<ExportPage> {
   void _pick(_Item item, int short) {
     setState(() {
       _settings(item)!.short = short;
+      if (item == _Item.video) {
+        _videoShort = short == _sceneShort ? null : short;
+      }
       if (item == _Item.images) _savedShort.remove('images');
       if (item == _Item.gif) _savedShort.remove('gif');
     });

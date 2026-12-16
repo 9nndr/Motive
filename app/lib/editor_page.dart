@@ -393,7 +393,9 @@ class _EditorPageState extends State<EditorPage>
             _show(0);
             _refreshThumbs();
             _readScene();
-            _readLoop();
+            _loop.ready.then((_) {
+              if (!_disposed) setState(() {});
+            });
             if (widget.startWithExport) {
               WidgetsBinding.instance.addPostFrameCallback((_) async {
                 await _share();
@@ -474,35 +476,10 @@ class _EditorPageState extends State<EditorPage>
 
   bool get _playing => _ticker.isActive;
 
-  /// AM's `loopingPlay` preference, kept in a file of its own so it outlives the editor.
-  static bool _looping = false;
-  static bool _loopRead = false;
+  /// AM's `loopingPlay` preference; it outlives the editor.
+  static final _loop = AmPref('looping_play', false);
 
-  static Future<File> _loopFile() async =>
-      File('${(await getApplicationSupportDirectory()).path}/looping_play');
-
-  Future<void> _readLoop() async {
-    if (_loopRead) return;
-    _loopRead = true;
-    try {
-      final on = (await _loopFile()).existsSync();
-      if (!_disposed && on != _looping) setState(() => _looping = on);
-    } catch (_) {}
-  }
-
-  void _toggleLoop() {
-    setState(() => _looping = !_looping);
-    final on = _looping;
-    _loopFile()
-        .then((f) async {
-          if (on) {
-            await f.writeAsString('1');
-          } else if (f.existsSync()) {
-            await f.delete();
-          }
-        })
-        .catchError((Object _) {});
-  }
+  void _toggleLoop() => setState(() => _loop.set(!_loop.value));
 
   void _togglePlay() {
     if (_viewer == null) return;
@@ -542,7 +519,7 @@ class _EditorPageState extends State<EditorPage>
     final ms = _viewer?.playMs ?? _playFrom + elapsed.inMilliseconds;
     if (ms >= _endMs) {
       _stopPlay();
-      if (_looping && _endMs > 0) {
+      if (_loop.value && _endMs > 0) {
         _startPlay(0);
         _show(0);
       } else {
@@ -5068,7 +5045,7 @@ class _EditorPageState extends State<EditorPage>
     final playBar = AmPlayBar(
       playing: _playing,
       level: () => _viewer?.level ?? 0,
-      looping: _looping,
+      looping: _loop.value,
       onToggleLoop: _toggleLoop,
       onUndo: _canUndo ? _undo : null,
       onRedo: _canRedo ? () => _undo(redo: true) : null,

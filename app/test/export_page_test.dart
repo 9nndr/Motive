@@ -116,6 +116,19 @@ void main() {
     expect(popped(), isA<ExportFrame>());
   });
 
+  testWidgets('opens with the item and video size used last', (t) async {
+    final popped = await open(t, saved: {'item': 'video', 'videoShort': 720});
+    expect(find.text('MP4 720p (HD) 30fps'), findsOneWidget);
+    await t.tap(find.text('Export'));
+    await t.pumpAndSettle();
+    expect((popped()! as ExportRender).options['short'], 720);
+
+    final gif = await open(t, saved: {'item': 'gif'});
+    await t.tap(find.text('Export'));
+    await t.pumpAndSettle();
+    expect((gif()! as ExportRender).kind, ExportKind.gif);
+  });
+
   testWidgets('a settings page changes what is exported', (t) async {
     final popped = await open(
       t,

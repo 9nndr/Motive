@@ -383,6 +383,23 @@ void main() {
     expect(find.text('No projects... yet!'), findsOneWidget);
   });
 
+  testWidgets('New project opens with the last picks', (t) async {
+    await pump(t, FakeSource(() async => null), (b) async => sample(b));
+    await t.tap(find.byTooltip('New project'));
+    await t.pumpAndSettle();
+    await t.tap(find.bySemanticsLabel('Aspect ratio 4:5'));
+    await t.tap(find.byTooltip('Background'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Green').last);
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Cancel'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('New project'));
+    await t.pumpAndSettle();
+    expect(find.text('1080 × 1350'), findsOneWidget);
+    expect(find.text('Green'), findsOneWidget);
+  });
+
   testWidgets('lists stored projects and deletes one after asking', (t) async {
     final store = MemoryStore();
     await store.add(PickedProject('a.xml', bytes));

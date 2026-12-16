@@ -82,6 +82,13 @@ typedef ProjectSettings = ({
   String background,
 });
 
+/// The sheet's last picks, as AM keeps them (newProjectAspect, newProjectRes, newProjectFps,
+/// newProjectBg); the ratio and the background by their place in the lists above.
+final _lastRatio = AmIntPref('new_project_ratio', 0);
+final _lastResolution = AmIntPref('new_project_resolution', 1080);
+final _lastFps = AmIntPref('new_project_fps', 30);
+final _lastBackground = AmIntPref('new_project_background', 0);
+
 /// AM's New Project sheet (create_project_fragment.xml). Pops with the chosen settings, or null.
 /// shortcut: AM's Element type, custom size, precompose and retiming are left out; add them
 /// when a project needs them.
@@ -94,10 +101,23 @@ class NewProjectSheet extends StatefulWidget {
 
 class _NewProjectSheetState extends State<NewProjectSheet> {
   final _title = TextEditingController(text: 'New Project');
-  var _ratio = newProjectRatios.first;
-  var _resolution = 1080;
-  var _fps = 30;
-  var _background = 'Black';
+
+  (int, int) get _ratio => newProjectRatios[_lastRatio.value];
+  int get _resolution => _lastResolution.value;
+  int get _fps => _lastFps.value;
+  String get _background =>
+      newProjectBackgrounds.keys.elementAt(_lastBackground.value);
+
+  @override
+  void initState() {
+    super.initState();
+    Future.wait([
+      for (final p in [_lastRatio, _lastResolution, _lastFps, _lastBackground])
+        p.ready,
+    ]).then((_) {
+      if (mounted) setState(() {});
+    });
+  }
 
   @override
   void dispose() {
@@ -176,7 +196,9 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                           _RatioButton(
                             ratio: r,
                             selected: r == _ratio,
-                            onTap: () => setState(() => _ratio = r),
+                            onTap: () => setState(
+                              () => _lastRatio.set(newProjectRatios.indexOf(r)),
+                            ),
                           ),
                       ],
                     ),
@@ -204,7 +226,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                       label: 'Resolution',
                       value: _resolution,
                       items: newProjectResolutions,
-                      onSelected: (v) => setState(() => _resolution = v),
+                      onSelected: (v) => setState(() => _lastResolution.set(v)),
                     ),
                   ),
                   row(
@@ -213,7 +235,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                       label: 'Frame Rate',
                       value: _fps,
                       items: {for (final f in newProjectFps) f: '$f fps'},
-                      onSelected: (v) => setState(() => _fps = v),
+                      onSelected: (v) => setState(() => _lastFps.set(v)),
                     ),
                   ),
                   row(
@@ -225,7 +247,11 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                       swatch: (b) => Color(
                         int.parse(newProjectBackgrounds[b]!, radix: 16),
                       ),
-                      onSelected: (v) => setState(() => _background = v),
+                      onSelected: (v) => setState(
+                        () => _lastBackground.set(
+                          newProjectBackgrounds.keys.toList().indexOf(v),
+                        ),
+                      ),
                     ),
                   ),
                   Align(
