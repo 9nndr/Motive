@@ -12,42 +12,19 @@ pub mod export;
 mod nanovg;
 pub mod ffi;
 pub mod media_store;
+/// The system's decoders and encoders: AVFoundation on a Mac, Media Foundation on Windows.
+#[cfg(target_vendor = "apple")]
+#[path = "os/mac.rs"]
+mod os;
+#[cfg(windows)]
+#[path = "os/windows.rs"]
+mod os;
 pub mod package;
 pub mod repeat;
 pub mod scripts;
 pub mod shapes;
 pub mod text;
 pub mod video;
-
-/// `ffmpeg` or `ffprobe`: the copy beside the app (tools/build_windows.ps1 puts it there), else
-/// from PATH, else Homebrew's folders. A Mac app opened from the Finder gets only
-/// /usr/bin:/bin:/usr/sbin:/sbin, without Homebrew's.
-#[cfg(not(target_os = "android"))]
-pub(crate) fn ff_tool(name: &str) -> std::path::PathBuf {
-    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(Into::into));
-    beside
-        .into_iter()
-        .chain(std::env::split_paths(&path))
-        .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(Into::into))
-        .map(|d| d.join(&file))
-        .find(|f| f.is_file())
-        .unwrap_or_else(|| file.into())
-}
-
-/// A command that runs [`ff_tool`]`(name)`; on Windows without a console window flashing up.
-#[cfg(not(target_os = "android"))]
-pub(crate) fn ff_command(name: &str) -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut cmd = std::process::Command::new(ff_tool(name));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    cmd
-}
 
 use am_core::model::eval::{Affine, Env, TransformValue, frame_middle_ms, frame_number, retime_nested};
 use am_core::model::shape::{Direction, DrawingTool, EdgeDecoration, EdgeKind, GradientType, Stroke};

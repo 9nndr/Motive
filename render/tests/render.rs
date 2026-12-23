@@ -1,5 +1,6 @@
 use am_core::Document;
 use am_core::model::read_project;
+use am_render::export::{Options, export};
 use am_render::{Renderer, shapes::Assets};
 use std::path::Path;
 
@@ -796,23 +797,30 @@ fn text_scripts_replace_the_text() {
 }
 
 /// A video fill shows the last frame at or before AM's media time: the scene frame's middle, plus
-/// `inTime`. Needs ffmpeg on PATH to make and decode the clip.
+/// `inTime`.
 #[test]
 fn video_fills_show_the_frame_at_media_time() {
     let Some(assets) = assets() else { return };
     let dir = std::env::temp_dir().join(format!("am-render-video-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    // 10 fps, frame n is gray Y = 16 + 20n, full chroma neutral.
-    let made = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=16x16:r=10:d=1,format=yuv444p,geq=lum=16+20*N:cb=128:cr=128"])
-        .args(["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv444p"])
-        .arg(dir.join("gray.mp4"))
-        .status();
-    if !made.is_ok_and(|s| s.success()) {
-        eprintln!("skipped: ffmpeg could not make the clip");
-        return;
-    }
+    let gray = |n: f32| ((20.0 * n) * 255.0 / 219.0).round() as i32;
+    // 10 fps, frame n is gray Y = 16 + 20n.
+    let steps: String = (0..10)
+        .map(|n| {
+            let (v, at) = (gray(n as f32), n * 100);
+            format!(
+                r##"<shape id="{}" startTime="{at}" endTime="{}" fillType="color" s=".rect"><transform><location value="160.0,120.0,0.0" /></transform>
+                <fillColor value="#ff{v:02x}{v:02x}{v:02x}" /><property name="size" type="vec2" value="320.0,240.0" /></shape>"##,
+                n + 1,
+                at + 100
+            )
+        })
+        .collect();
+    let clip = format!(r##"<scene width="320" height="240" fps="10" bgcolor="#ff000000">{steps}</scene>"##);
+    let (clip, _) = read_project(&Document::parse(clip.as_bytes()).unwrap()).unwrap();
     let mut r = Renderer::new().unwrap();
+    let opts = Options::parse(r#"{"kind":"video","short":240,"rate":"full","quality":100}"#).unwrap();
+    export(&r, &clip, &assets, &Default::default(), &dir.join("gray.mp4"), &opts, &Default::default()).unwrap();
     r.media_dir = Some(dir.clone());
     let render = |in_time: i32, ms: i64| {
         let src = format!(
@@ -826,7 +834,6 @@ fn video_fills_show_the_frame_at_media_time() {
         assert!(f.skipped.is_empty(), "{:?}", f.skipped);
         f.pixel(10, 10)[0]
     };
-    let gray = |n: f32| ((20.0 * n) * 255.0 / 219.0).round() as i32;
     // Frame 15 at 30 fps: its middle is 516 ms, so the 500 ms frame, n = 5.
     assert!((render(0, 500) as i32 - gray(5.0)).abs() <= 2, "{}", render(0, 500));
     // Trimmed by 300 ms: 816 ms, n = 8.
@@ -1113,17 +1120,19 @@ fn image_texture_effects_run() {
 /// exp-032: the mix of fixture 39 (a sweep with a gain ramp, plus a video's tone that starts
 /// late, trimmed and at half gain) must match the sound of AM's MP4 export. AM's AAC keeps the
 /// encoder's 2048 priming samples, and AAC itself limits the match to about 45 dB. Skipped
-/// without the export or ffmpeg.
+/// without the export.
 #[test]
 fn am_audio_export_matches_when_present() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
     let generated = root.join("generated/android/5.0.273.1028427");
     let export = root.join("raw/android/5.0.273.1028427/39-audio [01B3499].mp4");
-    let Ok(am) = std::process::Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&export).args(["-f", "s16le", "-"]).output() else { return };
-    if !am.status.success() {
+    if !export.exists() {
         return;
     }
-    let am: Vec<i16> = am.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    // At its own rate and full gain, a file goes through the mixer unchanged. It has 193,536 frames.
+    let whole = br#"<scene width="10" height="10" fps="30"><audio id="1" startTime="0" endTime="4100" src="am" outTime="4100" /></scene>"#;
+    let (whole, _) = read_project(&Document::parse(whole).unwrap()).unwrap();
+    let am = am_render::audio::Mixer::new(&whole, |_| Some(export.clone())).render(0, 193_536);
     let (scene, _) = read_project(&Document::parse(&std::fs::read(generated.join("39-audio.xml")).unwrap()).unwrap()).unwrap();
     let mixer = am_render::audio::Mixer::new(&scene, |u| match u {
         "content://media/external/audio/media/144783" => Some(generated.join("39-sweep.wav")),

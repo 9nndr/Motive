@@ -33,6 +33,14 @@ ndk-sys = { version = "0.6.0", features = ["audio", "media"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 cpal = "0.18.2"
 
+# Media Foundation. cpal brings the same version.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Media_KernelStreaming", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
+
+# Compiles src/os/mac.m; rquickjs brings the same version.
+[build-dependencies]
+cc = "1.13.0"
+
 # Smaller and faster native libraries for the app.
 [profile.release]
 lto = true

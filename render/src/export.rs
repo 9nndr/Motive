@@ -269,6 +269,7 @@ fn video(renderer: &Renderer, scene: &Scene, assets: &Assets, files: &HashMap<St
     let mixer = Mixer::new(scene, |u| files.get(u).cloned());
     let mut enc = platform::Encoder::new(path, &settings)?;
     let interleaved = enc.interleaved();
+    let sound_first = enc.sound_first();
     // The encoders run on a thread of their own, so the GPU draws the next frames while they
     // work. A few frames may wait between the two: 3 MB each at 1080p.
     let (jobs, queue) = std::sync::mpsc::sync_channel::<Job>(4);
@@ -304,12 +305,13 @@ fn video(renderer: &Renderer, scene: &Scene, assets: &Assets, files: &HashMap<St
                 *progress.frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(preview(&yuv, width, height, interleaved));
             }
             pending = next.take();
-            // The sound up to this frame's end, so the file interleaves the two.
-            let until = frame_time_ms(i + 1, fphs) * RATE as i64 / 1000;
-            let sound = mixer.render(sound_at, (until - sound_at) as usize);
+            // The sound up to this frame's end, so the file interleaves the two; or all of it.
+            // shortcut: all of it takes 12 MB a minute until it is encoded; hand it over in parts if hour-long exports turn up.
+            let until = frame_time_ms(if sound_first { end } else { i + 1 }, fphs) * RATE as i64 / 1000;
+            let sound = if until > sound_at { mixer.render(sound_at, (until - sound_at) as usize) } else { Vec::new() };
             let sound_pts = (sound_at - zero * RATE as i64 / 1000) * 1_000_000 / RATE as i64;
             // A failed send means the encoder thread stopped: its error is reported below.
-            if jobs.send(Job::Video(yuv, (ms - zero) * 1000)).is_err() || jobs.send(Job::Audio(sound, sound_pts)).is_err() {
+            if jobs.send(Job::Video(yuv, (ms - zero) * 1000)).is_err() || !sound.is_empty() && jobs.send(Job::Audio(sound, sound_pts)).is_err() {
                 return Ok(());
             }
             sound_at = until;
@@ -522,6 +524,26 @@ pub fn yuv420(rgba: &[u8], w: usize, h: usize, interleaved: bool, out: &mut Vec<
         out.extend(u);
         out.extend(v);
     }
+}
+
+/// A silent clip as `s` asks, whose frame `n` is grey `luma(n)`.
+#[cfg(all(test, not(target_os = "android")))]
+pub(crate) fn test_clip(path: &Path, s: &Settings, frames: usize, luma: impl Fn(usize) -> u8) -> Result<(), String> {
+    let mut e = platform::Encoder::new(path, s)?;
+    let sound_to = |n: usize| n * 100 * RATE as usize / s.fphs as usize;
+    let mut sent = 0;
+    for n in 0..frames {
+        let luma_size = (s.width * s.height) as usize;
+        let mut yuv = vec![luma(n); luma_size];
+        yuv.resize(luma_size * 3 / 2, 128);
+        e.video(&yuv, 0)?;
+        let to = sound_to(if e.sound_first() { frames } else { n + 1 });
+        if to > sent {
+            e.audio(&vec![0; (to - sent) * 2], 0)?;
+        }
+        sent = to;
+    }
+    e.finish()
 }
 
 #[cfg(test)]

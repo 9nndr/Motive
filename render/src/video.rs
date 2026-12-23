@@ -1,5 +1,5 @@
-//! Video fill frames: decoded to YUV 4:2:0 by the platform (the `ffmpeg` and `ffprobe` command-line
-//! tools on the desktop, MediaCodec on Android), then turned into RGBA here, as Android's external
+//! Video fill frames: decoded to YUV 4:2:0 by the platform (AVFoundation on a Mac, Media Foundation on
+//! Windows, MediaCodec on Android), then turned into RGBA here, as Android's external
 //! texture samples them.
 
 use am_core::model::SceneElement;

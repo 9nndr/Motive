@@ -1105,7 +1105,7 @@ Future<void> linkMedia(String from, String to, String pool) => Isolate.run(() {
   }
 });
 
-/// A video's display size and length, or a sound's length (size 0), read by ffprobe on a
+/// A video's display size and length, or a sound's length (size 0), read by the system on a
 /// background isolate. Desktop only: Windows has no video_player to read them.
 Future<({int width, int height, int? ms})> probeMediaFile(String path) =>
     Isolate.run(() {

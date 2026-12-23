@@ -306,7 +306,7 @@ pub unsafe extern "C" fn am_media_link(from: *const c_char, to: *const c_char, p
     })
 }
 
-/// A media file's display size and length, read with ffprobe: `{ok, width, height, ms}`.
+/// A media file's display size and length: `{ok, width, height, ms}`.
 ///
 /// # Safety
 /// `file` is null or a NUL-terminated path.
@@ -319,7 +319,7 @@ pub unsafe extern "C" fn am_media_probe(file: *const c_char) -> *mut c_char {
     };
     to_c(match crate::video::probe(&file) {
         Some((w, h, ms)) => json!({ "ok": true, "width": w, "height": h, "ms": ms }),
-        None => error("ffprobe could not read the file"),
+        None => error("the system could not read the file"),
     })
 }
 

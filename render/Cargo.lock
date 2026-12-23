@@ -60,6 +60,7 @@ version = "0.1.0"
 dependencies = [
  "am_core",
  "bytemuck",
+ "cc",
  "cpal",
  "flate2",
  "image",
@@ -72,6 +73,7 @@ dependencies = [
  "rustybuzz",
  "serde_json",
  "wgpu",
+ "windows",
 ]
 
 [[package]]

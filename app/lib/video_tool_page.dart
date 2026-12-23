@@ -71,7 +71,7 @@ Future<ToolVideo> copyToolVideo(
   if (info.width <= 0 || info.height <= 0 || ms <= 0) {
     throw 'could not read the size and length of $name';
   }
-  // shortcut: a desk reads no frame rate and takes 30; ffprobe could tell it.
+  // shortcut: a desk reads no frame rate and takes 30; am_media_probe could tell it.
   final fps = Platform.isAndroid
       ? ((await const MethodChannel(
                   'motive/media',

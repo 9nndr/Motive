@@ -114,6 +114,11 @@ impl Encoder {
         self.interleaved
     }
 
+    /// Whether `audio` takes all the sound in one call, not a stretch per frame.
+    pub fn sound_first(&self) -> bool {
+        false
+    }
+
     /// One frame, as YUV 4:2:0 at the export size (`Renderer::render_yuv`), presented at `pts_us`.
     pub fn video(&mut self, yuv: &[u8], pts_us: i64) -> Result<(), String> {
         self.queue(true, yuv, pts_us, false)

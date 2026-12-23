@@ -54,19 +54,6 @@ if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
   Refresh-Path
 }
 
-# ffmpeg's full build has the NVIDIA (NVENC) encoders export uses.
-if (-not $env:FFMPEG_DIR) {
-  $packages = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages"
-  $found = Get-ChildItem $packages -Recurse -Filter ffprobe.exe -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -like "*Gyan.FFmpeg*" } | Select-Object -First 1
-  if (-not $found) {
-    Install "Gyan.FFmpeg"
-    $found = Get-ChildItem $packages -Recurse -Filter ffprobe.exe -ErrorAction SilentlyContinue |
-      Where-Object { $_.FullName -like "*Gyan.FFmpeg*" } | Select-Object -First 1
-  }
-  if ($found) { $env:FFMPEG_DIR = $found.DirectoryName }
-}
-
 foreach ($tool in "cargo", "flutter") {
   if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
     throw "$tool is still missing; close PowerShell, open a new one and run this again"
