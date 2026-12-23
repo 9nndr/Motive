@@ -1175,7 +1175,14 @@ Future<int> writePackage(
 
 /// Copies the bundled AM effect and shape XML and text fonts to a folder the renderer can read,
 /// once per set of files, and returns that folder.
-Future<String> extractAmAssets() async {
+Future<String> extractAmAssets() =>
+    _amAssets ??= _extractAmAssets().onError<Object>((e, s) {
+      _amAssets = null; // The next open tries again.
+      Error.throwWithStackTrace(e, s);
+    });
+Future<String>? _amAssets;
+
+Future<String> _extractAmAssets() async {
   const prefix = 'assets/am/';
   final base = await getApplicationSupportDirectory();
   final dir = Directory('${base.path}/am_assets');
@@ -1208,7 +1215,8 @@ Future<String> extractAmAssets() async {
     final data = await rootBundle.load(key);
     final file = File('${dir.path}/${key.substring(prefix.length)}');
     await file.parent.create(recursive: true);
-    await file.writeAsBytes(data.buffer.asUint8List(), flush: true);
+    // Not flushed: hundreds of flushes take an old hard disk many seconds.
+    await file.writeAsBytes(data.buffer.asUint8List());
   }
   await marker.writeAsString(stamp);
   return dir.path;

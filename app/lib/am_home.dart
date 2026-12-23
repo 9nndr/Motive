@@ -1,5 +1,6 @@
 // AM's home screen (MainActivity in 5.0.273), the parts that work without AM's servers.
 // Sizes, colors and strings follow re/notes/home-spec.md; section numbers below point there.
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -332,7 +333,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     Viewer? viewer;
     var media = false;
     try {
-      viewer = await widget.opener(copy, e.project.mediaDir);
+      viewer = await _openViewer(e, copy);
       media = mediaSlots(await viewer.layers(0)).isNotEmpty;
     } catch (err) {
       viewer?.close();
@@ -473,6 +474,19 @@ class _ProjectsPageState extends State<ProjectsPage> {
 
   bool _opening = false;
 
+  /// Opens [bytes], [e]'s XML. Taps do nothing meanwhile, so a slow open shows the busy card.
+  Future<Viewer> _openViewer(_Entry e, Uint8List bytes) async {
+    final slow = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) setState(() => _busy = 'Opening ${e.title}…');
+    });
+    try {
+      return await widget.opener(bytes, e.project.mediaDir);
+    } finally {
+      if (!slow.isActive && mounted) setState(() => _busy = null);
+      slow.cancel();
+    }
+  }
+
   Future<void> _edit(_Entry e, {bool export = false}) async {
     if (_opening) return; // A second tap while the first project loads.
     _opening = true;
@@ -481,7 +495,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     // and shows why.
     Viewer? viewer;
     try {
-      viewer = await widget.opener(e.bytes, e.project.mediaDir);
+      viewer = await _openViewer(e, e.bytes);
     } catch (_) {}
     _opening = false;
     if (!mounted) {

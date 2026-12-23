@@ -319,6 +319,8 @@ void main() {
       await t.pump(const Duration(milliseconds: 300));
       // As AM: the list stays while the project loads.
       expect(find.byType(EditorPage), findsNothing);
+      await t.pump(const Duration(milliseconds: 100));
+      expect(find.text('Opening demo…'), findsOneWidget);
       opened.completeError(RenderFailure('no GPU adapter'));
       await t.pumpAndSettle();
       expect(
@@ -330,6 +332,7 @@ void main() {
       );
       expect(find.byTooltip('Back to projects'), findsOneWidget);
       expect(find.text('Could not open: no GPU adapter'), findsOneWidget);
+      expect(find.text('Opening demo…', skipOffstage: false), findsNothing);
     },
   );
 

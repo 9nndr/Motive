@@ -40,6 +40,8 @@ void main() {
     ),
   );
   clearStaleCache().ignore();
+  // Ready before the first project opens; a first launch writes several hundred files.
+  extractAmAssets().ignore();
 }
 
 /// Leftovers of earlier runs in the cache, none in use at launch: the files the picker copied
