@@ -11,6 +11,7 @@ import 'package:video_player/video_player.dart';
 import 'am_editor_bars.dart';
 import 'am_ui.dart';
 import 'export_page.dart' show sizeLabel;
+import 'rendered_video.dart';
 
 /// The type Motive gives an `.amproj`; AM takes any type for a file with that ending.
 const amprojMime = 'application/octet-stream';
@@ -117,18 +118,16 @@ class _ExportResultPageState extends State<ExportResultPage> {
   void initState() {
     super.initState();
     if (widget.video) {
-      final p = VideoPlayerController.file(widget.file);
+      final p = Platform.isWindows
+          ? RenderedVideoController(widget.file)
+          : VideoPlayerController.file(widget.file);
       _player = p;
       p.initialize().then(
         (_) {
           if (mounted) setState(() {});
         },
         onError: (Object e) {
-          // shortcut: video_player has no Windows player; the Share button shows the file.
-          final why = Platform.isWindows
-              ? 'No video preview on Windows yet: Share opens its folder.'
-              : 'Cannot play the video: $e';
-          if (mounted) setState(() => _playError = why);
+          if (mounted) setState(() => _playError = 'Cannot play the video: $e');
         },
       );
       p.addListener(() {
@@ -338,7 +337,13 @@ class _ExportResultPageState extends State<ExportResultPage> {
                         onTap: _togglePlay,
                         child: AspectRatio(
                           aspectRatio: v.aspectRatio,
-                          child: VideoPlayer(p),
+                          child: p is RenderedVideoController
+                              ? ValueListenableBuilder(
+                                  valueListenable: p.frame,
+                                  builder: (_, image, _) =>
+                                      RawImage(image: image, fit: BoxFit.fill),
+                                )
+                              : VideoPlayer(p),
                         ),
                       ),
                     )
