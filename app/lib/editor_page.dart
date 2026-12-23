@@ -3009,16 +3009,21 @@ class _EditorPageState extends State<EditorPage>
         ),
       ),
     );
-    switch (choice) {
-      case ExportRender(:final kind, :final options):
-        await _exportRender(kind, options);
-      case ExportXml():
-        await _save();
-      case ExportPackage():
-        await _exportPackage();
-      case ExportFrame():
-        await _exportFrame();
-      case null:
+    try {
+      switch (choice) {
+        case ExportRender(:final kind, :final options):
+          await _exportRender(kind, options);
+        case ExportXml():
+          await _save();
+        case ExportPackage():
+          await _exportPackage();
+        case ExportFrame():
+          await _exportFrame();
+        case null:
+      }
+    } catch (e) {
+      // Such as a cache folder that cannot be made: never back to the editor without a word.
+      _message('Could not export: $e');
     }
   }
 
@@ -3047,7 +3052,7 @@ class _EditorPageState extends State<EditorPage>
 
   /// A fresh file named after the project, for the frame export.
   Future<File> _exportFile(String ext) async => File(
-    '${(await _exportDir('frame')).path}/${_baseName.replaceAll('/', '_')}.$ext',
+    '${(await _exportDir('frame')).path}/${safeFileName(_baseName)}.$ext',
   );
 
   /// AM's re-export cache (SkI.Db, re/notes/export-progress-spec.md 1): an export is kept in
@@ -3063,13 +3068,13 @@ class _EditorPageState extends State<EditorPage>
         final meta = File('${e.path}/meta');
         final used = meta.existsSync() ? meta.lastModifiedSync() : null;
         if (e is File ||
-            (RegExp(r'/(video|gif|images)-[^/]*$').hasMatch(e.path) &&
+            (RegExp(r'[/\\](video|gif|images)-[^/\\]*$').hasMatch(e.path) &&
                 (used == null || now.difference(used).inDays >= 6))) {
           e.deleteSync(recursive: true);
         }
       }
     }
-    final name = _baseName.replaceAll('/', '_');
+    final name = safeFileName(_baseName);
     final meta = File('${root.path}/$dirName/meta');
     final file = File('${root.path}/$dirName/$name.$ext');
     if (!meta.existsSync() ||
@@ -3098,7 +3103,7 @@ class _EditorPageState extends State<EditorPage>
     try {
       final xml = await _call((v) => v.save());
       final dir = await _exportDir('package');
-      file = File('${dir.path}/${_baseName.replaceAll('/', '_')}.amproj');
+      file = File('${dir.path}/${safeFileName(_baseName)}.amproj');
       // A project with no media folder yet packs an empty one.
       final media =
           widget.mediaDir ??
@@ -3171,7 +3176,7 @@ class _EditorPageState extends State<EditorPage>
       ),
     };
     final key = '${jsonEncode(options)}\n${await _call((v) => v.save())}';
-    final name = _baseName.replaceAll('/', '_');
+    final name = safeFileName(_baseName);
     final dirName = '${kind.name}-$name';
     final cached = await _cachedExport(key, dirName, ext);
     if (!mounted) return;
@@ -3252,8 +3257,9 @@ class _EditorPageState extends State<EditorPage>
     progress.dispose();
     left.dispose();
     if (failure != null || !mounted) {
-      if (file.existsSync()) file.deleteSync();
       if (failure != null) _message(failure);
+      // Windows refuses while the encoder still holds it; the next export clears the folder.
+      if (file.existsSync()) file.delete().ignore();
       return;
     }
     // Written only once the file is whole, so a cancelled export is never reused.

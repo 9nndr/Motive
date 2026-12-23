@@ -240,11 +240,20 @@ class FilePickerSource implements ProjectSource {
   }
 }
 
+/// [name] made fit for a file name. Titles such as `Clip 9:16` hold characters Windows refuses,
+/// and it drops a space or dot at the end.
+String safeFileName(String name, {bool? windows}) =>
+    windows ?? Platform.isWindows
+    ? name
+          .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_')
+          .replaceFirst(RegExp(r'[. ]+$'), '')
+    : name.replaceAll('/', '_');
+
 /// Asks where to store [bytes] with the system save dialog; false if the user cancels.
 /// A new file is always created, so the opened project is never overwritten.
 Future<bool> saveProject(String name, Uint8List bytes) async =>
     await FilePicker.saveFile(
-      fileName: name,
+      fileName: safeFileName(name),
       bytes: bytes,
       mimeType: 'text/xml',
     ) !=

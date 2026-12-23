@@ -67,7 +67,7 @@ Future<void> showExportResult(
                 Platform.isMacOS
                     ? ['-R', file.path]
                     : Platform.isWindows
-                    ? ['/select,', file.path]
+                    ? ['/select,', file.path.replaceAll('/', r'\')]
                     : [file.parent.path],
               )
             : media.invokeMethod<void>('share', {

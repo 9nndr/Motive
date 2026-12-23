@@ -6,6 +6,15 @@ import 'package:motive/core/project_source.dart';
 import 'package:motive/core/project_store.dart';
 
 void main() {
+  test('titles become names Windows takes', () {
+    String win(String s) => safeFileName(s, windows: true);
+    expect(win('Dxmz 577 || 9:16'), 'Dxmz 577 __ 9_16');
+    expect(win('cr/kredit: "a" <b>?*\\'), 'cr_kredit_ _a_ _b____');
+    expect(win('@nyvzchi2 '), '@nyvzchi2');
+    expect(win('Yuraprst☕️ v1.2.'), 'Yuraprst☕️ v1.2');
+    expect(safeFileName('cr/a 9:16', windows: false), 'cr_a 9:16');
+  });
+
   test('keeps, lists by last change, rewrites and deletes projects', () async {
     final tmp = Directory.systemTemp.createTempSync();
     final store = DiskProjectStore(Directory('${tmp.path}/projects'));
