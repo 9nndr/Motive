@@ -9,7 +9,8 @@ import 'package:ffi/ffi.dart';
 
 DynamicLibrary _open() {
   if (Platform.isAndroid) return DynamicLibrary.open('libam_core.so');
-  if (Platform.isIOS) return DynamicLibrary.process();
+  // In the app's Frameworks folder (tools/build_ios.sh).
+  if (Platform.isIOS) return DynamicLibrary.open('@rpath/libam_core.dylib');
   // Host runs (flutter test): the library built by `cargo build --release` in core/.
   final override = Platform.environment['AM_CORE_LIB'];
   if (override != null) return DynamicLibrary.open(override);

@@ -461,7 +461,9 @@ impl Renderer {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .map_err(|e| format!("no GPU adapter: {e}"))?;
         let required_features = adapter.features() & wgpu::Features::PIPELINE_CACHE;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features, ..Default::default() }))
+        // The iOS Simulator's GPU is just below one of the defaults.
+        let required_limits = wgpu::Limits::default().or_worse_values_from(&adapter.limits());
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features, required_limits, ..Default::default() }))
             .map_err(|e| format!("no GPU device: {e}"))?;
         let saved = dir.filter(|_| !required_features.is_empty()).and_then(|d| Some(d.join(wgpu::util::pipeline_cache_key(&adapter.get_info())?)));
         let pipeline_cache = saved.map(|file| {

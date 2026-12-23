@@ -13,7 +13,8 @@ import 'package:path_provider/path_provider.dart';
 
 DynamicLibrary _open() {
   if (Platform.isAndroid) return DynamicLibrary.open('libam_render.so');
-  if (Platform.isIOS) return DynamicLibrary.process();
+  // In the app's Frameworks folder (tools/build_ios.sh).
+  if (Platform.isIOS) return DynamicLibrary.open('@rpath/libam_render.dylib');
   final override = Platform.environment['AM_RENDER_LIB'];
   if (override != null) return DynamicLibrary.open(override);
   if (Platform.isMacOS) {

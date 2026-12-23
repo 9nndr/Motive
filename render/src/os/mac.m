@@ -1,8 +1,21 @@
-// The Mac's media: AVFoundation reads and writes the files, VideoToolbox behind it decodes and
-// encodes. Called from mac.rs; times are in µs. Every object handed out is retained until its
-// `_close` or `_finish`.
+// The Mac's and iOS's media: AVFoundation reads and writes the files, VideoToolbox behind it
+// decodes and encodes. Called from mac.rs; times are in µs. Every object handed out is retained
+// until its `_close` or `_finish`.
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
+
+#if TARGET_OS_SIMULATOR
+#import <Metal/Metal.h>
+#import <objc/runtime.h>
+
+// wgpu tries an indirect command buffer when it opens the GPU and does without if it gets none.
+// The Simulator's Metal ends the app instead of refusing, so refuse for it.
+__attribute__((constructor)) static void refuse_indirect_buffers(void) {
+    id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
+    Method m = class_getInstanceMethod(object_getClass(gpu), @selector(newIndirectCommandBufferWithDescriptor:maxCommandCount:options:));
+    if (m) method_setImplementation(m, imp_implementationWithBlock(^id(id self, id descriptor, NSUInteger count, MTLResourceOptions options) { return nil; }));
+}
+#endif
 
 static int64_t us(CMTime t) {
     return CMTimeConvertScale(t, 1000000, kCMTimeRoundingMethod_RoundHalfAwayFromZero).value;

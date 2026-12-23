@@ -24,9 +24,12 @@ rustybuzz = "0.20.1"
 serde_json = "1.0.157"
 wgpu = { version = "31.0.1", features = ["naga-ir"] }
 
-# rquickjs ships no prebuilt bindings for Android; generate them there (needs libclang on the host).
-[target.'cfg(target_os = "android")'.dependencies]
+# rquickjs ships no prebuilt bindings for Android and iOS; generate them there (needs libclang on
+# the host).
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 rquickjs = { version = "0.15.0", features = ["bindgen"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
 # MediaExtractor and MediaCodec decode video fills.
 ndk-sys = { version = "0.6.0", features = ["audio", "media"] }
 
