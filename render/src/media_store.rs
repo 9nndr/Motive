@@ -1,7 +1,8 @@
 //! Project media kept once on disk. A template, its projects and their duplicates name the same
 //! picture and video files, so each file lives once in a pool folder and the projects' `media/`
 //! folders hold symbolic links to it. Android does not let apps make hard links (SELinux denies
-//! `link` on app data), but it does let them make symbolic ones.
+//! `link` on app data), but it does let them make symbolic ones. The links are relative: iOS
+//! moves an app's folder on every update, which leaves absolute ones pointing nowhere.
 //!
 //! Motive never writes into a media file after it is added, so a pooled file never changes
 //! under another project. Deleting a project deletes its links only; [`dedupe`] drops pool
@@ -43,14 +44,20 @@ pub fn dedupe(root: &Path, pool: &Path) -> io::Result<u64> {
     for f in files {
         match fs::symlink_metadata(&f) {
             Ok(m) if m.file_type().is_symlink() => {
-                if let Ok(t) = fs::read_link(&f) {
-                    used.insert(t);
+                if let Some(name) = fs::read_link(&f)?.file_name() {
+                    // An absolute link from before the app's folder moved.
+                    let pooled = pool.join(name);
+                    if !f.exists() && pooled.exists() {
+                        relink(&pooled, &f)?;
+                    }
+                    used.insert(name.to_owned());
                 }
             }
             Ok(m) if m.is_file() => {
                 // A second file with content already pooled frees its bytes.
                 if let Ok(t) = share(&f, pool)
-                    && !used.insert(t)
+                    && let Some(name) = t.file_name()
+                    && !used.insert(name.to_owned())
                 {
                     freed += m.len();
                 }
@@ -64,7 +71,7 @@ pub fn dedupe(root: &Path, pool: &Path) -> io::Result<u64> {
         for e in entries.flatten() {
             let p = e.path();
             let stale = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < old);
-            if stale && !used.contains(&p) {
+            if stale && !used.contains(&e.file_name()) {
                 freed += e.metadata().map_or(0, |m| m.len());
                 let _ = fs::remove_file(p);
             }
@@ -92,6 +99,9 @@ fn share(file: &Path, pool: &Path) -> io::Result<PathBuf> {
     let meta = fs::symlink_metadata(file)?;
     if meta.file_type().is_symlink() {
         let t = fs::read_link(file)?;
+        if let Some(p) = t.file_name().map(|n| pool.join(n)).filter(|p| p.exists()) {
+            return Ok(p);
+        }
         return Ok(if t.is_absolute() { t } else { file.parent().unwrap_or(Path::new("")).join(t) });
     }
     fs::create_dir_all(pool)?;
@@ -112,18 +122,35 @@ fn share(file: &Path, pool: &Path) -> io::Result<PathBuf> {
         }
         i += 1;
     };
-    let tmp = file.with_extension("motive-link");
-    let _ = fs::remove_file(&tmp);
-    symlink(&target, &tmp)?;
-    fs::rename(&tmp, file).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })?;
+    relink(&target, file)?;
     Ok(target)
 }
 
+/// Replaces `file` with a link to `target` in one rename.
+fn relink(target: &Path, file: &Path) -> io::Result<()> {
+    let tmp = file.with_extension("motive-link");
+    let _ = fs::remove_file(&tmp);
+    symlink(target, &tmp)?;
+    fs::rename(&tmp, file).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
+/// Links `link` to `target` by the path between them, or by the whole path where that does not
+/// lead there (a folder between them is itself a link).
 #[cfg(unix)]
 fn symlink(target: &Path, link: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
+    use std::os::unix::fs::symlink;
+    let dir = link.parent().unwrap_or(Path::new(""));
+    let shared = dir.components().zip(target.components()).take_while(|(a, b)| a == b).count();
+    let up = dir.components().skip(shared).map(|_| Path::new(".."));
+    let relative: PathBuf = up.chain(target.components().skip(shared).map(|c| Path::new(c.as_os_str()))).collect();
+    symlink(relative, link)?;
+    if link.exists() {
+        return Ok(());
+    }
+    fs::remove_file(link)?;
+    symlink(target, link)
 }
 
 // shortcut: no links on Windows (they need Developer Mode), so media there is copied per project.
@@ -190,7 +217,7 @@ mod tests {
         assert_eq!(dedupe(&projects, &pool).unwrap(), 8, "two copies of 4 bytes");
         assert_eq!(fs::read_dir(&pool).unwrap().count(), 2, "one file per content");
         let read = |p: &str| fs::read_to_string(projects.join(p)).unwrap();
-        let link = |p: &str| fs::read_link(projects.join(p)).unwrap();
+        let link = |p: &str| fs::canonicalize(projects.join(p)).unwrap();
         assert_eq!(link("a/media/x.jpg"), link("c/media/sub/z.jpg"));
         assert_eq!((read("a/media/x.jpg"), read("b/media/y.jpg")), ("same".into(), "diff".into()));
         assert_eq!(dedupe(&projects, &pool).unwrap(), 0, "already pooled");
@@ -202,12 +229,41 @@ mod tests {
 
         // A file no project links to goes once it is old enough.
         fs::remove_dir_all(projects.join("d")).unwrap();
-        let y = fs::read_link(projects.join("a/media/x.jpg")).unwrap();
-        let orphan = fs::read_dir(&pool).unwrap().flatten().map(|e| e.path()).find(|p| *p != y).unwrap();
+        let y = link("a/media/x.jpg");
+        let orphan = fs::read_dir(&pool).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name() != y.file_name()).unwrap();
         File::options().write(true).open(&orphan).unwrap().set_modified(SystemTime::now() - Duration::from_secs(7200)).unwrap();
         assert_eq!(dedupe(&projects, &pool).unwrap(), 4);
         assert!(!orphan.exists());
         assert_eq!(read("a/media/x.jpg"), "same");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// iOS gives an app's folder a new path on every update.
+    #[cfg(unix)]
+    #[test]
+    fn media_survive_a_move_of_the_apps_folder() {
+        let root = std::env::temp_dir().join(format!("motive-moved-{}", std::process::id()));
+        let (old, new) = (root.join("old"), root.join("new"));
+        let _ = fs::remove_dir_all(&root);
+        for p in ["a", "b"] {
+            fs::create_dir_all(old.join("projects").join(p).join("media")).unwrap();
+            fs::write(old.join("projects").join(p).join("media/x.jpg"), p).unwrap();
+        }
+        dedupe(&old.join("projects"), &old.join("pool")).unwrap();
+        // b's link is absolute, as earlier versions made them.
+        let b = old.join("projects/b/media/x.jpg");
+        let whole = old.join("pool").join(fs::read_link(&b).unwrap().file_name().unwrap());
+        fs::remove_file(&b).unwrap();
+        std::os::unix::fs::symlink(whole, &b).unwrap();
+        for e in fs::read_dir(old.join("pool")).unwrap().flatten() {
+            File::options().write(true).open(e.path()).unwrap().set_modified(SystemTime::now() - Duration::from_secs(7200)).unwrap();
+        }
+        fs::rename(&old, &new).unwrap();
+
+        let read = |p: &str| fs::read_to_string(new.join("projects").join(p).join("media/x.jpg")).ok();
+        assert_eq!((read("a"), read("b")), (Some("a".into()), None));
+        assert_eq!(dedupe(&new.join("projects"), &new.join("pool")).unwrap(), 0, "nothing in use is dropped");
+        assert_eq!((read("a"), read("b")), (Some("a".into()), Some("b".into())));
         fs::remove_dir_all(&root).unwrap();
     }
 }
