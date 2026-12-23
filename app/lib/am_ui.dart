@@ -261,8 +261,9 @@ abstract final class DeskWindow {
   static final _asks = <Object, bool>{};
   static bool? _shown;
 
-  /// The window answered a reshape: this desk's runner resizes it (only the Mac's so far).
-  static bool resizes = false;
+  /// This desk's runner resizes the window: known on Windows, where the first call can come
+  /// before the runner listens, and elsewhere once it has answered.
+  static bool resizes = Platform.isWindows;
 
   @visibleForTesting
   static bool? get shown => _shown;
@@ -288,7 +289,6 @@ abstract final class DeskWindow {
   static void _apply() {
     if (!desk || _asks.isEmpty || _asks.values.last == _shown) return;
     _shown = _asks.values.last;
-    // shortcut: only the Mac runner answers, Windows and Linux keep one window size; add theirs with the Windows port.
     _channel
         .invokeMethod('setPhone', _shown)
         .then((_) => resizes = true, onError: (_) => false);

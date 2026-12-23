@@ -3,15 +3,11 @@
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
-#include <cmath>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
 
 namespace {
-
-constexpr UINT_PTR kResizeTimer = 1;
-constexpr double kResizeMs = 350;
 
 RECT WorkArea(HWND hwnd) {
   MONITORINFO info{sizeof(info)};
@@ -93,13 +89,11 @@ void FlutterWindow::SetPhone(bool phone, Result result) {
     if (::IsZoomed(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
     RECT now;
     ::GetWindowRect(hwnd, &now);
-    // The shape being left keeps its size, unless a resize to it was still running.
-    if (!resizing_) {
-      (phone ? desk_size_ : phone_size_) = {now.right - now.left,
-                                            now.bottom - now.top};
-    }
+    (phone ? desk_size_ : phone_size_) = {now.right - now.left,
+                                          now.bottom - now.top};
     phone_ = phone;
-    // Grow or shrink about the window's center, kept on its screen.
+    // Grow or shrink about the window's center, kept on its screen. In one step: Flutter draws
+    // too late for each step of an eased resize, which left black beside the page.
     RECT work = WorkArea(hwnd);
     SIZE size = phone ? phone_size_ : desk_size_;
     size.cx = std::min(size.cx, work.right - work.left);
@@ -108,37 +102,10 @@ void FlutterWindow::SetPhone(bool phone, Result result) {
                            work.right - size.cx);
     LONG top = std::clamp((now.top + now.bottom - size.cy) / 2, work.top,
                           work.bottom - size.cy);
-    from_ = now;
-    to_ = {left, top, left + size.cx, top + size.cy};
-    resize_start_ = ::GetTickCount64();
-    resizing_ = true;
-    ::SetTimer(hwnd, kResizeTimer, 15, nullptr);
+    ::SetWindowPos(hwnd, nullptr, left, top, size.cx, size.cy,
+                   SWP_NOZORDER | SWP_NOACTIVATE);
   }
-  if (!resizing_) {
-    result->Success();
-    return;
-  }
-  // A newer shape takes over from one still resizing.
-  if (pending_) pending_->Success();
-  pending_ = std::move(result);
-}
-
-// One step of an eased 0.35 s resize.
-void FlutterWindow::StepResize() {
-  double t = std::min(1.0, (::GetTickCount64() - resize_start_) / kResizeMs);
-  double k = t < 0.5 ? 4 * t * t * t : 1 - std::pow(-2 * t + 2, 3) / 2;
-  auto at = [k](LONG a, LONG b) { return LONG(std::lround(a + (b - a) * k)); };
-  RECT r{at(from_.left, to_.left), at(from_.top, to_.top),
-         at(from_.right, to_.right), at(from_.bottom, to_.bottom)};
-  ::SetWindowPos(GetHandle(), nullptr, r.left, r.top, r.right - r.left,
-                 r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-  if (t < 1) return;
-  ::KillTimer(GetHandle(), kResizeTimer);
-  resizing_ = false;
-  if (pending_) {
-    pending_->Success();
-    pending_.reset();
-  }
+  result->Success();
 }
 
 void FlutterWindow::OnDestroy() {
@@ -154,18 +121,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
   switch (message) {
-    case WM_TIMER:
-      if (wparam == kResizeTimer) {
-        StepResize();
-        return 0;
-      }
-      break;
     case WM_GETMINMAXINFO: {
-      // The editor's desk layout starts at 900 dp wide; while resizing, any size goes.
+      // The editor's desk layout starts at 900 dp wide.
       double s = Scale(hwnd);
-      bool small = phone_ || resizing_;
       reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize = {
-          LONG((small ? 360 : 920) * s), LONG(560 * s)};
+          LONG((phone_ ? 360 : 920) * s), LONG(560 * s)};
       return 0;
     }
   }

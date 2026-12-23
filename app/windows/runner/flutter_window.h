@@ -34,13 +34,9 @@ class FlutterWindow : public Win32Window {
   // (lib/am_ui.dart DeskWindow). Each shape keeps the size it was last left at.
   using Result = std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>;
   void SetPhone(bool phone, Result result);
-  void StepResize();
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
-  Result pending_;  // answered when the resize ends
-  bool phone_ = true, resizing_ = false;
+  bool phone_ = true;
   SIZE phone_size_{}, desk_size_{};
-  RECT from_{}, to_{};
-  ULONGLONG resize_start_ = 0;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
