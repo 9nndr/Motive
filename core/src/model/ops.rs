@@ -375,7 +375,8 @@ pub enum Op {
         end: Option<[f32; 2]>,
     },
     /// The media fill: how it fits (`fill`, `fit`, `stretch`) and, with `uri`, which image or
-    /// video fills the layer (listed in the project's media as [`Op::AddMedia`] lists it).
+    /// video fills the layer (listed in the project's media as [`Op::AddMedia`] lists it). A
+    /// `uri` also switches the fill to media, for layers filled together with this one.
     SetMediaFill {
         path: Vec<i64>,
         mode: Option<String>,
@@ -1496,6 +1497,7 @@ pub fn apply(scene: &mut Scene, op: &Op) -> R<()> {
                 let (list, i) = find(scene, path)?;
                 (list[i].fill_image, list[i].fill_video) =
                     if video { (None, Some(uri.clone())) } else { (Some(uri.clone()), None) };
+                list[i].fill_type = FillType::Media;
             }
             if let Some(m) = mode {
                 let (list, i) = find(scene, path)?;
@@ -2867,6 +2869,7 @@ mod tests {
         assert!(p.apply(&op(r#"{"op":"set_fill_type","path":[8],"fill":"x"}"#)).is_err());
 
         p.apply(&op(r#"{"op":"set_media_fill","path":[8],"uri":"amproj:a.png","filename":"a.png","mime":"image/png","width":4,"height":2}"#)).unwrap();
+        assert_eq!(p.scene.elements.last().unwrap().fill_type, FillType::Media, "a gradient layer filled with a picture shows it");
         p.apply(&op(r#"{"op":"set_media_fill","path":[8],"uri":"amproj:b.mp4","filename":"b.mp4","mime":"video/mp4","width":4,"height":2,"duration_ms":900,"mode":"fit"}"#)).unwrap();
         let e = p.scene.elements.last().unwrap();
         assert_eq!((e.fill_image.as_deref(), e.fill_video.as_deref()), (None, Some("amproj:b.mp4")), "one or the other");
