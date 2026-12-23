@@ -46,11 +46,13 @@ Future<void> showExportResult(
             await file.copy('${dir.toFilePath()}/$name');
             return dir.toFilePath();
           }
-          await media.invokeMethod<String>('saveMedia', {
+          final where = await media.invokeMethod<String>('saveMedia', {
             'path': file.path,
             'name': name,
             'mime': mime,
           });
+          // Photos, or Files for what Photos does not take; null when cancelled there.
+          if (Platform.isIOS) return where;
           return switch (mime) {
             'video/mp4' => 'Movies/Motive',
             'application/zip' || amprojMime => 'Download/Motive',

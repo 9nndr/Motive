@@ -60,7 +60,6 @@ void main() {
                 popped = await Navigator.of(context).push<ExportChoice>(
                   MaterialPageRoute(
                     builder: (_) => ExportPage(
-                      canVideo: true,
                       width: 1080,
                       height: 1920,
                       fphs: 3000,

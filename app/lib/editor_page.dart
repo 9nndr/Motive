@@ -2982,7 +2982,6 @@ class _EditorPageState extends State<EditorPage>
     final choice = await Navigator.of(context).push<ExportChoice>(
       reshapeRoute(
         (_) => ExportPage(
-          canVideo: Platform.isAndroid || _desktopOs,
           width: v.width,
           height: v.height,
           fphs: v.fphs,
@@ -3245,12 +3244,17 @@ class _EditorPageState extends State<EditorPage>
     });
     String? failure;
     try {
+      // A locked iPhone stops the encoder and the GPU.
+      if (Platform.isIOS) await _media.invokeMethod<void>('keepAwake', true);
       await _call((v) => v.export(file.path, options));
     } catch (e) {
       failure = e.toString() == 'cancelled'
           ? 'Export cancelled'
           : 'Could not export: $e';
     } finally {
+      if (Platform.isIOS) {
+        _media.invokeMethod<void>('keepAwake', false).ignore();
+      }
       timer.cancel();
     }
     if (dialogOpen && mounted) Navigator.of(context).pop();

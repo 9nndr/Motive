@@ -219,7 +219,7 @@ void installErrorLog() {
 const _media = MethodChannel('motive/media');
 
 Future<void> openUrl(String url) async {
-  if (Platform.isAndroid) {
+  if (Platform.isAndroid || Platform.isIOS) {
     await _media.invokeMethod<void>('openUrl', url);
   } else {
     await Process.run(

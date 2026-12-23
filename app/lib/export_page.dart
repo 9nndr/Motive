@@ -159,7 +159,6 @@ enum _Item { video, frame, images, gif, package, xml }
 class ExportPage extends StatefulWidget {
   const ExportPage({
     super.key,
-    required this.canVideo,
     required this.width,
     required this.height,
     required this.fphs,
@@ -174,9 +173,6 @@ class ExportPage extends StatefulWidget {
     this.frameAt,
     this.hevcEncoder,
   });
-
-  /// Video export runs on Android only for now.
-  final bool canVideo;
 
   /// The scene's size and frame rate (frames per 100 s).
   final int width, height, fphs;
@@ -215,10 +211,8 @@ class _ExportPageState extends State<ExportPage> {
       : widget.height;
 
   /// The item used last, which AM does not keep.
-  late _Item _item = () {
-    final last = _Item.values.asNameMap()[widget.saved['item']] ?? _Item.video;
-    return last == _Item.video && !widget.canVideo ? _Item.images : last;
-  }();
+  late _Item _item =
+      _Item.values.asNameMap()[widget.saved['item']] ?? _Item.video;
 
   /// The settings page shown, or null for the list.
   _Item? _page;
@@ -320,7 +314,6 @@ class _ExportPageState extends State<ExportPage> {
   String _note(_Item item) {
     switch (item) {
       case _Item.video:
-        if (!widget.canVideo) return 'Needs Android for now';
         return 'MP4 ${_videoResolutions[_video.short] ?? '${_video.short}p'} '
             '${_fps(_video)}fps';
       case _Item.images:
@@ -557,15 +550,12 @@ class _ExportPageState extends State<ExportPage> {
               _Item.video,
               'ic_export_video',
               'Video',
-              enabled: widget.canVideo,
-              below: widget.canVideo
-                  ? _Dropdown(
-                      label: 'Export Resolution',
-                      items: _resolutions(_Item.video),
-                      value: _video.short,
-                      onSelected: (s) => _pick(_Item.video, s),
-                    )
-                  : null,
+              below: _Dropdown(
+                label: 'Export Resolution',
+                items: _resolutions(_Item.video),
+                value: _video.short,
+                onSelected: (s) => _pick(_Item.video, s),
+              ),
             ),
             _option(
               _Item.frame,
@@ -582,21 +572,15 @@ class _ExportPageState extends State<ExportPage> {
     ],
   );
 
-  Widget _option(
-    _Item item,
-    String icon,
-    String title, {
-    bool enabled = true,
-    Widget? below,
-  }) {
+  Widget _option(_Item item, String icon, String title, {Widget? below}) {
     final note = _note(item);
-    final arrow = _settings(item) != null && enabled;
+    final arrow = _settings(item) != null;
     return _Option(
       icon: icon,
       title: title,
       note: note.isEmpty ? null : note,
       selected: _item == item,
-      onTap: enabled ? () => setState(() => _item = item) : null,
+      onTap: () => setState(() => _item = item),
       onArrow: arrow ? () => _open(item) : null,
       below: below,
     );
