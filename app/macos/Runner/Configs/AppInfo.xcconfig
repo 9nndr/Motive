@@ -8,7 +8,7 @@
 PRODUCT_NAME = motive
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.motive.motive
+PRODUCT_BUNDLE_IDENTIFIER = com.coflyn.motive
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 com.motive. All rights reserved.
+PRODUCT_COPYRIGHT = Copyright © 2026 coflyn. All rights reserved.
