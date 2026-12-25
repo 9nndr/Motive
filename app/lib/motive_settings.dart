@@ -476,8 +476,8 @@ class _StoragePageState extends State<StoragePage> {
 
 // ---- Backup
 
-/// Writes every project into a ZIP; Android saves it to Download/Motive, a desk to a picked
-/// folder. Returns where it went, or null when the person cancelled.
+/// Writes every project into a ZIP; Android saves it to Download/Motive, iOS and a desk to a
+/// picked folder. Returns where it went, or null when the person cancelled.
 Future<String?> backUpProjects(DiskProjectStore store) async {
   final d = DateTime.now();
   String two(int n) => n.toString().padLeft(2, '0');
@@ -487,12 +487,14 @@ Future<String?> backUpProjects(DiskProjectStore store) async {
   await tmp.parent.create(recursive: true);
   try {
     await backupZip(store.root.path, tmp.path, write: true);
-    if (Platform.isAndroid) {
-      await _media.invokeMethod<String>('saveMedia', {
+    if (Platform.isAndroid || Platform.isIOS) {
+      final where = await _media.invokeMethod<String>('saveMedia', {
         'path': tmp.path,
         'name': name,
         'mime': 'application/zip',
       });
+      // iOS asks where in Files; null when cancelled there.
+      if (Platform.isIOS) return where;
       return 'Download/Motive/$name';
     }
     final dir = await FilePicker.pickDirectory(dialogTitle: 'Save $name to');
