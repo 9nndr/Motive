@@ -15,6 +15,46 @@ void main() {
     expect(safeFileName('cr/a 9:16', windows: false), 'cr_a 9:16');
   });
 
+  test(
+    'moves in its own old projects and leaves other files alone',
+    () async {
+      final docs = Directory.systemTemp.createTempSync().path;
+      File put(String path, String text) => File('$docs/$path')
+        ..createSync(recursive: true)
+        ..writeAsStringSync(text);
+      const id = '1797074415833941', pooled = '25c458a9db252606-3.mp4';
+      put('projects/$id/project.xml', '<scene/>');
+      final clip = put('media_pool/$pooled', 'abc');
+      // An old file in the pool, which a clean-up would drop were it not in use.
+      clip.setLastModifiedSync(DateTime(2020));
+      Directory('$docs/projects/$id/media').createSync();
+      Link('$docs/projects/$id/media/a.mp4').createSync(clip.path);
+      // Someone else's work in a folder of the same name.
+      final theirs = [
+        put('projects/website/media/logo.png', 'logo'),
+        put('projects/website/project.xml', '<other/>'),
+        put('media_pool/notes.txt', 'notes'),
+      ];
+
+      final store = DiskProjectStore(Directory('$docs/Motive/projects'));
+      await store.adopt(Directory('$docs/projects'));
+
+      final p = (await store.list()).single;
+      expect(p.id, id);
+      expect(File('${p.mediaDir}/a.mp4').readAsStringSync(), 'abc');
+      expect(File('${store.pool}/$pooled').existsSync(), isTrue);
+      expect(Directory('$docs/projects/$id').existsSync(), isFalse);
+      for (final f in theirs) {
+        expect(FileSystemEntity.isLinkSync(f.path), isFalse);
+        expect(f.existsSync(), isTrue);
+      }
+      // Again, as at every launch.
+      await store.adopt(Directory('$docs/projects'));
+      expect(await store.list(), hasLength(1));
+    },
+    skip: Platform.isWindows ? 'needs symbolic links' : false,
+  );
+
   test('keeps, lists by last change, rewrites and deletes projects', () async {
     final tmp = Directory.systemTemp.createTempSync();
     final store = DiskProjectStore(Directory('${tmp.path}/projects'));

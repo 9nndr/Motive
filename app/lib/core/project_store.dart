@@ -73,13 +73,51 @@ class DiskProjectStore implements ProjectStore {
   /// Also pools the media of older projects, copied before they were linked, and drops pooled
   /// files no project uses; in the background, as it reads every new file once.
   static Future<ProjectStore> open() async {
+    final docs = (await getApplicationDocumentsDirectory()).path;
+    // A computer's Documents belongs to every app, so Motive keeps to a folder of its own there.
+    final desk = !Platform.isAndroid && !Platform.isIOS;
     final store = DiskProjectStore(
-      Directory('${(await getApplicationDocumentsDirectory()).path}/projects'),
+      Directory(desk ? '$docs/Motive/projects' : '$docs/projects'),
     );
+    if (desk) await store.adopt(Directory('$docs/projects'));
     if (store.root.existsSync()) {
       dedupeMedia(store.root.path, store.pool).ignore();
     }
     return store;
+  }
+
+  /// Moves in the projects that builds before 0.1.0 kept in [old], with their pooled media, and
+  /// touches nothing else there. The media go first: a move cut short goes on at the next launch,
+  /// before any clean-up can take them for unused.
+  Future<void> adopt(Directory old) async {
+    if (!old.existsSync()) return;
+    String name(FileSystemEntity e) =>
+        e.path.split(Platform.pathSeparator).last;
+    final mine = old
+        .listSync()
+        .whereType<Directory>()
+        .where(
+          (d) =>
+              RegExp(r'^\d{16}$').hasMatch(name(d)) &&
+              File('${d.path}/project.xml').existsSync(),
+        )
+        .toList();
+    if (mine.isEmpty) return;
+    await root.create(recursive: true);
+    final oldPool = Directory('${old.parent.path}/media_pool');
+    if (oldPool.existsSync()) {
+      await Directory(pool).create();
+      for (final f in oldPool.listSync().whereType<File>()) {
+        if (RegExp(r'^[0-9a-f]{16}-\d+(\.|$)').hasMatch(name(f))) {
+          await f.rename('$pool/${name(f)}');
+        }
+      }
+    }
+    for (final d in mine) {
+      await d.rename('${root.path}/${name(d)}');
+    }
+    // Repairs the links, which may name the old folder.
+    await dedupeMedia(root.path, pool);
   }
 
   Directory _dir(StoredProject p) => Directory('${root.path}/${p.id}');
