@@ -4,6 +4,8 @@
 # Args go to `flutter build macos` (default --release). App assets come from build_android_core.sh.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
+# Panic messages name source files; keep this computer's user name out of them.
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~"
 for crate in core render; do
   (cd "$root/$crate" && cargo build --release --lib)
 done

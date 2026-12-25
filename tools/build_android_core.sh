@@ -8,12 +8,17 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 : "${ANDROID_NDK_HOME:=$(ls -d "$HOME"/Library/Android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)}"
 export ANDROID_NDK_HOME
+# Panic messages name source files; keep this computer's user name out of them.
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~"
+export CFLAGS="-ffile-prefix-map=$HOME=~"
 for crate in core render; do
   (cd "$root/$crate" && cargo ndk -P 26 -t arm64-v8a \
     -o "$root/app/android/app/src/main/jniLibs" build --release --lib)
 done
 src="$root/re/extracted/assets"
 dst="$root/app/assets/am"
+# CI has no re/ and brings the finished assets (.github/workflows/release.yml).
+if [ -n "${CI:-}" ] && [ -d "$dst/effects" ]; then exit 0; fi
 [ -d "$src/effects" ] || { echo "missing $src: extract the AM APK first" >&2; exit 1; }
 rm -rf "$dst"
 [ -d "$root/re/res-out/res" ] || apktool d -s -f "$(ls "$root"/re/apk/*/base.apk | tail -1)" -o "$root/re/res-out"
