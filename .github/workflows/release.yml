@@ -94,7 +94,9 @@ jobs:
           mkdir dist
           cp app/build/app/outputs/flutter-apk/app-release.apk "dist/Motive-$VERSION-android.apk"
           signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          "$signer" verify --print-certs dist/*.apk | tee /dev/stderr | grep -q 'CN=coflyn'
+          certs=$("$signer" verify --print-certs dist/*.apk)
+          echo "$certs"
+          grep -q 'CN=coflyn' <<< "$certs"
       - uses: actions/upload-artifact@v7
         with: { name: android, path: dist, if-no-files-found: error, retention-days: 1 }
 
