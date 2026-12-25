@@ -167,6 +167,10 @@ const _id = {
   'Copied': 'Tersalin',
   // Updates
   'This version': 'Versi ini',
+  'New version': 'Versi baru',
+  'Update available': 'Ada update',
+  'LATER': 'NANTI',
+  'OPEN GITHUB': 'BUKA GITHUB',
   'Checking...': 'Mengecek...',
   'Motive is up to date.': 'Motive sudah versi terbaru.',
   'There is no public release yet.': 'Belum ada rilis publik.',
@@ -882,6 +886,36 @@ bool isNewer(String tag, String mine) {
   return false;
 }
 
+typedef Release = ({String tag, String url});
+
+/// The latest release on GitHub; null when there is none or the repository is private.
+Future<Release?> latestRelease() async {
+  final c = HttpClient()..userAgent = 'Motive';
+  try {
+    final r = await (await c.getUrl(
+      Uri.parse('https://api.github.com/repos/$_repo/releases/latest'),
+    )).close();
+    final body = await r.transform(utf8.decoder).join();
+    if (r.statusCode == 404) return null;
+    if (r.statusCode != 200) throw 'HTTP ${r.statusCode}';
+    final j = jsonDecode(body) as Map<String, dynamic>;
+    return (tag: j['tag_name'] as String, url: j['html_url'] as String);
+  } finally {
+    c.close();
+  }
+}
+
+/// The release to offer at launch: null when this one is the latest or GitHub cannot be asked,
+/// such as offline.
+Future<Release?> newerRelease() async {
+  try {
+    final r = await latestRelease();
+    return r != null && isNewer(r.tag, appVersion) ? r : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 class UpdatePage extends StatefulWidget {
   const UpdatePage({super.key});
 
@@ -905,31 +939,20 @@ class _UpdatePageState extends State<UpdatePage> {
       _status = null;
       _url = null;
     });
-    final c = HttpClient()..userAgent = 'Motive';
     try {
-      final r = await (await c.getUrl(
-        Uri.parse('https://api.github.com/repos/$_repo/releases/latest'),
-      )).close();
-      final body = await r.transform(utf8.decoder).join();
-      if (r.statusCode == 404) {
+      final r = await latestRelease();
+      if (r == null) {
         _status = tr('There is no public release yet.');
-      } else if (r.statusCode != 200) {
-        throw 'HTTP ${r.statusCode}';
+      } else if (isNewer(r.tag, appVersion)) {
+        _status = '${r.tag} ✓';
+        _url = r.url;
       } else {
-        final j = jsonDecode(body) as Map<String, dynamic>;
-        final tag = j['tag_name'] as String? ?? '';
-        if (isNewer(tag, appVersion)) {
-          _status = '$tag ✓';
-          _url = j['html_url'] as String?;
-        } else {
-          _status = tr('Motive is up to date.');
-        }
+        _status = tr('Motive is up to date.');
       }
     } catch (e) {
       logError('Update check: $e');
       _status = '✗ $e';
     } finally {
-      c.close();
       if (mounted) setState(() => _checking = false);
     }
   }

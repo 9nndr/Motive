@@ -128,6 +128,7 @@ class ProjectsPage extends StatefulWidget {
     this.opener = openEditor,
     this.thumbnailer,
     this.mediaPicker = pickMedia,
+    this.updates,
   });
 
   final ProjectSource source;
@@ -138,6 +139,9 @@ class ProjectsPage extends StatefulWidget {
 
   /// Compress Video's picker.
   final MediaPicker mediaPicker;
+
+  /// Asks at launch for a newer release, to offer it; null asks nothing.
+  final Future<Release?> Function()? updates;
 
   @override
   State<ProjectsPage> createState() => _ProjectsPageState();
@@ -176,6 +180,27 @@ class _ProjectsPageState extends State<ProjectsPage> {
     super.initState();
     _sortByName.ready.then((_) => mounted ? setState(() {}) : null);
     _list();
+    widget.updates?.call().then(_offerUpdate).ignore();
+  }
+
+  Future<void> _offerUpdate(Release? r) async {
+    // Not over a project opened meanwhile; the next launch asks again.
+    if (r == null || !mounted || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    if (!await _confirm(
+      tr('Update available'),
+      '${tr('New version')}: ${r.tag}\n${tr('This version')}: $appVersion',
+      'OPEN GITHUB',
+      cancel: 'LATER',
+    )) {
+      return;
+    }
+    try {
+      await openUrl(r.url);
+    } catch (e) {
+      _fail('Could not open ${r.url}: $e');
+    }
   }
 
   @override
@@ -556,7 +581,12 @@ class _ProjectsPageState extends State<ProjectsPage> {
     return '$verb ${es.length} $noun${es.length == 1 ? '' : 's'}';
   }
 
-  Future<bool> _confirm(String title, String message, String action) async =>
+  Future<bool> _confirm(
+    String title,
+    String message,
+    String action, {
+    String cancel = 'CANCEL',
+  }) async =>
       await showDialog<bool>(
         context: context,
         builder: (c) => AlertDialog(
@@ -573,7 +603,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
             style: const TextStyle(fontSize: 16, color: Color(0x8a000000)),
           ),
           actions: [
-            for (final (label, value) in [('CANCEL', false), (action, true)])
+            for (final (label, value) in [(cancel, false), (action, true)])
               TextButton(
                 onPressed: () => Navigator.of(c).pop(value),
                 style: TextButton.styleFrom(foregroundColor: _H.radio),

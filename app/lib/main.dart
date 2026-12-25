@@ -14,7 +14,8 @@ import 'core/project_source.dart';
 import 'core/project_store.dart';
 import 'am_home.dart';
 import 'editor_page.dart';
-import 'motive_settings.dart' show installErrorLog, loadLanguage, appIndonesian;
+import 'motive_settings.dart'
+    show Release, appIndonesian, installErrorLog, loadLanguage, newerRelease;
 
 export 'am_home.dart'
     show
@@ -37,6 +38,7 @@ void main() {
       inspector: inspectInBackground,
       store: DiskProjectStore.open(),
       thumbnailer: renderThumbnail,
+      updates: newerRelease,
     ),
   );
   clearStaleCache().ignore();
@@ -98,6 +100,7 @@ class MotiveApp extends StatelessWidget {
     required this.store,
     this.opener = openEditor,
     this.thumbnailer,
+    this.updates,
   });
 
   final ProjectSource source;
@@ -107,6 +110,9 @@ class MotiveApp extends StatelessWidget {
 
   /// Draws project card thumbnails; without one the cards show a plain square.
   final Thumbnailer? thumbnailer;
+
+  /// See [ProjectsPage.updates].
+  final Future<Release?> Function()? updates;
 
   @override
   Widget build(BuildContext context) {
@@ -145,6 +151,7 @@ class MotiveApp extends StatelessWidget {
           store: store,
           opener: opener,
           thumbnailer: thumbnailer,
+          updates: updates,
         ),
       ),
     );

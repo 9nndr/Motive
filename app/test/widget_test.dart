@@ -11,6 +11,7 @@ import 'package:motive/core/project_store.dart';
 import 'package:motive/core/am_render.dart';
 import 'package:motive/editor_page.dart';
 import 'package:motive/main.dart';
+import 'package:motive/motive_settings.dart' show Release;
 import 'package:motive/new_project.dart';
 import 'package:motive/video_tool_page.dart';
 
@@ -560,6 +561,30 @@ void main() {
     await t.tap(find.widgetWithText(FilledButton, 'Import'));
     await t.pumpAndSettle();
     expect(store.projects, hasLength(1), reason: 'the template only');
+  });
+
+  testWidgets('offers a newer release at launch, and Later closes it', (
+    t,
+  ) async {
+    MotiveApp app(Release? r) => MotiveApp(
+      key: UniqueKey(),
+      source: FakeSource(() async => null),
+      inspector: (b) async => sample(b),
+      store: Future.value(MemoryStore()),
+      opener: noGpu,
+      updates: () async => r,
+    );
+    await t.pumpWidget(app(null));
+    await t.pumpAndSettle();
+    expect(find.text('Update available'), findsNothing);
+
+    await t.pumpWidget(app((tag: 'v9.0.0', url: 'https://example.com')));
+    await t.pumpAndSettle();
+    expect(find.textContaining('v9.0.0'), findsOneWidget);
+    expect(find.text('OPEN GITHUB'), findsOneWidget);
+    await t.tap(find.text('LATER'));
+    await t.pumpAndSettle();
+    expect(find.text('Update available'), findsNothing);
   });
 
   test('turns share pages into download links and refuses AM share links', () {
