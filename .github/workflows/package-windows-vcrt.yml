@@ -1,6 +1,8 @@
 name: Package Windows build with app-local VC++ runtime
 
 on:
+  push:
+    branches: [ci/win-package]
   workflow_dispatch:
 
 permissions:
