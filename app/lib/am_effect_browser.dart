@@ -1255,6 +1255,7 @@ class _SearchState extends State<_Search> {
       final t = _text.toLowerCase();
       return e.name.toLowerCase().contains(t) ||
           arEffect(e.name).contains(_text) ||
+          arEffect(e.desc).contains(_text) ||
           e.desc.toLowerCase().contains(t);
     }
 
@@ -1464,7 +1465,7 @@ class _SearchState extends State<_Search> {
                                           const SizedBox(height: 3),
                                           Expanded(
                                             child: Text.rich(
-                                              _lit(e.desc, 11, AmColors.w1),
+                                              _lit(arEffect(e.desc), 11, AmColors.w1),
                                               maxLines: 3,
                                               overflow: TextOverflow.ellipsis,
                                             ),
@@ -1720,7 +1721,7 @@ class _Card extends StatelessWidget {
                                           ),
                                           Flexible(
                                             child: Text(
-                                              e.desc,
+                                              arEffect(e.desc),
                                               maxLines: 10,
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
