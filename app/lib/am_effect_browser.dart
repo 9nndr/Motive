@@ -852,7 +852,7 @@ class _RecommendStripState extends State<_RecommendStrip> {
                           Expanded(
                             child: Center(
                               child: Text(
-                                e.name,
+                                arEffect(e.name),
                                 maxLines: 2,
                                 textAlign: TextAlign.center,
                                 overflow: TextOverflow.clip,
@@ -950,7 +950,7 @@ class _RecentFavState extends State<_RecentFav> {
                                   Expanded(
                                     child: Center(
                                       child: Text(
-                                        e.name,
+                                        arEffect(e.name),
                                         maxLines: 2,
                                         textAlign: TextAlign.center,
                                         style: const TextStyle(
@@ -1084,7 +1084,7 @@ class _SubList extends StatelessWidget {
                                     SizedBox(
                                       width: 80,
                                       child: Text(
-                                        e.name,
+                                        arEffect(e.name),
                                         maxLines: 2,
                                         textAlign: TextAlign.center,
                                         overflow: TextOverflow.ellipsis,
@@ -1253,6 +1253,7 @@ class _SearchState extends State<_Search> {
     bool hit(_Fx e) {
       final t = _text.toLowerCase();
       return e.name.toLowerCase().contains(t) ||
+          arEffect(e.name).contains(_text) ||
           e.desc.toLowerCase().contains(t);
     }
 
@@ -1451,7 +1452,7 @@ class _SearchState extends State<_Search> {
                                         children: [
                                           Text.rich(
                                             _lit(
-                                              e.name,
+                                              arEffect(e.name),
                                               sp.scale(17),
                                               AmColors.w1,
                                               first: true,
@@ -1692,7 +1693,7 @@ class _Card extends StatelessWidget {
                                         children: [
                                           Text.rich(
                                             TextSpan(
-                                              text: e.name,
+                                              text: arEffect(e.name),
                                               children: [
                                                 if (e.premium)
                                                   const WidgetSpan(
