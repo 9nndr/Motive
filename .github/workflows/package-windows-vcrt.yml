@@ -30,17 +30,19 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Invoke-WebRequest -Uri 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile C:\work\vc_redist.x64.exe
           "vc_redist.x64.exe sha256: " + (Get-FileHash C:\work\vc_redist.x64.exe -Algorithm SHA256).Hash
-          $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
-          if (-not (Test-Path $sevenZip)) { throw 'no 7z on runner' }
-          & $sevenZip x C:\work\vc_redist.x64.exe -oC:\work\vc -y | Out-String
-          "--- bundle contents ---"
-          Get-ChildItem C:\work\vc | Select-Object Name,Length | Format-Table -AutoSize | Out-String -Width 200
-          foreach ($msi in Get-ChildItem C:\work\vc -Filter *.msi) {
+          "--- laying out the official package ---"
+          $p = Start-Process C:\work\vc_redist.x64.exe -Wait -PassThru -ArgumentList '/layout', 'C:\work\vc_layout', '/quiet', '/norestart'
+          "layout exit code: " + $p.ExitCode
+          Get-ChildItem -Recurse C:\work\vc_layout -Include *.msi,*.cab | Select-Object FullName,Length | Format-Table -AutoSize | Out-String -Width 200
+          "--- extracting the payload with an administrative install ---"
+          New-Item -ItemType Directory -Force C:\work\crt | Out-Null
+          foreach ($msi in Get-ChildItem -Recurse C:\work\vc_layout -Filter *.msi) {
             $dest = 'C:\work\crt\' + $msi.BaseName
-            Start-Process msiexec -Wait -ArgumentList '/a', $msi.FullName, '/qn', "TARGETDIR=$dest"
+            $q = Start-Process msiexec -Wait -PassThru -ArgumentList '/a', ('"' + $msi.FullName + '"'), '/qn', ('TARGETDIR=' + $dest)
+            "  {0}: exit {1}" -f $msi.Name, $q.ExitCode
           }
           "--- runtime dlls found in the official package ---"
-          Get-ChildItem -Recurse C:\work\crt -Filter *.dll | Select-Object FullName,Length,VersionInfo | Format-List | Out-String -Width 200
+          Get-ChildItem -Recurse C:\work\crt -Filter *.dll | Select-Object FullName,Length | Format-Table -AutoSize | Out-String -Width 200
 
       - name: Copy the runtime beside the app and prove the app starts
         shell: pwsh
