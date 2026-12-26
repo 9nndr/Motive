@@ -11,6 +11,7 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaPlayer
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.util.Size
@@ -103,17 +104,21 @@ class MainActivity : FlutterActivity() {
                     android.widget.Toast.makeText(this, call.arguments as String, android.widget.Toast.LENGTH_SHORT).show()
                     result.success(null)
                 }
-                "saveMedia" -> runCatching {
-                    saveMedia(call.argument<String>("path")!!, call.argument<String>("name")!!, call.argument<String>("mime")!!)
+                "saveMedia" -> withWrite {
+                    runCatching {
+                        saveMedia(call.argument<String>("path")!!, call.argument<String>("name")!!, call.argument<String>("mime")!!)
+                    }
+                        .onSuccess { result.success(it) }
+                        .onFailure { result.error("save", it.message, null) }
                 }
-                    .onSuccess { result.success(it) }
-                    .onFailure { result.error("save", it.message, null) }
                 "galleryCopy" -> {
                     val path = call.argument<String>("path")!!
                     val mime = call.argument<String>("mime")!!
-                    io.execute {
-                        val r = runCatching { galleryCopy(path, mime) }
-                        main.post { r.fold({ result.success(it) }, { result.error("gallery", it.message, null) }) }
+                    withWrite {
+                        io.execute {
+                            val r = runCatching { galleryCopy(path, mime) }
+                            main.post { r.fold({ result.success(it) }, { result.error("gallery", it.message, null) }) }
+                        }
                     }
                 }
                 // Compress Video keeps a video's own frame rate.
@@ -189,9 +194,8 @@ class MainActivity : FlutterActivity() {
 
     /// Copies an exported video into Movies/Motive, an image into Pictures/Motive or a sound into
     /// Music/Motive, and returns its content URI.
-    // shortcut: needs Android 10 (RELATIVE_PATH); older phones would need WRITE_EXTERNAL_STORAGE.
     private fun saveMedia(path: String, name: String, mime: String): String {
-        check(Build.VERSION.SDK_INT >= 29) { "saving to the gallery needs Android 10" }
+        if (Build.VERSION.SDK_INT < 29) return saveFile(path, name, mime)
         // Images and video go to the gallery; anything else (an image sequence ZIP) to Download.
         val (folder, collection) = when {
             mime.startsWith("image/") -> "Pictures/Motive" to MediaStore.Images.Media.EXTERNAL_CONTENT_URI
@@ -214,6 +218,37 @@ class MainActivity : FlutterActivity() {
             throw e
         }
         return uri.toString()
+    }
+
+    /// `saveMedia` before Android 10, which has no RELATIVE_PATH: a plain file in the same folder,
+    /// then listed in the gallery. Needs WRITE_EXTERNAL_STORAGE (`withWrite`).
+    @Suppress("DEPRECATION")
+    private fun saveFile(path: String, name: String, mime: String): String {
+        val (folder, collection) = when {
+            mime.startsWith("image/") -> "Pictures/Motive" to MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            mime.startsWith("video/") -> "Movies/Motive" to MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            mime.startsWith("audio/") -> "Music/Motive" to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            else -> "Download/Motive" to null
+        }
+        val dir = File(Environment.getExternalStorageDirectory(), folder).apply { mkdirs() }
+        // Never over an earlier save: "name (1).mp4", as Android 10 names them itself.
+        val asked = File(name)
+        val file = generateSequence(0) { it + 1 }
+            .map { File(dir, if (it == 0) name else "${asked.nameWithoutExtension} ($it).${asked.extension}") }
+            .first { !it.exists() }
+        try {
+            File(path).copyTo(file)
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DATA, file.path)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.SIZE, file.length())
+        }
+        return (collection?.let { contentResolver.insert(it, values) } ?: Uri.fromFile(file)).toString()
     }
 
     /// A gallery copy of a project's media file for AM, reused while one of the same name and size
@@ -282,14 +317,19 @@ class MainActivity : FlutterActivity() {
     private fun withPermission(then: () -> Unit) {
         val wanted = if (Build.VERSION.SDK_INT >= 33) {
             arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO)
-        } else {
+        } else if (Build.VERSION.SDK_INT >= 29) {
             arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
         val missing = wanted.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) return then()
         afterPermission = then
         requestPermissions(missing.toTypedArray(), 1)
     }
+
+    /// Before Android 10 saving to the shared folders needs the storage permission.
+    private fun withWrite(then: () -> Unit) = if (Build.VERSION.SDK_INT >= 29) then() else withPermission(then)
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
@@ -309,18 +349,22 @@ class MainActivity : FlutterActivity() {
                 MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO,
             )
         }
-        // The audio table has no media_type column (MediaStore refuses unknown columns).
+        // The audio table has no media_type column (MediaStore refuses unknown columns), and before
+        // Android 10 none of a picture's columns either.
+        val picture = !audio || Build.VERSION.SDK_INT >= 29
         val cols = listOfNotNull(
-            MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE,
-            MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, "duration",
+            MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE, "duration",
             if (audio) null else MediaStore.Files.FileColumns.MEDIA_TYPE,
-            if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.ORIENTATION else null,
+            if (picture) MediaStore.MediaColumns.WIDTH else null,
+            if (picture) MediaStore.MediaColumns.HEIGHT else null,
+            if (picture) MediaStore.MediaColumns.ORIENTATION else null,
         ).toTypedArray()
         val where = kinds?.let { "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (${it.joinToString()})" }
         contentResolver.query(base, cols, where, null, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { c ->
+            fun int(column: String) = c.getColumnIndex(column).takeIf { it >= 0 }?.let { c.getInt(it) } ?: 0
             while (c.moveToNext() && out.size < 300) {
                 val id = c.getLong(0)
-                val type = if (audio) 0 else c.getInt(6)
+                val type = int(MediaStore.Files.FileColumns.MEDIA_TYPE)
                 val uri = when {
                     audio -> android.content.ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
                     type == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ->
@@ -329,22 +373,32 @@ class MainActivity : FlutterActivity() {
                 }
                 // A turned picture's stored size may or may not be swapped: sent as unknown, so
                 // the app measures it.
-                val turn = c.getColumnIndex(MediaStore.MediaColumns.ORIENTATION).takeIf { it >= 0 }?.let { c.getInt(it) } ?: 0
-                val known = turn % 180 == 0
+                val known = int(MediaStore.MediaColumns.ORIENTATION) % 180 == 0
                 out.add(mapOf(
                     "uri" to uri.toString(), "name" to (c.getString(1) ?: "media"), "mime" to c.getString(2),
-                    "width" to (if (known) c.getInt(3) else 0), "height" to (if (known) c.getInt(4) else 0),
-                    "duration" to c.getLong(5),
+                    "width" to (if (known) int(MediaStore.MediaColumns.WIDTH) else 0),
+                    "height" to (if (known) int(MediaStore.MediaColumns.HEIGHT) else 0),
+                    "duration" to c.getLong(3),
                 ))
             }
         }
         return out
     }
 
-    /** A square-ish JPEG thumbnail of a MediaStore item, or null (Android 9 and older). */
+    /** A JPEG thumbnail of a MediaStore item, or null when the phone gives none. */
+    @Suppress("DEPRECATION")
     private fun thumb(uri: String, size: Int): ByteArray? {
-        if (Build.VERSION.SDK_INT < 29) return null
-        val bmp = contentResolver.loadThumbnail(Uri.parse(uri), Size(size, size), null)
+        val item = Uri.parse(uri)
+        val bmp = if (Build.VERSION.SDK_INT >= 29) {
+            contentResolver.loadThumbnail(item, Size(size, size), null)
+        } else {
+            val id = android.content.ContentUris.parseId(item)
+            if (uri.startsWith(MediaStore.Video.Media.EXTERNAL_CONTENT_URI.toString())) {
+                MediaStore.Video.Thumbnails.getThumbnail(contentResolver, id, MediaStore.Video.Thumbnails.MINI_KIND, null)
+            } else {
+                MediaStore.Images.Thumbnails.getThumbnail(contentResolver, id, MediaStore.Images.Thumbnails.MINI_KIND, null)
+            }
+        } ?: return null
         return ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
     }
 

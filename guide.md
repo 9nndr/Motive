@@ -78,7 +78,8 @@ fail.
 2. If Play Protect warns about an unknown app, tap More details and then
    Install anyway.
 
-Saving exports to the gallery needs Android 10.
+On Android 9 and older, Android asks for storage access the first time you save
+an export.
 
 ## Mac
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Android 9 and older: the add menu lists sounds, photos and videos have
+  thumbnails, and exports can be saved to the gallery.
+- Android: when the GPU cannot draw straight to the screen, the preview uses a
+  slower way instead of staying empty, and the reason goes to the error log.
+
 ## 0.1.0
 
 The first release, for Android, iOS, Mac (Apple silicon) and Windows. The iOS
