@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'am_ui.dart';
+import 'ar_effects.dart';
 
 const _s6 = Color(0xff3b3f54),
     _s8 = AmColors.s8,
