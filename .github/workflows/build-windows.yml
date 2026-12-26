@@ -1,0 +1,66 @@
+name: Build Windows (baseline)
+
+on:
+  push:
+    branches: [ci/win-package]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER: 3.44.0
+  RUST: 1.97.1
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Assets
+        shell: bash
+        run: tools/fetch_assets.sh
+      - name: Flutter and Rust
+        shell: bash
+        run: tools/ci_setup.sh x86_64-pc-windows-msvc
+      - name: Build the Windows app
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1
+      - name: What the binaries import
+        shell: pwsh
+        run: |
+          $app = "app\build\windows\x64\runner\Release"
+          Get-ChildItem $app -Filter *.exe | Select-Object Name,Length | Format-Table -AutoSize | Out-String -Width 200
+          foreach ($f in Get-ChildItem -Recurse $app -Include *.exe,*.dll) {
+            $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($f.FullName))
+            $crt = [regex]::Matches($text, '(?i)(vcruntime140[_0-9]*|msvcp140[_0-9a-z]*|concrt140|vccorlib140)\.dll') | ForEach-Object { $_.Value.ToLower() } | Sort-Object -Unique
+            if ($crt) { "{0}: {1}" -f $f.Name, ($crt -join ', ') } else { "{0}: none" -f $f.Name }
+          }
+      - name: Does it start
+        shell: pwsh
+        run: |
+          $exe = "app\build\windows\x64\runner\Release\motive.exe"
+          $p = Start-Process -FilePath (Resolve-Path $exe) -WorkingDirectory (Resolve-Path "app\build\windows\x64\runner\Release") -PassThru
+          Start-Sleep -Seconds 20
+          $p.Refresh()
+          if ($p.HasExited) { "PROOF-FAIL: exited " + $p.ExitCode } else { "PROOF: alive after 20s, pid " + $p.Id }
+          if (-not $p.HasExited) {
+            (Get-Process -Id $p.Id).Modules | Where-Object { $_.ModuleName -match '^(vcruntime|msvcp)' } | ForEach-Object { "PROOF: {0} from {1}" -f $_.ModuleName, $_.FileName }
+            Stop-Process -Id $p.Id -Force
+          }
+      - name: Installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=0.1.0" tools\windows_installer.iss
+          if ($LASTEXITCODE) { throw "installer failed" }
+          Get-ChildItem dist | Select-Object Name,Length | Format-Table -AutoSize | Out-String -Width 200
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-baseline
+          path: dist
+          if-no-files-found: error
