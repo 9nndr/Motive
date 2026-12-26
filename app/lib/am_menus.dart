@@ -33,14 +33,14 @@ class AmMenuItem {
 /// The Paste Style parts in AM's button order (Br.java), with their icons and the title the
 /// page shows when one is switched on.
 const pasteStyleParts = [
-  ('color_fill', 'ac_ic_colorfill', 'Paste Color & Fill'),
-  ('border_shadow', 'ac_ic_bordersh', 'Paste Border & Shadow'),
-  ('blending_opacity', 'ac_ic_blendop', 'Paste Blending & Opacity'),
-  ('transform', 'ac_ic_movetransform', 'Paste Move & Transform'),
-  ('text', 'ac_edit_text', 'Paste Text Style'),
-  ('volume', 'ac_ic_audio', 'Paste Volume'),
+  ('color_fill', 'ac_ic_colorfill', 'لصق اللون والتعبئة'),
+  ('border_shadow', 'ac_ic_bordersh', 'لصق الإطار والظل'),
+  ('blending_opacity', 'ac_ic_blendop', 'لصق الدمج والشفافية'),
+  ('transform', 'ac_ic_movetransform', 'لصق التحريك والتحويل'),
+  ('text', 'ac_edit_text', 'لصق نمط النص'),
+  ('volume', 'ac_ic_audio', 'لصق الصوت'),
   ('effects', 'ac_ic_effects', 'لصق المؤثرات'),
-  ('speed', 'ac_ic_speed', 'Paste Speed'),
+  ('speed', 'ac_ic_speed', 'لصق السرعة'),
 ];
 
 /// Which parts are switched on; kept between menus as AM's static enum keeps them.
@@ -128,7 +128,7 @@ class _AmMenuState extends State<_AmMenu> with SingleTickerProviderStateMixin {
     duration: const Duration(milliseconds: 250),
     reverseDuration: const Duration(milliseconds: 200),
   );
-  String _title = 'Paste Style';
+  String _title = 'لصق النمط';
   double _titleAlpha = 1;
   Timer? _titleTimer;
 
@@ -317,7 +317,7 @@ class _AmMenuState extends State<_AmMenu> with SingleTickerProviderStateMixin {
               TextButton(
                 onPressed: () => Navigator.of(context).pop(),
                 style: TextButton.styleFrom(foregroundColor: AmColors.w1),
-                child: const Text('CANCEL'),
+                child: const Text('إلغاء'),
               ),
               TextButton(
                 onPressed: () {
@@ -328,7 +328,7 @@ class _AmMenuState extends State<_AmMenu> with SingleTickerProviderStateMixin {
                   });
                 },
                 style: TextButton.styleFrom(foregroundColor: AmColors.w1),
-                child: const Text('PASTE'),
+                child: const Text('لصق'),
               ),
             ],
           ),
@@ -347,7 +347,7 @@ class _AmMenuState extends State<_AmMenu> with SingleTickerProviderStateMixin {
       _titleTimer = Timer(const Duration(milliseconds: 1000), () {
         if (mounted) {
           setState(() {
-            _title = 'Paste Style';
+            _title = 'لصق النمط';
             _titleAlpha = 1;
           });
         }

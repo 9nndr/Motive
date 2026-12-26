@@ -35,7 +35,7 @@ const amBlendCategories = <(String, List<(String, String, String)>)>[
       // shortcut: AM decrypts this id at run time; "hard-light" follows the other ids and the
       // effect's file name. Confirm from an AM project saved with Hard Light.
       ('hard-light', 'ضوء قوي', 'ac_mode_hard_light'),
-      ('soft-overlay', 'Soft Overlay', 'ac_mode_soft_overlay'),
+      ('soft-overlay', 'تراكب ناعم', 'ac_mode_soft_overlay'),
       ('vivid-light', 'ضوء زاهي', 'ac_mode_vivid_light'),
       ('linear-light', 'ضوء خطي', 'ac_mode_linear_light'),
       ('pin-light', 'ضوء مثبّت', 'ac_mode_pin_light'),

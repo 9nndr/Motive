@@ -540,7 +540,7 @@ class _VideoToolPageState extends State<VideoToolPage>
     final rows = <Widget>[
       if (_range case final r?)
         _Row(
-          label: tr('Part'),
+          label: tr('جزء'),
           value:
               '${_time(r.start)} - ${_time(r.end)} (${_time(r.end - r.start)})',
           child: SliderTheme(
@@ -700,7 +700,7 @@ class _VideoToolPageState extends State<VideoToolPage>
             children: [
               const Expanded(
                 child: Text(
-                  '30 fps',
+                  '30 إطار/ث',
                   style: TextStyle(fontSize: 17, color: AmColors.w1),
                 ),
               ),

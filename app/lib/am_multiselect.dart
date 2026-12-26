@@ -121,7 +121,7 @@ class AmSelectBar extends StatelessWidget {
                       width: 40,
                       child: _button(
                         'ic_multiselect_cue',
-                        'Align',
+                        'محاذاة',
                         () => onPage(true),
                         tint: _ink,
                       ),

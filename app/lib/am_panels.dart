@@ -79,7 +79,7 @@ class AmElementBar extends StatelessWidget {
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    layer.label.isEmpty ? '(Unnamed Layer)' : layer.label,
+                    layer.label.isEmpty ? '(طبقة بلا اسم)' : layer.label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -103,7 +103,7 @@ class AmElementBar extends StatelessWidget {
               PopupMenuItem(
                 value: id,
                 child: Text(
-                  label.isEmpty ? '(Unnamed Layer)' : label,
+                  label.isEmpty ? '(طبقة بلا اسم)' : label,
                   style: TextStyle(
                     color: id == (layer.parent ?? -1)
                         ? AmColors.y1
@@ -1141,16 +1141,13 @@ class AmEasingButton extends StatelessWidget {
                   style: TextStyle(color: AmColors.w1),
                 ),
                 content: const Text(
-                  'Before adjusting animation easing you must first create at '
-                  'least two keyframes.\n\nIf you already have keyframes on '
-                  'another property, select that property before adjusting '
-                  'easing.',
+                  'قبل ضبط تسارع الحركة يجب إنشاء مفتاحين على الأقل.\n\nوإذا كانت عندك مفاتيح على خاصية أخرى، اختر تلك الخاصية قبل ضبط التسارع.',
                   style: TextStyle(color: AmColors.w1),
                 ),
                 actions: [
                   TextButton(
                     onPressed: () => Navigator.of(c).pop(),
-                    child: const Text('OK'),
+                    child: const Text('حسناً'),
                   ),
                 ],
               ),

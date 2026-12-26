@@ -258,7 +258,7 @@ class _ExportResultPageState extends State<ExportResultPage> {
                           foregroundColor: AmColors.w1,
                           minimumSize: const Size(120, 57),
                         ),
-                        child: const Text('CLOSE'),
+                        child: const Text('إغلاق'),
                       ),
                     ],
                   ),
@@ -559,8 +559,7 @@ class AmExportProgress extends StatelessWidget {
                 SizedBox(width: 5),
                 Flexible(
                   child: Text(
-                    'Please do not leave Motive or lock your screen while '
-                    'export is in progress.',
+                    'لا تخرج من Motive أو تقفل الشاشة أثناء التصدير.',
                     style: TextStyle(fontSize: 12, color: AmColors.w1),
                   ),
                 ),
@@ -593,9 +592,9 @@ class AmTimeLeft {
     if (!show) return null;
     final m = remain ~/ 60000;
     return m < 1
-        ? '<1 minute left'
+        ? 'باقي أقل من دقيقة'
         : m == 1
-        ? '1 minute left'
+        ? 'باقي دقيقة'
         : '$m minutes left';
   }
 }

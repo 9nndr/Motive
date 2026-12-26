@@ -44,7 +44,7 @@ class RenderedVideoController extends VideoPlayerController {
   Future<void> initialize() async {
     final (:width, :height, :ms) = await probeMediaFile(file.path);
     if (width <= 0 || height <= 0 || ms == null || ms <= 0) {
-      throw 'could not read its size and length';
+      throw 'تعذّرت قراءة حجمه ومدته';
     }
     final xml = newProjectXml(
       title: '',

@@ -102,7 +102,7 @@ class _Entry {
   /// The title as AM shows it; "(No Title)" when blank (2.6).
   String get title {
     final t = inspection?.scene.title ?? '';
-    return t.trim().isEmpty ? '(No Title)' : t;
+    return t.trim().isEmpty ? '(بلا عنوان)' : t;
   }
 }
 
@@ -666,8 +666,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
         ),
         content: versions.isEmpty
             ? Text(
-                'No earlier versions yet. While you edit, Motive keeps one '
-                'every ${versionEvery.inMinutes} minutes, up to $versionsKept.',
+                'لا توجد إصدارات أقدم بعد. أثناء التعديل يحفظ Motive نسخة كل ${versionEvery.inMinutes} دقيقة، حتى $versionsKept.',
                 style: const TextStyle(fontSize: 16, color: dim),
               )
             : SizedBox(
@@ -1359,7 +1358,7 @@ class _TopBar extends StatelessWidget {
         SizedBox.square(
           dimension: 50,
           child: IconButton(
-            tooltip: 'Menu',
+            tooltip: 'القائمة',
             onPressed: onMenu,
             icon: const AmIcon(
               'ac_ic_hamburger_menu',
@@ -1394,7 +1393,7 @@ class _SelectionHeader extends StatelessWidget {
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
     child: Row(
       children: [
-        Text('$count selected', style: _sg(18, _b, 24)),
+        Text('$count محدد', style: _sg(18, _b, 24)),
         const Spacer(),
         InkWell(
           onTap: onCancel,
@@ -2049,7 +2048,7 @@ class _EmptyState extends StatelessWidget {
                 text: 'Unleash your imagination,\n',
                 children: [
                   TextSpan(
-                    text: elements ? 'create an element' : 'create a project',
+                    text: elements ? 'إنشاء عنصر' : 'إنشاء مشروع',
                     style: const TextStyle(fontWeight: _b),
                   ),
                 ],
@@ -2783,8 +2782,7 @@ class _ImportDialogState extends State<_ImportDialog> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Paste a link to a project package (.amproj) or an XML export, or choose a '
-          'file on this phone.',
+          'الصق رابط حزمة مشروع (.amproj) أو ملف XML مُصدَّر، أو اختر ملفاً على هذا الجهاز.',
           style: _sg(14, _r, 19, color: _H.detailText),
         ),
         const SizedBox(height: 12),
@@ -2807,7 +2805,7 @@ class _ImportDialogState extends State<_ImportDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.of(context).pop(_ImportDialog.file),
-        child: const Text('Choose File'),
+        child: const Text('اختر ملفاً'),
       ),
       TextButton(
         onPressed: () => Navigator.of(context).pop(),

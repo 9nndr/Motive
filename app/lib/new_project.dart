@@ -239,9 +239,9 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                     ),
                   ),
                   row(
-                    const Text('Background', style: label),
+                    const Text('الخلفية', style: label),
                     _Dropdown<String>(
-                      label: 'Background',
+                      label: 'الخلفية',
                       value: _background,
                       items: {for (final b in newProjectBackgrounds.keys) b: b},
                       swatch: (b) => Color(
@@ -266,7 +266,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                           fontSize: 17,
                         ),
                       ),
-                      child: const Text('CREATE PROJECT'),
+                      child: const Text('إنشاء مشروع'),
                     ),
                   ),
                   const SizedBox(height: 36),
@@ -631,7 +631,7 @@ class _AmProjectSettingsState extends State<AmProjectSettings> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(c).pop(),
-            child: const Text('OK'),
+            child: const Text('حسناً'),
           ),
         ],
       ),
@@ -881,9 +881,9 @@ class _AmProjectSettingsState extends State<AmProjectSettings> {
                           ),
                         ),
                         _row(
-                          'Background',
+                          'الخلفية',
                           _spinner(
-                            'Background',
+                            'الخلفية',
                             bgIndex < 0
                                 ? '#${s.background.toUpperCase()}'
                                 : backgrounds[bgIndex].key,

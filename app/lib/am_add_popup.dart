@@ -541,7 +541,7 @@ class _AmAddPopupState extends State<AmAddPopup> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 obj('ic_camera_outline', 'كاميرا', widget.onCamera, 71),
-                obj('ic_null', 'Null', widget.onNull, 71),
+                obj('ic_null', 'فراغ', widget.onNull, 71),
               ],
             ),
             obj('ic_empty_group', 'مجموعة فارغة', widget.onEmptyGroup, 64),

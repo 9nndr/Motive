@@ -195,8 +195,7 @@ class FilePickerSource implements ProjectSource {
         if (tmp.existsSync()) await tmp.delete();
       }
       throw LinkFailure(
-        'The link leads to a web page, not to an .xml or .amproj file. Use a direct '
-        'download link.',
+        'الرابط يؤدي إلى صفحة ويب، لا إلى ملف .xml أو .amproj. استخدم رابط تنزيل مباشر.',
       );
     } on SocketException catch (e) {
       throw LinkFailure('Could not reach ${uri.host}: ${e.message}');

@@ -646,9 +646,9 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
   Future<void> _frozen() => _alert(
     'الفيديو مجمّد',
     '''
-The last frame of your video was frozen because the video was too short.
-Replace with a longer video for best results.''',
-    [('OK', null)],
+تم تجميد آخر إطار في الفيديو لأن الفيديو قصير جداً.
+استخدم فيديو أطول للحصول على أفضل نتيجة.''',
+    [('حسناً', null)],
   );
 
   static const _stay =
@@ -661,7 +661,7 @@ Replace with a longer video for best results.''',
     if (_busy) return;
     if (_tapped) {
       final leave = await _alert(
-        'Leaving the editor',
+        'مغادرة المحرر',
         'If you exit now, you’ll lose any progress made so far.\n\n$_stay',
         [('خروج', true), ('متابعة التعديل', false)],
       );
@@ -681,7 +681,7 @@ Replace with a longer video for best results.''',
       final go = await _alert(
         'خلصت استبدال الوسائط؟',
         'Once you continue, you won’t be able to go back.\n\n$_stay',
-        [('البقاء في محرر القوالب', false), ('Continue to Timeline', true)],
+        [('البقاء في محرر القوالب', false), ('الانتقال إلى التايم لاين', true)],
         stacked: true,
       );
       if (go != true || !mounted) return;

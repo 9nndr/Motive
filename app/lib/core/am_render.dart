@@ -1199,8 +1199,7 @@ Future<String> _extractAmAssets() async {
       .toList();
   if (keys.isEmpty) {
     throw RenderFailure(
-      'The app was built without Alight Motion assets '
-      '(run tools/build_android_core.sh).',
+      'تم بناء التطبيق بدون أصول Alight Motion (شغّل tools/build_android_core.sh).',
     );
   }
   // The file count alone misses a file whose content changed, such as strings.json.

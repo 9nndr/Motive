@@ -72,12 +72,12 @@ String _size(int bytes) => bytes >= 1 << 20
 
 const _kindNames = {
   'shape': 'shapes',
-  'media': 'photos and videos',
+  'media': 'الصور والفيديوهات',
   'text': 'text',
   'audio': 'audio',
   'group': 'groups',
   'drawing': 'drawings',
-  'null': 'null objects',
+  'null': 'كائنات فارغة',
   'camera': 'cameras',
 };
 
@@ -120,7 +120,7 @@ Future<void> showProjectStats(
             const SizedBox(height: 10),
             Text(s.layers == 1 ? '1 layer' : '${s.layers} layers', style: head),
             if (s.layers > 0) Text(kinds(), style: body),
-            if (s.hidden > 0) Text('${s.hidden} hidden', style: body),
+            if (s.hidden > 0) Text('${s.hidden} مخفي', style: body),
             const SizedBox(height: 10),
             Text(
               '${s.effects == 1 ? '1 effect' : '${s.effects} effects'}, '
@@ -134,7 +134,7 @@ Future<void> showProjectStats(
               const Text('أكثر المؤثرات', style: head),
               for (final (l, n) in s.heaviest)
                 Text(
-                  '${l.label.isEmpty ? '(Unnamed Layer)' : l.label}: $n',
+                  '${l.label.isEmpty ? '(طبقة بلا اسم)' : l.label}: $n',
                   style: body,
                 ),
             ],

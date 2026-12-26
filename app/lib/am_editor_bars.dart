@@ -60,7 +60,7 @@ class AmNavBar extends StatelessWidget {
     required this.onShare,
     this.onRename,
     this.titleScaler = TextScaler.noScaling,
-    this.exitTooltip = 'Back to projects',
+    this.exitTooltip = 'رجوع للمشاريع',
   });
 
   final String title, exitTooltip;
@@ -90,7 +90,7 @@ class AmNavBar extends StatelessWidget {
             child: onRename != null
                 ? _TitleField(title: title, onRename: onRename!)
                 : Text(
-                    title.isEmpty ? '(No Title)' : title,
+                    title.isEmpty ? '(بلا عنوان)' : title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -190,7 +190,7 @@ class _TitleFieldState extends State<_TitleField> {
                   decoration: const InputDecoration(
                     isCollapsed: true,
                     border: InputBorder.none,
-                    hintText: '(No Title)',
+                    hintText: '(بلا عنوان)',
                     hintStyle: TextStyle(fontSize: 14, color: AmColors.d2),
                   ),
                 ),

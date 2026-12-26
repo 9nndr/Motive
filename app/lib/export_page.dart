@@ -325,7 +325,7 @@ class _ExportPageState extends State<ExportPage> {
       case _Item.frame:
         return '';
       case _Item.xml:
-        return 'for workflow integrations';
+        return 'لتكاملات سير العمل';
       case _Item.package:
         // AM opens a package's media from the gallery copies (_galleryCopies).
         return Platform.isAndroid

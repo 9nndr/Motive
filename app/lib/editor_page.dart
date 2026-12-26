@@ -1454,7 +1454,7 @@ class _EditorPageState extends State<EditorPage>
       footer: (close) => Row(
         children: [
           if (c.closed)
-            button('ac_ic_path_close', 'Open path', () {
+            button('ac_ic_path_close', 'فتح المسار', () {
               // WLJ: on a segment with more than two knots, that segment becomes the gap.
               final shape = _epShape(l);
               final s = shape[ci];
@@ -1624,14 +1624,13 @@ class _EditorPageState extends State<EditorPage>
             style: TextStyle(color: AmColors.w1),
           ),
           content: const Text(
-            'Before adjusting animation easing you must first create at least two '
-            'keyframes.',
+            'قبل ضبط تسارع الحركة يجب إنشاء مفتاحين على الأقل.',
             style: TextStyle(color: AmColors.w1),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(d).pop(),
-              child: const Text('OK'),
+              child: const Text('حسناً'),
             ),
           ],
         ),
@@ -2581,7 +2580,7 @@ class _EditorPageState extends State<EditorPage>
   /// AM's previewToast over the top of the preview; with no preview yet, the plain toast.
   void _message(String text) {
     // The editor reports its failures as toasts that start so.
-    if (text.startsWith('Could not') || text.startsWith('Not ')) {
+    if (text.startsWith('تعذّر') || text.startsWith('Not ')) {
       logError('Editor: $text');
     }
     if (!mounted) return;
@@ -2659,7 +2658,7 @@ class _EditorPageState extends State<EditorPage>
     final items = <(String, Map<String, Object?>)>[
       if (group != null) ...[
         (
-          'Mark end of intro',
+          'تحديد نهاية المقدمة',
           {
             'op': 'set_retime_marks',
             'parent': _scope,
@@ -2668,7 +2667,7 @@ class _EditorPageState extends State<EditorPage>
           },
         ),
         (
-          'Mark start of outro',
+          'تحديد بداية الخاتمة',
           {
             'op': 'set_retime_marks',
             'parent': _scope,
@@ -3563,7 +3562,7 @@ class _EditorPageState extends State<EditorPage>
         AmMenuItem(
           n <= 1 ? 'ic_copy_style_layer' : 'ic_copy_layer',
           count('نسخ الطبقة', 'نسخ %d طبقات', n),
-          sub: n <= 1 ? '(including style)' : null,
+          sub: n <= 1 ? '(مع النمط)' : null,
           onTap: n == 0 ? null : () => _copyLayers(targets),
         ),
         AmMenuItem(
@@ -3573,7 +3572,7 @@ class _EditorPageState extends State<EditorPage>
         ),
         AmMenuItem(
           'ic_paste_style',
-          'Paste Style',
+          'لصق النمط',
           onTap: n > 0 && clip != null && _clipCount == 1
               ? () => pasteStyle({
                   for (final p in pasteStyleEnabled(_clipKind ?? ''))
@@ -3762,14 +3761,13 @@ class _EditorPageState extends State<EditorPage>
           builder: (c) => AlertDialog(
             title: const Text('خطوط مفقودة'),
             content: Text(
-              'This project uses fonts that are not installed in Motive or on your '
-              'device. Some text layers may render incorrectly.\n\nMissing Fonts:\n\n'
+              'هذا المشروع يستخدم خطوطاً غير مثبتة في Motive أو على جهازك. بعض طبقات النص قد تظهر بشكل خاطئ.\n\nالخطوط المفقودة:\n\n'
               '${missing.map((m) => '• $m').join('\n')}',
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(c).pop(),
-                child: const Text('OK'),
+                child: const Text('حسناً'),
               ),
             ],
           ),
@@ -4379,7 +4377,7 @@ class _EditorPageState extends State<EditorPage>
             ),
             TextButton(
               onPressed: () => Navigator.of(d).pop(true),
-              child: Text('All $count'),
+              child: Text('الكل $count'),
             ),
           ],
         ),
@@ -4999,7 +4997,7 @@ class _EditorPageState extends State<EditorPage>
                 RegExp(r'\.xml$', caseSensitive: false),
                 '',
               ),
-    exitTooltip: _scope.isEmpty ? 'Back to projects' : 'مغادرة المجموعة',
+    exitTooltip: _scope.isEmpty ? 'رجوع للمشاريع' : 'مغادرة المجموعة',
     onExit: () => _scope.isEmpty
         ? Navigator.of(context).maybePop()
         : setState(_leaveGroup),
@@ -6345,7 +6343,7 @@ class _EditorPageState extends State<EditorPage>
                   gap,
                   retime(
                     'ac_ic_retime_reduce_start',
-                    'Reduce start',
+                    'تقصير البداية',
                     inside,
                     false,
                     BorderRadius.zero,
@@ -6353,7 +6351,7 @@ class _EditorPageState extends State<EditorPage>
                   gap,
                   retime(
                     'ic_ac_ic_retime_reduce_end',
-                    'Reduce end',
+                    'تقصير النهاية',
                     inside,
                     true,
                     BorderRadius.zero,

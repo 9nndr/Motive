@@ -211,7 +211,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
     2: 'بزوائد',
     1: 'بدون زوائد',
     3: 'العرض',
-    4: 'Handwriting',
+    4: 'خط يد',
     5: 'ثابت العرض',
     110: 'مفضل',
     100: 'مستورد',
@@ -281,7 +281,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
     if (_cats.length == 1 && _language == 0) {
       return '${_catNames[_cats.single]} Fonts';
     }
-    return 'Fonts (Filtered)';
+    return 'الخطوط (مفلترة)';
   }
 
   Future<void> _pick(FontVariant v) async {
@@ -298,13 +298,12 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
         builder: (c) => AlertDialog(
           title: const Text('تعذّر تحميل الخط'),
           content: Text(
-            'The font you selected is not available. Please check your internet '
-            'connection.\n\n$e',
+            'الخط الذي اخترته غير متوفر. تحقق من اتصالك بالإنترنت.\n\n$e',
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(c).pop(),
-              child: const Text('OK'),
+              child: const Text('حسناً'),
             ),
           ],
         ),
@@ -344,13 +343,12 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
         builder: (c) => AlertDialog(
           title: const Text('فشل الاستيراد'),
           content: Text(
-            'This is not a font file, or is a font format that your operating '
-            'system does not support.\n\n${failed.join(', ')}',
+            'هذا ليس ملف خط، أو صيغة خط لا يدعمها نظامك.\n\n${failed.join(', ')}',
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(c).pop(),
-              child: const Text('OK'),
+              child: const Text('حسناً'),
             ),
           ],
         ),
@@ -377,7 +375,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
               ListTile(
                 leading: const AmIcon('ac_ic_import'),
                 title: const Text(
-                  'Import Fonts',
+                  'استيراد خطوط',
                   style: TextStyle(color: AmColors.w1),
                 ),
                 onTap: () {
@@ -514,7 +512,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
                       : list.isEmpty
                       ? const Center(
                           child: Text(
-                            'No fonts found',
+                            'لا خطوط موجودة',
                             style: TextStyle(color: AmColors.w1),
                           ),
                         )

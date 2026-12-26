@@ -1328,7 +1328,7 @@ class _AmColorPickerPageState extends State<AmColorPickerPage> {
                       ),
                       if (AmColorPickerPage.frames != null)
                         _tabButton(
-                          'From image',
+                          'من صورة',
                           false,
                           'ic_image_white_24dp',
                           _fromImage,
