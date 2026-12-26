@@ -48,6 +48,9 @@ in `render/`, both in Rust. The build scripts are in `tools/`, each with its
 requirements at the top. They need Alight Motion's effect and shape files,
 which are not in this repository.
 
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to set it up, report a bug or
+send a change.
+
 ## Release
 
 Pushing a version tag such as `v0.2.0` makes GitHub Actions build the APK, the
