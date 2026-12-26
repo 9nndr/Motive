@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'am_ui.dart';
 import 'core/am_render.dart';
 import 'media_import.dart';
+import 'motive_settings.dart' show logError;
 
 const _white = Color(0xffffffff);
 const _navy = Color(0xff1f2238);
@@ -226,7 +227,7 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
   // The editor's way to draw (EditorPage): on Android into a native surface, which the
   // viewer fills itself, else through images.
   static const _surface = MethodChannel('motive/surface');
-  final bool _direct = Platform.isAndroid;
+  bool _direct = Platform.isAndroid;
   int? _texture;
   (int, int)? _surfaceSize;
   Future<void>? _released;
@@ -311,15 +312,13 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
     _disposed = true;
     _ticker.dispose();
     _v.stop();
-    if (_direct) {
-      // Next opens the editor before this page closes: its surface and handler stay.
-      if (surfaceOwner == this) {
-        surfaceOwner = null;
-        _surface.setMethodCallHandler(null);
-      }
-      if (_texture != null) {
-        _released = _surface.invokeMethod<void>('release', _texture);
-      }
+    // Next opens the editor before this page closes: its surface and handler stay.
+    if (surfaceOwner == this) {
+      surfaceOwner = null;
+      _surface.setMethodCallHandler(null);
+    }
+    if (_texture != null) {
+      _released = _surface.invokeMethod<void>('release', _texture);
     }
     if (_inFlight == 0) _close();
     _frame?.dispose();
@@ -396,9 +395,13 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
               'width': w,
               'height': h,
             });
-            if (ok == true) _surfaceSize = (w, h);
+            _surfaceSize = ok == true ? (w, h) : null;
           }
           if (_disposed) break;
+          if (_surfaceSize == null) await _leaveWindow();
+          if (_disposed) break;
+        }
+        if (_direct) {
           await _call((v) => v.present(at, ahead: ahead));
         } else {
           final frame = await _call((v) => v.render(at, w: w, h: h));
@@ -426,6 +429,21 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
       if (next == null && ahead && !_playing) next = at;
     }
     _rendering = false;
+  }
+
+  /// The GPU refused the window (Android 9 on a PowerVR, issue 1): this page's frames come back
+  /// as images from now on, as on a desk. Slower, but they show.
+  Future<void> _leaveWindow() async {
+    try {
+      await _call((v) => v.present(_ms));
+    } catch (e) {
+      logError('Template editor: preview drawn as images: $e');
+    }
+    if (_disposed) return;
+    final id = _texture;
+    _texture = null;
+    _direct = false;
+    await (_released = _surface.invokeMethod<void>('release', id));
   }
 
   (int, int) _frameSize() {

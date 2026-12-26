@@ -607,7 +607,21 @@ impl Renderer {
     pub unsafe fn attach(&self, window: wgpu::rwh::RawWindowHandle, w: u32, h: u32) -> Result<(), String> {
         self.detach();
         // SAFETY: guaranteed by the caller.
+        // wgpu panics on an error no scope takes, and the reason would be lost.
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let r = unsafe { self.attach_inner(window, w, h) };
+        let refused = pollster::block_on(scope.pop());
+        let r = match refused {
+            Some(e) if r.is_ok() => {
+                self.detach();
+                Err(e.to_string())
+            }
+            _ => r,
+        };
+        let r = r.map_err(|e| {
+            let gpu = self.adapter.get_info();
+            format!("{e} ({:?}, {})", gpu.backend, gpu.name)
+        });
         *self.window_error.borrow_mut() = r.as_ref().err().cloned();
         r
     }

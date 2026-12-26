@@ -176,7 +176,7 @@ class _EditorPageState extends State<EditorPage>
   /// On Android the renderer draws straight into this texture (`MainActivity`), so no pixels
   /// come back through Dart; elsewhere frames come back as [_image].
   static const _surface = MethodChannel('motive/surface');
-  final bool _direct = Platform.isAndroid;
+  bool _direct = Platform.isAndroid;
   int? _texture;
   (int, int)? _surfaceSize;
   bool _presented = false;
@@ -563,10 +563,13 @@ class _EditorPageState extends State<EditorPage>
               'width': w,
               'height': h,
             });
-            // When it did not take it, present says why.
-            if (ok == true) _surfaceSize = (w, h);
+            _surfaceSize = ok == true ? (w, h) : null;
           }
           if (_disposed) break;
+          if (_surfaceSize == null) await _leaveWindow();
+          if (_disposed) break;
+        }
+        if (_direct) {
           skipped = await _call((v) => v.present(at, ahead: ahead));
         } else {
           final frame = await _call((v) => v.render(at, w: w, h: h));
@@ -611,6 +614,21 @@ class _EditorPageState extends State<EditorPage>
       if (next == null && ahead && !_playing) next = at;
     }
     _rendering = false;
+  }
+
+  /// The GPU refused the window (Android 9 on a PowerVR, issue 1): this page's frames come back
+  /// as images from now on, as on a desk. Slower, but they show.
+  Future<void> _leaveWindow() async {
+    try {
+      await _call((v) => v.present(_ms));
+    } catch (e) {
+      logError('Editor: preview drawn as images: $e');
+    }
+    if (_disposed) return;
+    final id = _texture;
+    _texture = null;
+    _direct = false;
+    await (_released = _surface.invokeMethod<void>('release', id));
   }
 
   (int, int) _frameSize(Viewer v) {
