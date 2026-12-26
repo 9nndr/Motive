@@ -139,7 +139,7 @@ class FilePickerSource implements ProjectSource {
         final page = to == null ? null : uri.resolveUri(to);
         if (page == null || !page.path.startsWith('/am/share')) {
           throw LinkFailure(
-            'This Alight Motion link does not lead to a shared project.',
+            'رابط Alight Motion هذا لا يؤدي إلى مشروع مشترك.',
           );
         }
         uri = directLink(page.toString());
@@ -149,7 +149,7 @@ class FilePickerSource implements ProjectSource {
         throw LinkFailure('The link answered HTTP ${r.statusCode}.');
       }
       if (r.contentLength > maxPackageBytes) {
-        throw LinkFailure('The file is larger than 2 GB.');
+        throw LinkFailure('الملف أكبر من 2 جيجابايت.');
       }
       // To a file, not memory: a package can be large.
       final tmp = File(
@@ -165,7 +165,7 @@ class FilePickerSource implements ProjectSource {
             got += chunk.length;
             onProgress?.call(got, total);
             if (got > maxPackageBytes) {
-              throw LinkFailure('The file is larger than 2 GB.');
+              throw LinkFailure('الملف أكبر من 2 جيجابايت.');
             }
             sink.add(chunk);
           }

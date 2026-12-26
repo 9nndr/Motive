@@ -111,9 +111,9 @@ enum _Tab { home, tools }
 
 /// The Projects tab's sub tabs in AM's order (2.3), with their list titles.
 enum _Kind {
-  project('Projects', 'Your projects'),
-  template('Templates', 'Your templates'),
-  element('Elements', 'Your elements');
+  project('المشاريع', 'مشاريعك'),
+  template('القوالب', 'قوالبك'),
+  element('العناصر', 'عناصرك');
 
   const _Kind(this.chip, this.title);
   final String chip, title;
@@ -189,8 +189,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
       return;
     }
     if (!await _confirm(
-      tr('Update available'),
-      '${tr('New version')}: ${r.tag}\n${tr('This version')}: $appVersion',
+      tr('يوجد تحديث'),
+      '${tr('إصدار جديد')}: ${r.tag}\n${tr('هذا الإصدار')}: $appVersion',
       'OPEN GITHUB',
       cancel: 'LATER',
     )) {
@@ -305,7 +305,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       );
     }
     setState(() {
-      _busy = 'Downloading…';
+      _busy = 'جارٍ التنزيل…';
       _failure = null;
       _download = (0, null);
     });
@@ -618,7 +618,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     final es = _targets();
     setState(() => _menuFor = null);
     if (es.isEmpty ||
-        !await _confirm(_count('Delete', es), _titles(es), 'DELETE')) {
+        !await _confirm(_count('حذف', es), _titles(es), 'DELETE')) {
       return;
     }
     final store = await widget.store;
@@ -661,7 +661,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
         title: Text(
-          tr('Version History'),
+          tr('سجل الإصدارات'),
           style: TextStyle(fontSize: 20, color: dark),
         ),
         content: versions.isEmpty
@@ -698,9 +698,9 @@ class _ProjectsPageState extends State<ProjectsPage> {
     if (pick == null ||
         !mounted ||
         !await _confirm(
-          tr('Restore this version?'),
+          tr('ترجع لهذا الإصدار؟'),
           tr(
-            'The project as it is now stays in the history, so you can go back.',
+            'حالة المشروع الحالية محفوظة في السجل، فتقدر ترجع لها.',
           ),
           'RESTORE',
         )) {
@@ -720,7 +720,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     final es = _targets();
     setState(() => _menuFor = null);
     if (es.isEmpty ||
-        !await _confirm(_count('Duplicate', es), _titles(es), 'DUPLICATE')) {
+        !await _confirm(_count('تكرار', es), _titles(es), 'DUPLICATE')) {
       return;
     }
     final store = await widget.store;
@@ -899,22 +899,22 @@ class _ProjectsPageState extends State<ProjectsPage> {
         (
           VideoTool.compress,
           Icons.compress,
-          'Make a video smaller: pick its resolution and quality, then save or share it.',
+          'صغّر حجم الفيديو: اختر الدقة والجودة ثم احفظه أو شاركه.',
         ),
         (
           VideoTool.trim,
           Icons.content_cut,
-          'Keep only part of a video: pick where it starts and ends.',
+          'احتفظ بجزء من الفيديو: حدد بدايته ونهايته.',
         ),
         (
           VideoTool.ratio,
           Icons.aspect_ratio,
-          'Turn a video into 9:16, 1:1, 4:5 or 16:9, filled or with bars.',
+          'حوّل الفيديو إلى 9:16 أو 1:1 أو 4:5 أو 16:9، معبأ أو بأشرطة.',
         ),
         (
           VideoTool.merge,
           Icons.video_library_outlined,
-          'Join several videos into one, in the order you choose.',
+          'اجمع عدة فيديوهات في واحد بالترتيب الذي تختاره.',
         ),
       ])
         Padding(
@@ -950,7 +950,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     }
     if (picked.isEmpty || !mounted) return;
     if (tool == VideoTool.merge && picked.length < 2) {
-      return _toolFailed(tr('Pick at least two videos to merge.'));
+      return _toolFailed(tr('اختر فيديوهين على الأقل للدمج.'));
     }
     setState(() => _toolBusy = tool);
     final dir = Directory(
@@ -983,7 +983,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
         ),
       );
     } catch (e) {
-      _toolFailed('${tr('Could not make the video:')} $e');
+      _toolFailed('${tr('تعذّر إنشاء الفيديو:')} $e');
     } finally {
       if (mounted && _toolBusy != null) setState(() => _toolBusy = null);
       if (dir.existsSync()) dir.deleteSync(recursive: true);
@@ -1105,7 +1105,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                   child: Row(
                     children: [
                       Text(
-                        tr(byDate ? 'Sort by Date' : 'Sort by Name'),
+                        tr(byDate ? 'ترتيب بالتاريخ' : 'ترتيب بالاسم'),
                         style: _sg(14, _r, 16),
                       ),
                       const SizedBox(width: 4),
@@ -1131,7 +1131,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                     horizontal: 16,
                     vertical: 24,
                   ),
-                  child: Text('No templates found.', style: _sg(16, _r, 20)),
+                  child: Text('لا توجد قوالب.', style: _sg(16, _r, 20)),
                 ),
               _ProjectList(
                 items: items,
@@ -1190,11 +1190,11 @@ class _ProjectsPageState extends State<ProjectsPage> {
     if (row == null || box == null || !row.attached) return const SizedBox();
     final top = row.localToGlobal(Offset.zero, ancestor: box).dy;
     final items = [
-      ('Select', 'ic_project_list_menu_select', () => _toggle(e)),
-      ('Export', 'ic_project_list_menu_export', _exportSelected),
-      ('Duplicate', 'ic_project_list_menu_duplicate', _duplicateSelected),
-      ('Version History', 'ic_clock_black_24dp', () => _versionHistory(e)),
-      ('Delete', 'ic_project_list_menu_delete', _deleteSelected),
+      ('تحديد', 'ic_project_list_menu_select', () => _toggle(e)),
+      ('تصدير', 'ic_project_list_menu_export', _exportSelected),
+      ('تكرار', 'ic_project_list_menu_duplicate', _duplicateSelected),
+      ('سجل الإصدارات', 'ic_clock_black_24dp', () => _versionHistory(e)),
+      ('حذف', 'ic_project_list_menu_delete', _deleteSelected),
     ];
     final menuHeight = 48.0 * items.length;
     final below = top + 104 + menuHeight <= box.size.height;
@@ -1272,11 +1272,11 @@ String versionLabel(DateTime v, DateTime now) {
     now.month,
     now.day,
   ).difference(DateTime(v.year, v.month, v.day)).inDays;
-  if (days == 0) return '${tr('Today')} $time';
-  if (days == 1) return '${tr('Yesterday')} $time';
+  if (days == 0) return '${tr('اليوم')} $time';
+  if (days == 1) return '${tr('أمس')} $time';
   const months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    'ينا', 'فبر', 'مار', 'أبر', 'مايو', 'يون', //
+    'يول', 'أغس', 'سبت', 'أكت', 'نوف', 'ديس',
   ];
   return '${v.day} ${months[v.month - 1]} ${v.year} $time';
 }
@@ -1320,8 +1320,8 @@ Uint8List setSceneAttr(Uint8List xml, String name, String? value) {
 /// "December 11, 2026", as FormatStyle.LONG writes the date in English (2.5).
 String longDate(DateTime d) {
   const months = [
-    'January', 'February', 'March', 'April', 'May', 'June', 'July', //
-    'August', 'September', 'October', 'November', 'December',
+    'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', //
+    'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر',
   ];
   return '${months[d.month - 1]} ${d.day}, ${d.year}';
 }
@@ -1400,7 +1400,7 @@ class _SelectionHeader extends StatelessWidget {
           onTap: onCancel,
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text('Cancel', style: _sg(18, _r, 24)),
+            child: Text('إلغاء', style: _sg(18, _r, 24)),
           ),
         ),
       ],
@@ -1460,7 +1460,7 @@ class _TabBar extends StatelessWidget {
             children: [
               _item(
                 _Tab.home,
-                'Home',
+                'الرئيسية',
                 const AmIcon('ic_home_on', width: 24, height: 24),
                 const AmIcon('ic_home_off', width: 24, height: 24),
               ),
@@ -1468,7 +1468,7 @@ class _TabBar extends StatelessWidget {
               // AM has no tools icon; Material's, in the tab bar's ink.
               _item(
                 _Tab.tools,
-                'Tools',
+                'الأدوات',
                 const Icon(Icons.handyman, size: 24, color: _H.ink),
                 const Icon(Icons.handyman_outlined, size: 24, color: _H.ink),
               ),
@@ -1478,7 +1478,7 @@ class _TabBar extends StatelessWidget {
         Positioned(
           bottom: 32,
           child: Tooltip(
-            message: tr('New project'),
+            message: tr('مشروع جديد'),
             child: GestureDetector(
               onTap: onCreate,
               child: Container(
@@ -1518,9 +1518,9 @@ class _SelectionBar extends StatelessWidget {
     child: Row(
       children: [
         for (final (icon, label, act) in [
-          ('ic_project_export', 'Export', onExport),
-          ('ic_project_duplicate', 'Duplicate', onDuplicate),
-          ('ic_project_delete', 'Delete', onDelete),
+          ('ic_project_export', 'تصدير', onExport),
+          ('ic_project_duplicate', 'تكرار', onDuplicate),
+          ('ic_project_delete', 'حذف', onDelete),
         ])
           Expanded(
             child: InkWell(
@@ -1639,7 +1639,7 @@ class _SortMenu extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (final (label, name) in [('Name', true), ('Date', false)])
+          for (final (label, name) in [('الاسم', true), ('التاريخ', false)])
             InkWell(
               onTap: () => onPick(name),
               child: Padding(
@@ -1861,7 +1861,7 @@ class _ProjectRow extends StatelessWidget {
               width: 48,
               height: 48,
               child: IconButton(
-                tooltip: 'More',
+                tooltip: 'المزيد',
                 onPressed: selecting ? null : onMenu,
                 icon: const AmIcon(
                   'ic_more_horiz_white_24dp',
@@ -2039,7 +2039,7 @@ class _EmptyState extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Text(
-              elements ? 'No elements... yet!' : 'No projects... yet!',
+              elements ? 'لا توجد عناصر بعد!' : 'لا توجد مشاريع بعد!',
               textAlign: TextAlign.center,
               style: _sg(24, _b, 30, color: const Color(0xff1f2239)),
             ),
@@ -2156,7 +2156,7 @@ class _UploadCard extends StatelessWidget {
         children: [
           const AmIcon('ic_xml_upload', width: 64, height: 64),
           const SizedBox(width: 10),
-          Expanded(child: Text(tr('Import project'), style: _sg(18, _b, 24))),
+          Expanded(child: Text(tr('استيراد مشروع'), style: _sg(18, _b, 24))),
           TextButton(
             onPressed: onUpload,
             style: TextButton.styleFrom(
@@ -2167,7 +2167,7 @@ class _UploadCard extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 20),
               textStyle: _sg(18, _b, 24),
             ),
-            child: Text(tr('Import')),
+            child: Text(tr('استيراد')),
           ),
         ],
       ),
@@ -2191,7 +2191,7 @@ class _ErrorCard extends StatelessWidget {
         Expanded(child: _BodyText(message)),
         if (onDelete != null)
           IconButton(
-            tooltip: 'Select',
+            tooltip: 'تحديد',
             onPressed: onDelete,
             icon: const Icon(Icons.check_circle_outline, color: _H.ink),
           ),
@@ -2379,7 +2379,7 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
         children: [
           Expanded(
             child: Text(
-              tr('Default Layer Duration'),
+              tr('المدة الافتراضية للطبقة'),
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
@@ -2505,7 +2505,7 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      tr('Settings'),
+                      tr('الإعدادات'),
                       style: TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w700,
@@ -2518,20 +2518,20 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
               _durationRow(),
               const SizedBox(height: 15),
               _menuRow(
-                tr('Language'),
-                appIndonesian.value ? 'Indonesia' : 'English',
-                const [(false, 'English'), (true, 'Indonesia')],
+                tr('اللغة'),
+                appIndonesian.value ? 'الإندونيسية' : 'الإنجليزية',
+                const [(false, 'الإنجليزية'), (true, 'الإندونيسية')],
                 appIndonesian.value,
                 setIndonesian,
               ),
               _row(
                 context,
-                tr('Storage'),
+                tr('التخزين'),
                 () => _diskPage(nav, (s) => StoragePage(store: s)),
               ),
               _row(
                 context,
-                tr('Backup & Restore'),
+                tr('النسخ الاحتياطي والاستعادة'),
                 () => _diskPage(
                   nav,
                   (s) => BackupPage(store: s, onRestored: widget.onRestored),
@@ -2539,33 +2539,33 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
               ),
               _row(
                 context,
-                tr('Fonts'),
+                tr('الخطوط'),
                 () => nav.push(
                   MaterialPageRoute<void>(builder: (_) => const FontsPage()),
                 ),
               ),
               _row(
                 context,
-                tr('Usage Stats'),
+                tr('إحصاءات الاستخدام'),
                 () => _diskPage(nav, (s) => UsageStatsPage(store: s)),
               ),
               _row(
                 context,
-                tr('Error Log'),
+                tr('سجل الأخطاء'),
                 () => nav.push(
                   MaterialPageRoute<void>(builder: (_) => const ErrorLogPage()),
                 ),
               ),
               _row(
                 context,
-                tr('Check for Updates'),
+                tr('التحقق من التحديثات'),
                 () => nav.push(
                   MaterialPageRoute<void>(builder: (_) => const UpdatePage()),
                 ),
               ),
               _row(
                 context,
-                tr('Developer'),
+                tr('المطوّر'),
                 () => nav.push(
                   MaterialPageRoute<void>(
                     builder: (_) => const DeveloperPage(),
@@ -2574,14 +2574,14 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
               ),
               _row(
                 context,
-                tr('About'),
+                tr('حول'),
                 () => nav.push(
                   MaterialPageRoute<void>(builder: (_) => const AboutPage()),
                 ),
               ),
               _row(
                 context,
-                tr('Open Source Libraries'),
+                tr('المكتبات مفتوحة المصدر'),
                 () => nav.push(
                   MaterialPageRoute<void>(
                     builder: (_) =>
@@ -2635,13 +2635,13 @@ class _AboutPageState extends State<AboutPage> {
         ? '${sizeLabel(i![free] as int)} available / ${sizeLabel(i[total] as int)} total'
         : '';
     final rows = [
-      ('Version', i?['version'] as String? ?? ''),
-      ('Device', i?['device'] as String? ?? ''),
-      ('System', i?['system'] as String? ?? ''),
+      ('الإصدار', i?['version'] as String? ?? ''),
+      ('الجهاز', i?['device'] as String? ?? ''),
+      ('النظام', i?['system'] as String? ?? ''),
       ('RAM', bytes('ramFree', 'ramTotal')),
-      ('Storage', bytes('storageFree', 'storageTotal')),
+      ('التخزين', bytes('storageFree', 'storageTotal')),
       (
-        'Languages',
+        'اللغات',
         ui.PlatformDispatcher.instance.locales
             .map((l) => l.toLanguageTag())
             .join(','),
@@ -2665,7 +2665,7 @@ class _AboutPageState extends State<AboutPage> {
                           SizedBox.square(
                             dimension: 50,
                             child: IconButton(
-                              tooltip: 'Back',
+                              tooltip: 'رجوع',
                               onPressed: () => Navigator.of(context).pop(),
                               icon: const AmIcon(
                                 'ac_ic_back',
@@ -2728,9 +2728,9 @@ class _AboutPageState extends State<AboutPage> {
                               ),
                               child: Text(
                                 value,
-                                maxLines: label == 'Version' ? 1 : null,
+                                maxLines: label == 'الإصدار' ? 1 : null,
                                 style: TextStyle(
-                                  fontSize: label == 'Version' ? 18 : 12,
+                                  fontSize: label == 'الإصدار' ? 18 : 12,
                                   color: text,
                                 ),
                               ),
@@ -2777,7 +2777,7 @@ class _ImportDialogState extends State<_ImportDialog> {
   Widget build(BuildContext context) => AlertDialog(
     backgroundColor: Colors.white,
     surfaceTintColor: Colors.transparent,
-    title: Text(tr('Import project'), style: _sg(20, _b, 26)),
+    title: Text(tr('استيراد مشروع'), style: _sg(20, _b, 26)),
     content: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2811,11 +2811,11 @@ class _ImportDialogState extends State<_ImportDialog> {
       ),
       TextButton(
         onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Cancel'),
+        child: const Text('إلغاء'),
       ),
       FilledButton(
         onPressed: _link.text.trim().isEmpty ? null : _go,
-        child: Text(tr('Import')),
+        child: Text(tr('استيراد')),
       ),
     ],
   );
@@ -2848,7 +2848,7 @@ class _DownloadBar extends StatelessWidget {
           child: LinearProgressIndicator(
             value: value,
             minHeight: 6,
-            semanticsLabel: 'Download progress',
+            semanticsLabel: 'تقدم التنزيل',
           ),
         ),
       ],

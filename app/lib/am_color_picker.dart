@@ -622,7 +622,7 @@ class _AmColorPickerState extends State<AmColorPicker> {
                     if (widget.onSpoid != null) ...[
                       Expanded(
                         child: _button(
-                          'Eyedropper',
+                          'قطارة',
                           widget.spoid,
                           AmColors.y1,
                           widget.onSpoid!,
@@ -633,7 +633,7 @@ class _AmColorPickerState extends State<AmColorPicker> {
                     ],
                     Expanded(
                       child: _button(
-                        'Mini color picker',
+                        'منتقي لون مصغّر',
                         _mini,
                         AmColors.a11,
                         () => setState(() => _mini = !_mini),
@@ -646,7 +646,7 @@ class _AmColorPickerState extends State<AmColorPicker> {
                     const SizedBox(height: 1),
                     Expanded(
                       child: _button(
-                        'Color picker',
+                        'منتقي اللون',
                         false,
                         AmColors.a11,
                         () async {
@@ -698,7 +698,7 @@ class _AmColorPickerState extends State<AmColorPicker> {
         CustomPaint(painter: const _Checker()),
         ColoredBox(color: Color(c)),
         Semantics(
-          label: 'Color code, long press to copy or paste',
+          label: 'كود اللون، اضغط مطولاً للنسخ أو اللصق',
           child: GestureDetector(
             onLongPress: _openMenu,
             child: Center(
@@ -717,7 +717,7 @@ class _AmColorPickerState extends State<AmColorPicker> {
             width: 26,
             child: Semantics(
               button: true,
-              label: 'Add color to palette',
+              label: 'إضافة لون للوحة',
               child: GestureDetector(
                 onTap: () => AmPalette.instance.add(c),
                 child: const Center(
@@ -822,7 +822,7 @@ class _AmColorPickerState extends State<AmColorPicker> {
                         'hue' => Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text('HUE', style: text),
+                            Text('التدرج', style: text),
                             const SizedBox(height: 2),
                             Text(
                               '${_hsv.hue.toStringAsFixed(0)}º',
@@ -873,7 +873,7 @@ class _AmColorPickerState extends State<AmColorPicker> {
                 height: 20,
                 child: Semantics(
                   button: true,
-                  label: shown ? 'Hide opacity' : 'Show opacity',
+                  label: shown ? 'إخفاء الشفافية' : 'إظهار الشفافية',
                   child: GestureDetector(
                     onTap: () => setState(() => _expandAlpha.set(!shown)),
                     child: RotatedBox(
@@ -947,7 +947,7 @@ class _AmColorPickerState extends State<AmColorPicker> {
                       height: 30,
                       color: _copyPasteBg,
                       alignment: Alignment.center,
-                      child: const Text('Copy Color Code', style: label),
+                      child: const Text('نسخ كود اللون', style: label),
                     ),
                   ),
                 ),
@@ -973,7 +973,7 @@ class _AmColorPickerState extends State<AmColorPicker> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Text(
-                            'Paste Color Code',
+                            'لصق كود اللون',
                             style: label.copyWith(
                               color: paste == null ? _amDisableButton : null,
                             ),
@@ -1266,7 +1266,7 @@ class _AmColorPickerPageState extends State<AmColorPickerPage> {
     if (path == null || !mounted) return;
     final mime = mediaMime(path);
     if (mime == null || mime.startsWith('audio/')) {
-      say('Not a photo or video Motive can read');
+      say('ليس صورة أو فيديو يستطيع Motive قراءته');
       return;
     }
     final video = mime.startsWith('video/');
@@ -1309,7 +1309,7 @@ class _AmColorPickerPageState extends State<AmColorPickerPage> {
                   child: Row(
                     children: [
                       _tabButton(
-                        'Color wheel',
+                        'عجلة اللون',
                         _wheel,
                         _wheel
                             ? 'ic_colorpicker_wheel_select'
@@ -1318,7 +1318,7 @@ class _AmColorPickerPageState extends State<AmColorPickerPage> {
                         10,
                       ),
                       _tabButton(
-                        'Color sliders',
+                        'شرائح اللون',
                         !_wheel,
                         !_wheel
                             ? 'ic_colorpicker_slider_select'
@@ -1336,7 +1336,7 @@ class _AmColorPickerPageState extends State<AmColorPickerPage> {
                           color: _p1,
                         ),
                       _tabButton(
-                        'Done',
+                        'تم',
                         false,
                         'ic_check_black_24dp',
                         _close,
@@ -1496,7 +1496,7 @@ class _AmColorPickerPageState extends State<AmColorPickerPage> {
             bottom: 4,
             child: Semantics(
               button: true,
-              label: 'Add color to palette',
+              label: 'إضافة لون للوحة',
               child: GestureDetector(
                 onTap: () => AmPalette.instance.add(c),
                 child: AmIcon(
@@ -1749,7 +1749,7 @@ Future<void> showAmColorPopup(
   return showGeneralDialog<void>(
     context: anchor,
     barrierDismissible: true,
-    barrierLabel: 'Close color picker',
+    barrierLabel: 'إغلاق منتقي اللون',
     barrierColor: Colors.transparent,
     transitionDuration: Duration.zero,
     pageBuilder: (context, _, _) {
@@ -1936,7 +1936,7 @@ class _ImageSpoidState extends State<_ImageSpoid> {
       appBar: AppBar(
         backgroundColor: AmColors.a11,
         foregroundColor: AmColors.w1,
-        title: const Text('Tap a color', style: TextStyle(fontSize: 16)),
+        title: const Text('اضغط على لون', style: TextStyle(fontSize: 16)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(c),
@@ -1977,7 +1977,7 @@ class _ImageSpoidState extends State<_ImageSpoid> {
             alignment: Alignment.center,
             child: c == null
                 ? Text(
-                    _loading ? 'Reading...' : 'Touch the picture to pick',
+                    _loading ? 'جارٍ القراءة...' : 'المس الصورة للاختيار',
                     style: const TextStyle(color: AmColors.w1, fontSize: 14),
                   )
                 : Row(

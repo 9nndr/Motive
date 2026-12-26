@@ -19,10 +19,10 @@ import 'new_project.dart';
 /// The Tools tab's video tools. Each one puts the picked videos in a scene that is never kept as
 /// a project, and exports it.
 enum VideoTool {
-  compress('Compress Video', 'Compress', 'compressed'),
-  trim('Trim Video', 'Trim', 'trimmed'),
-  ratio('Change Ratio', 'Convert', 'ratio'),
-  merge('Merge Videos', 'Merge', 'merged');
+  compress('ضغط فيديو', 'ضغط', 'compressed'),
+  trim('قص فيديو', 'قص', 'trimmed'),
+  ratio('تغيير النسبة', 'تحويل', 'ratio'),
+  merge('دمج فيديوهات', 'دمج', 'merged');
 
   const VideoTool(this.title, this.action, this.suffix);
   final String title, action, suffix;
@@ -233,7 +233,7 @@ class _VideoToolPageState extends State<VideoToolPage>
       _queue = _queue.then((_) => f()).catchError((Object e) {
         // A failed call must not stop the ones after it.
         if (mounted) {
-          setState(() => _error = '${tr('Could not make the video:')} $e');
+          setState(() => _error = '${tr('تعذّر إنشاء الفيديو:')} $e');
         }
       });
 
@@ -347,7 +347,7 @@ class _VideoToolPageState extends State<VideoToolPage>
         await _drawFrame(_pos);
       } catch (e) {
         if (mounted) {
-          setState(() => _error = '${tr('Could not make the video:')} $e');
+          setState(() => _error = '${tr('تعذّر إنشاء الفيديو:')} $e');
         }
       }
     });
@@ -418,7 +418,7 @@ class _VideoToolPageState extends State<VideoToolPage>
     } catch (e) {
       // Cancel stops quietly; either way the part written is dropped.
       if (e.toString() != 'cancelled') {
-        failure = '${tr('Could not make the video:')} $e';
+        failure = '${tr('تعذّر إنشاء الفيديو:')} $e';
       }
       if (out.existsSync()) out.deleteSync();
     } finally {
@@ -453,7 +453,7 @@ class _VideoToolPageState extends State<VideoToolPage>
         child: Row(
           children: [
             IconButton(
-              tooltip: tr(_playing ? 'Pause' : 'Play'),
+              tooltip: tr(_playing ? 'إيقاف مؤقت' : 'تشغيل'),
               onPressed: ready ? _togglePlay : null,
               icon: Icon(
                 _playing ? Icons.pause : Icons.play_arrow,
@@ -566,7 +566,7 @@ class _VideoToolPageState extends State<VideoToolPage>
         ),
       if (tool == VideoTool.ratio)
         _Row(
-          label: tr('Ratio'),
+          label: tr('النسبة'),
           child: _Segments(
             labels: [for (final r in _ratios) '${r.$1}:${r.$2}'],
             selected: _ratios.indexOf(_ratio),
@@ -579,9 +579,9 @@ class _VideoToolPageState extends State<VideoToolPage>
         ),
       if (tool == VideoTool.ratio || tool == VideoTool.merge)
         _Row(
-          label: tr('Fit'),
+          label: tr('ملاءمة'),
           child: _Segments(
-            labels: [tr('Fill (crop)'), tr('Fit (bars)')],
+            labels: [tr('تعبئة (قص)'), tr('ملاءمة (أشرطة)')],
             selected: _fill ? 0 : 1,
             enabled: ready,
             onSelected: (i) {
@@ -592,8 +592,8 @@ class _VideoToolPageState extends State<VideoToolPage>
         ),
       if (tool == VideoTool.merge)
         _Row(
-          label: tr('Order'),
-          value: tr('Drag to change the order.'),
+          label: tr('الترتيب'),
+          value: tr('اسحب لتغيير الترتيب.'),
           child: ReorderableListView(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
@@ -649,7 +649,7 @@ class _VideoToolPageState extends State<VideoToolPage>
         ),
       Semantics(
         button: true,
-        label: tr('Resolution'),
+        label: tr('الدقة'),
         child: InkWell(
           onTap: ready ? _pickResolution : null,
           child: SizedBox(
@@ -658,7 +658,7 @@ class _VideoToolPageState extends State<VideoToolPage>
               children: [
                 Expanded(
                   child: Text(
-                    tr('Resolution'),
+                    tr('الدقة'),
                     style: const TextStyle(fontSize: 17, color: AmColors.w1),
                   ),
                 ),
@@ -676,7 +676,7 @@ class _VideoToolPageState extends State<VideoToolPage>
         ),
       ),
       _Row(
-        label: tr('Quality'),
+        label: tr('الجودة'),
         value: bitrate == null ? null : bitrateLabel(bitrate),
         child: SliderTheme(
           data: _sliderTheme,
@@ -685,7 +685,7 @@ class _VideoToolPageState extends State<VideoToolPage>
             min: 1,
             max: 100,
             divisions: 99,
-            semanticFormatterCallback: (v) => '${tr('Quality')} ${v.round()}',
+            semanticFormatterCallback: (v) => '${tr('الجودة')} ${v.round()}',
             onChanged: ready
                 ? (v) => setState(() => _quality = v.round())
                 : null,
@@ -745,7 +745,7 @@ class _VideoToolPageState extends State<VideoToolPage>
                         Align(
                           alignment: Alignment.centerLeft,
                           child: IconButton(
-                            tooltip: tr('Back'),
+                            tooltip: tr('رجوع'),
                             onPressed: busy
                                 ? null
                                 : () => Navigator.maybePop(context),
@@ -841,7 +841,7 @@ class _VideoToolPageState extends State<VideoToolPage>
                                       Text(
                                         total > 0
                                             ? '${done * 100 ~/ total}%'
-                                            : tr('Starting...'),
+                                            : tr('جارٍ البدء...'),
                                         style: const TextStyle(
                                           color: AmColors.w1,
                                         ),

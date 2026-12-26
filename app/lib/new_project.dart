@@ -29,12 +29,12 @@ const newProjectRatios = [(16, 9), (9, 16), (4, 5), (1, 1), (4, 3)];
 
 /// AM's background choices (persist/Tuh.B, scene/SolidColor), as `#AARRGGBB`.
 const newProjectBackgrounds = {
-  'Black': 'ff000000',
-  'White': 'ffffffff',
-  'Light Grey': 'ffd9d9d9',
-  'Green': 'ff00b140',
-  'Blue': 'ff0047bb',
-  'Transparent': '00000000',
+  'أسود': 'ff000000',
+  'أبيض': 'ffffffff',
+  'رمادي فاتح': 'ffd9d9d9',
+  'أخضر': 'ff00b140',
+  'أزرق': 'ff0047bb',
+  'شفاف': '00000000',
 };
 
 /// The scene size for a ratio at a resolution: the short side is the resolution.
@@ -100,7 +100,7 @@ class NewProjectSheet extends StatefulWidget {
 }
 
 class _NewProjectSheetState extends State<NewProjectSheet> {
-  final _title = TextEditingController(text: 'New Project');
+  final _title = TextEditingController(text: 'مشروع جديد');
 
   (int, int) get _ratio => newProjectRatios[_lastRatio.value];
   int get _resolution => _lastResolution.value;
@@ -129,7 +129,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
 
   void _create() {
     final title = _title.text.trim().isEmpty
-        ? 'New Project'
+        ? 'مشروع جديد'
         : _title.text.trim();
     final (w, h) = _size;
     Navigator.of(context).pop((
@@ -171,7 +171,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                     textInputAction: TextInputAction.done,
                     style: const TextStyle(fontSize: 15, color: _C.a2),
                     decoration: InputDecoration(
-                      hintText: 'Project title',
+                      hintText: 'عنوان المشروع',
                       hintStyle: const TextStyle(color: _C.caption),
                       enabledBorder: const UnderlineInputBorder(
                         borderSide: BorderSide(color: _C.a2),
@@ -180,7 +180,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                         borderSide: BorderSide(color: _C.a2, width: 2),
                       ),
                       suffixIcon: IconButton(
-                        tooltip: 'Clear title field',
+                        tooltip: 'مسح خانة العنوان',
                         onPressed: _title.clear,
                         icon: const AmIcon('ac_ic_clearfield', width: 20),
                       ),
@@ -208,9 +208,9 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('Resolution', style: label),
+                        const Text('الدقة', style: label),
                         const Text(
-                          'Composition Size',
+                          'حجم التركيب',
                           style: TextStyle(fontSize: 9, color: _C.caption),
                         ),
                         Text(
@@ -223,16 +223,16 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                       ],
                     ),
                     _Dropdown<int>(
-                      label: 'Resolution',
+                      label: 'الدقة',
                       value: _resolution,
                       items: newProjectResolutions,
                       onSelected: (v) => setState(() => _lastResolution.set(v)),
                     ),
                   ),
                   row(
-                    const Text('Frame Rate', style: label),
+                    const Text('معدل الإطارات', style: label),
                     _Dropdown<int>(
-                      label: 'Frame Rate',
+                      label: 'معدل الإطارات',
                       value: _fps,
                       items: {for (final f in newProjectFps) f: '$f fps'},
                       onSelected: (v) => setState(() => _lastFps.set(v)),
@@ -272,7 +272,7 @@ class _NewProjectSheetState extends State<NewProjectSheet> {
                   const SizedBox(height: 36),
                   Center(
                     child: IconButton(
-                      tooltip: 'Cancel',
+                      tooltip: 'إلغاء',
                       iconSize: 60,
                       onPressed: () => Navigator.of(context).pop(),
                       icon: const AmIcon('ic_close_thin'),
@@ -626,8 +626,8 @@ class _AmProjectSettingsState extends State<AmProjectSettings> {
     showDialog<void>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('Project Resolution'),
-        content: const Text('Please enter a value between 32 and 4096.'),
+        title: const Text('دقة المشروع'),
+        content: const Text('أدخل قيمة بين 32 و4096.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(c).pop(),
@@ -786,7 +786,7 @@ class _AmProjectSettingsState extends State<AmProjectSettings> {
                 left: 0,
                 top: 0,
                 child: IconButton(
-                  tooltip: 'Close',
+                  tooltip: 'إغلاق',
                   onPressed: () => Navigator.of(context).pop(),
                   // A 20 dp button 10 dp in; centerInside keeps the 16 dp icon at its size.
                   padding: const EdgeInsets.all(12),
@@ -823,12 +823,12 @@ class _AmProjectSettingsState extends State<AmProjectSettings> {
                           ),
                         ),
                         _row(
-                          'Resolution',
+                          'الدقة',
                           _aspect == null
                               ? Row(
                                   children: [
                                     _sizeField(
-                                      'Width',
+                                      'العرض',
                                       _width,
                                       _height,
                                       s.height / s.width,
@@ -837,7 +837,7 @@ class _AmProjectSettingsState extends State<AmProjectSettings> {
                                       child: Semantics(
                                         button: true,
                                         toggled: linked,
-                                        label: 'Link width and height',
+                                        label: 'ربط العرض والارتفاع',
                                         excludeSemantics: true,
                                         child: InkResponse(
                                           onTap: () => setState(
@@ -853,14 +853,14 @@ class _AmProjectSettingsState extends State<AmProjectSettings> {
                                       ),
                                     ),
                                     _sizeField(
-                                      'Height',
+                                      'الارتفاع',
                                       _height,
                                       _width,
                                       s.width / s.height,
                                     ),
                                   ],
                                 )
-                              : _spinner('Resolution', '${short}p', [
+                              : _spinner('الدقة', '${short}p', [
                                   for (final r in resolutions)
                                     (
                                       _settingsResolutions[r]!,
@@ -869,9 +869,9 @@ class _AmProjectSettingsState extends State<AmProjectSettings> {
                                 ], resolutions.indexOf(short)),
                         ),
                         _row(
-                          'Frame Rate',
+                          'معدل الإطارات',
                           _spinner(
-                            'Frame Rate',
+                            'معدل الإطارات',
                             '${s.fps} fps',
                             [
                               for (final f in newProjectFps)
@@ -925,7 +925,7 @@ class _AmProjectSettingsState extends State<AmProjectSettings> {
                           foregroundColor: AmColors.w1,
                         ),
                         child: const Text(
-                          'Project Stats',
+                          'إحصاءات المشروع',
                           style: TextStyle(fontSize: 12),
                         ),
                       ),

@@ -8,6 +8,8 @@ environment:
 
 dependencies:
   ffi: ^2.2.0
+  flutter_localizations:
+    sdk: flutter
   file_picker: ^13.5.0
   flutter:
     sdk: flutter

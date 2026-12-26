@@ -644,7 +644,7 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
   );
 
   Future<void> _frozen() => _alert(
-    'Video frozen',
+    'الفيديو مجمّد',
     '''
 The last frame of your video was frozen because the video was too short.
 Replace with a longer video for best results.''',
@@ -652,7 +652,7 @@ Replace with a longer video for best results.''',
   );
 
   static const _stay =
-      'Stay in this editor to easily replace template media with your own.';
+      'ابقَ في هذا المحرر لتبديل وسائط القالب بوسائطك بسهولة.';
 
   /// VM.NLH: asks only once a card was tapped.
   // shortcut: AM also asks in the very first template editor session; Motive does not keep
@@ -663,7 +663,7 @@ Replace with a longer video for best results.''',
       final leave = await _alert(
         'Leaving the editor',
         'If you exit now, you’ll lose any progress made so far.\n\n$_stay',
-        [('Exit', true), ('Keep editing', false)],
+        [('خروج', true), ('متابعة التعديل', false)],
       );
       if (leave != true || !mounted) return;
     }
@@ -679,9 +679,9 @@ Replace with a longer video for best results.''',
     if (_busy) return;
     if (!_tapped) {
       final go = await _alert(
-        'Are you done replacing media?',
+        'خلصت استبدال الوسائط؟',
         'Once you continue, you won’t be able to go back.\n\n$_stay',
-        [('Stay in Template editor', false), ('Continue to Timeline', true)],
+        [('البقاء في محرر القوالب', false), ('Continue to Timeline', true)],
         stacked: true,
       );
       if (go != true || !mounted) return;
@@ -738,7 +738,7 @@ Replace with a longer video for best results.''',
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Text(
-                      'Replace media',
+                      'استبدال الوسائط',
                       style: _sg(20, FontWeight.w700).copyWith(height: 26 / 20),
                     ),
                   ),
@@ -768,7 +768,7 @@ Replace with a longer video for best results.''',
               Opacity(opacity: 0, child: _nextText()),
               Semantics(
                 button: true,
-                label: 'Exit',
+                label: 'خروج',
                 child: InkResponse(
                   onTap: _exit,
                   radius: 24,
@@ -788,7 +788,7 @@ Replace with a longer video for best results.''',
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text(
-                  'Template editor',
+                  'محرر القوالب',
                   textAlign: TextAlign.center,
                   style: _sg(20, FontWeight.w700),
                 ),
@@ -801,7 +801,7 @@ Replace with a longer video for best results.''',
     ),
   );
 
-  Widget _nextText() => Text('Next', style: _sg(18, FontWeight.w400));
+  Widget _nextText() => Text('التالي', style: _sg(18, FontWeight.w400));
 
   Widget _preview(TemplateCard? selected) => Padding(
     padding: const EdgeInsets.all(16),
@@ -849,7 +849,7 @@ Replace with a longer video for best results.''',
                   const Center(child: CircularProgressIndicator(color: _white)),
                 Semantics(
                   button: true,
-                  label: _playing ? 'Pause' : 'Play',
+                  label: _playing ? 'إيقاف مؤقت' : 'تشغيل',
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: _togglePlay,
@@ -905,7 +905,7 @@ Replace with a longer video for best results.''',
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(
               _loaded
-                  ? 'This template has no pictures or videos to replace.'
+                  ? 'هذا القالب ليس فيه صور أو فيديوهات لتبديلها.'
                   : '',
               style: _sg(14, FontWeight.w500, color: _label),
             ),
@@ -928,7 +928,7 @@ Replace with a longer video for best results.''',
       selected: selected,
       label: selected
           ? 'Replace ${c.video ? 'video' : 'picture'} ${i + 1}'
-          : '${c.video ? 'Video' : 'Picture'} ${i + 1}, ${templateTime(c.durationMs)}',
+          : '${c.video ? 'فيديو' : 'Picture'} ${i + 1}, ${templateTime(c.durationMs)}',
       child: GestureDetector(
         onTap: () => _tapCard(i),
         child: Container(
@@ -1058,7 +1058,7 @@ class _TimelineStrip extends StatelessWidget {
       );
       return Semantics(
         slider: true,
-        label: 'Playhead',
+        label: 'مؤشر التشغيل',
         value: templateTime(ms),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,

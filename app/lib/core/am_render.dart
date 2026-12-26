@@ -308,7 +308,7 @@ Map<String, dynamic> _take(Pointer<Utf8> p) {
   try {
     final json = jsonDecode(p.toDartString()) as Map<String, dynamic>;
     if (json['ok'] != true) {
-      throw RenderFailure(json['error'] as String? ?? 'unknown error');
+      throw RenderFailure(json['error'] as String? ?? 'خطأ غير معروف');
     }
     return json;
   } finally {

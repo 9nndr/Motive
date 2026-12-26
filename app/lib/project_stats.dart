@@ -108,7 +108,7 @@ Future<void> showProjectStats(
     context: context,
     builder: (d) => AlertDialog(
       backgroundColor: AmColors.s8,
-      title: const Text('Project Stats', style: TextStyle(color: AmColors.w1)),
+      title: const Text('إحصاءات المشروع', style: TextStyle(color: AmColors.w1)),
       content: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -131,7 +131,7 @@ Future<void> showProjectStats(
               Text('${e.value} x ${effectName(e.key)}', style: body),
             if (s.heaviest.isNotEmpty) ...[
               const SizedBox(height: 10),
-              const Text('Most effects', style: head),
+              const Text('أكثر المؤثرات', style: head),
               for (final (l, n) in s.heaviest)
                 Text(
                   '${l.label.isEmpty ? '(Unnamed Layer)' : l.label}: $n',
@@ -139,10 +139,10 @@ Future<void> showProjectStats(
                 ),
             ],
             const SizedBox(height: 10),
-            Text('Media', style: head),
+            Text('الوسائط', style: head),
             Text(
               files == 0
-                  ? 'No media files'
+                  ? 'لا ملفات وسائط'
                   : '$files ${files == 1 ? 'file' : 'files'}, ${_size(bytes)}',
               style: body,
             ),
@@ -152,7 +152,7 @@ Future<void> showProjectStats(
       actions: [
         TextButton(
           onPressed: () => Navigator.of(d).pop(),
-          child: const Text('Close'),
+          child: const Text('إغلاق'),
         ),
       ],
     ),

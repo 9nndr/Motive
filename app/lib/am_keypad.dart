@@ -449,7 +449,7 @@ class _KeypadState extends State<_Keypad> with SingleTickerProviderStateMixin {
             ),
             _s13,
             () => _key('.'),
-            'Decimal point',
+            'الفاصلة العشرية',
           ),
         ]),
         const SizedBox(width: 5),
@@ -460,7 +460,7 @@ class _KeypadState extends State<_Keypad> with SingleTickerProviderStateMixin {
             _backspace,
             'backspace',
           ),
-          key(const AmIcon('ic_done2'), AmColors.a11, _done, 'Done', flex: 3),
+          key(const AmIcon('ic_done2'), AmColors.a11, _done, 'تم', flex: 3),
         ]),
       ],
     );

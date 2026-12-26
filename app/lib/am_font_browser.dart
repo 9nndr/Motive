@@ -120,7 +120,7 @@ class _FontStripState extends State<FontStrip> {
         padding: const EdgeInsets.all(4),
         child: ActionChip(
           avatar: const AmIcon('ac_media_addpopup_view_all', width: 14),
-          label: const Text('View All Fonts'),
+          label: const Text('كل الخطوط'),
           backgroundColor: AmColors.s8,
           labelStyle: const TextStyle(color: AmColors.w1, fontSize: 12),
           onPressed: () async {
@@ -162,7 +162,7 @@ class _FontStripState extends State<FontStrip> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    FontName(id, size: 20, text: 'Abc'),
+                    FontName(id, size: 20, text: 'أبج'),
                     Text(
                       p == null
                           ? id
@@ -208,21 +208,21 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
   String? _loading;
 
   static const _catNames = {
-    2: 'Serif',
-    1: 'Sans Serif',
-    3: 'Display',
+    2: 'بزوائد',
+    1: 'بدون زوائد',
+    3: 'العرض',
     4: 'Handwriting',
-    5: 'Monospace',
-    110: 'Favorite',
-    100: 'Imported',
+    5: 'ثابت العرض',
+    110: 'مفضل',
+    100: 'مستورد',
   };
   static const _languages = {
-    1: 'Latin', 13: 'Greek', 14: 'Hebrew', 16: 'Cyrillic', 20: 'Arabic', //
-    23: 'Thai',
-    31: 'Korean',
-    32: 'Japanese',
-    19: 'Devanagari',
-    18: 'Vietnamese',
+    1: 'لاتينية', 13: 'يونانية', 14: 'عبرية', 16: 'سيريلية', 20: 'العربية', //
+    23: 'تايلاندية',
+    31: 'كورية',
+    32: 'يابانية',
+    19: 'ديفاناغري',
+    18: 'فيتنامية',
   };
 
   @override
@@ -296,7 +296,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
       await showDialog<void>(
         context: context,
         builder: (c) => AlertDialog(
-          title: const Text('Could not load font'),
+          title: const Text('تعذّر تحميل الخط'),
           content: Text(
             'The font you selected is not available. Please check your internet '
             'connection.\n\n$e',
@@ -342,7 +342,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
       await showDialog<void>(
         context: context,
         builder: (c) => AlertDialog(
-          title: const Text('Import Failed'),
+          title: const Text('فشل الاستيراد'),
           content: Text(
             'This is not a font file, or is a font format that your operating '
             'system does not support.\n\n${failed.join(', ')}',
@@ -402,7 +402,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
               ListTile(
                 dense: true,
                 title: const Text(
-                  'Sorting',
+                  'الفرز',
                   style: TextStyle(color: AmColors.w1),
                 ),
                 trailing: DropdownButton<bool>(
@@ -410,8 +410,8 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
                   dropdownColor: AmColors.a11,
                   style: const TextStyle(color: AmColors.w1),
                   items: const [
-                    DropdownMenuItem(value: false, child: Text('Popular')),
-                    DropdownMenuItem(value: true, child: Text('Alphabetical')),
+                    DropdownMenuItem(value: false, child: Text('الأكثر استخداماً')),
+                    DropdownMenuItem(value: true, child: Text('أبجدي')),
                   ],
                   onChanged: (v) => setState(() => _alphabetical = v ?? false),
                 ),
@@ -419,7 +419,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
               ListTile(
                 dense: true,
                 title: const Text(
-                  'Languages',
+                  'اللغات',
                   style: TextStyle(color: AmColors.w1),
                 ),
                 trailing: DropdownButton<int>(
@@ -429,7 +429,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
                   items: [
                     const DropdownMenuItem(
                       value: 0,
-                      child: Text('All Languages'),
+                      child: Text('كل اللغات'),
                     ),
                     for (final MapEntry(:key, :value) in _languages.entries)
                       DropdownMenuItem(value: key, child: Text(value)),
@@ -457,7 +457,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
                     children: [
                       if (_query == null) ...[
                         IconButton(
-                          tooltip: 'Filters',
+                          tooltip: 'الفلاتر',
                           onPressed: () => _scaffold.currentState?.openDrawer(),
                           icon: const AmIcon('ac_ic_hamburger_menu'),
                         ),
@@ -472,7 +472,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
                           ),
                         ),
                         IconButton(
-                          tooltip: 'Search',
+                          tooltip: 'بحث',
                           onPressed: () => setState(() => _query = ''),
                           icon: const AmIcon('ic_search_white_24dp'),
                         ),
@@ -487,7 +487,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
                               fontSize: 14,
                             ),
                             decoration: const InputDecoration(
-                              hintText: 'Type Here to Search',
+                              hintText: 'اكتب هنا للبحث',
                               hintStyle: TextStyle(color: Color(0x4dffffff)),
                               border: InputBorder.none,
                             ),
@@ -495,7 +495,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
                           ),
                         ),
                         IconButton(
-                          tooltip: 'Cancel search',
+                          tooltip: 'إلغاء البحث',
                           onPressed: () => setState(() {
                             _query = null;
                             _search.clear();
@@ -543,7 +543,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Text(
-                        'Loading Font',
+                        'جارٍ تحميل الخط',
                         style: TextStyle(fontSize: 12, color: AmColors.w1),
                       ),
                       SizedBox(height: 12),
@@ -578,7 +578,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
                     child: v.weight == 0
-                        ? FontName(v.id, size: 20, text: 'Abcdefg')
+                        ? FontName(v.id, size: 20, text: 'أبجدهوز')
                         : _Thumb(name, v.id),
                   ),
                 ),
@@ -595,7 +595,7 @@ class _FontBrowserPageState extends State<FontBrowserPage> {
               right: 0,
               bottom: 0,
               child: IconButton(
-                tooltip: fav ? 'Remove favorite' : 'Add favorite',
+                tooltip: fav ? 'إزالة من المفضلة' : 'إضافة للمفضلة',
                 onPressed: () => _toggleFav(v),
                 icon: AmIcon(fav ? 'ac_fav_on' : 'ac_fav_off', width: 20),
               ),
@@ -623,7 +623,7 @@ class _Thumb extends StatelessWidget {
       '${Uri.encodeComponent(name)}.webp',
       height: 27,
       fit: BoxFit.contain,
-      errorBuilder: (context, e, s) => FontName(id, size: 20, text: 'Abcdefg'),
+      errorBuilder: (context, e, s) => FontName(id, size: 20, text: 'أبجدهوز'),
     ),
   );
 }

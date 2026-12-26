@@ -111,7 +111,7 @@ class _AmAddPopupState extends State<AmAddPopup> {
   Widget? _state(bool audio, String empty) {
     _load(audio);
     if (_failed[audio] case final why?) {
-      final denied = why.contains('Security') || why.contains('ermission');
+      final denied = why.contains('الأمان') || why.contains('ermission');
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -120,7 +120,7 @@ class _AmAddPopupState extends State<AmAddPopup> {
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Text(
                 denied
-                    ? 'Allow access to your photos, videos and music to add them here.'
+                    ? 'اسمح بالوصول لصورك وفيديوهاتك وموسيقاك لإضافتها هنا.'
                     : 'Could not list your media: $why',
                 textAlign: TextAlign.center,
                 maxLines: 3,
@@ -139,7 +139,7 @@ class _AmAddPopupState extends State<AmAddPopup> {
                 foregroundColor: AmColors.w1,
                 minimumSize: const Size(0, 38),
               ),
-              child: Text(denied ? 'Allow Access' : 'Try Again'),
+              child: Text(denied ? 'السماح بالوصول' : 'حاول مرة أخرى'),
             ),
           ],
         ),
@@ -214,7 +214,7 @@ class _AmAddPopupState extends State<AmAddPopup> {
           Align(
             alignment: Alignment.center,
             child: const Text(
-              'No photos or videos were found',
+              'لم يتم العثور على صور أو فيديوهات',
               style: TextStyle(fontSize: 15, color: AmColors.w1),
             ),
           ),
@@ -248,7 +248,7 @@ class _AmAddPopupState extends State<AmAddPopup> {
         if (list.isEmpty)
           const Align(
             child: Text(
-              'No music or sounds were found',
+              'لم يتم العثور على موسيقى أو أصوات',
               style: TextStyle(fontSize: 15, color: AmColors.w1),
             ),
           ),
@@ -406,13 +406,13 @@ class _AmAddPopupState extends State<AmAddPopup> {
                     child: Row(
                       children: [
                         const SizedBox(width: 6),
-                        _tabButton(AmAddTab.shape, 'ic_add_object', 'Shape'),
+                        _tabButton(AmAddTab.shape, 'ic_add_object', 'شكل'),
                         _tabButton(
                           AmAddTab.media,
                           'ic_add_imagevideo',
-                          'Media',
+                          'الوسائط',
                         ),
-                        _tabButton(AmAddTab.audio, 'ic_add_audio', 'Audio'),
+                        _tabButton(AmAddTab.audio, 'ic_add_audio', 'الصوت'),
                         _tabButton(
                           AmAddTab.object,
                           'ic_add_object_element',
@@ -447,20 +447,20 @@ class _AmAddPopupState extends State<AmAddPopup> {
                   for (final (icon, label, onTap) in [
                     (
                       'ic_add_freehanddrawing',
-                      'Freehand Drawing',
+                      'رسم يدوي',
                       widget.onFreehand,
                     ),
-                    ('ic_add_vectordrawing', 'Vector Drawing', widget.onVector),
+                    ('ic_add_vectordrawing', 'رسم متجه', widget.onVector),
                   ])
                     Expanded(child: _item(icon, label, onTap: onTap)),
                   SizedBox(
                     height: 58,
-                    child: _item('ic_add_text', 'Text', onTap: widget.onText),
+                    child: _item('ic_add_text', 'نص', onTap: widget.onText),
                   ),
                   SizedBox(
                     height: 50,
                     child: Tooltip(
-                      message: 'Close',
+                      message: 'إغلاق',
                       child: InkResponse(
                         onTap: widget.onClose,
                         child: const Center(
@@ -493,7 +493,7 @@ class _AmAddPopupState extends State<AmAddPopup> {
             AmIcon('ac_media_addpopup_view_all'),
             SizedBox(height: 4),
             Text(
-              'View All',
+              'عرض الكل',
               style: TextStyle(fontSize: 12, color: AmColors.w1),
             ),
           ],
@@ -540,11 +540,11 @@ class _AmAddPopupState extends State<AmAddPopup> {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                obj('ic_camera_outline', 'Camera', widget.onCamera, 71),
+                obj('ic_camera_outline', 'كاميرا', widget.onCamera, 71),
                 obj('ic_null', 'Null', widget.onNull, 71),
               ],
             ),
-            obj('ic_empty_group', 'Empty Group', widget.onEmptyGroup, 64),
+            obj('ic_empty_group', 'مجموعة فارغة', widget.onEmptyGroup, 64),
           ],
         ),
       ),
@@ -566,7 +566,7 @@ class _AmAddPopupState extends State<AmAddPopup> {
     }
     if (list.isEmpty) {
       return const Center(
-        child: Text('No shapes found', style: TextStyle(color: AmColors.w1)),
+        child: Text('لا أشكال موجودة', style: TextStyle(color: AmColors.w1)),
       );
     }
     return LayoutBuilder(

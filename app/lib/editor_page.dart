@@ -66,32 +66,32 @@ typedef ProjectSaver = Future<bool> Function(String name, Uint8List bytes);
 /// The tabs of each tool, after AM's settings fragments.
 const _toolTabs = {
   AmTool.moveTransform: [
-    AmSettingTab('ac_ic_move', 'Move', 'location'),
-    AmSettingTab('ac_ic_rotate', 'Rotate', 'rotation'),
-    AmSettingTab('ac_ic_scale', 'Scale', 'scale'),
-    AmSettingTab('ac_ic_skew', 'Skew', 'skew'),
+    AmSettingTab('ac_ic_move', 'تحريك', 'location'),
+    AmSettingTab('ac_ic_rotate', 'تدوير', 'rotation'),
+    AmSettingTab('ac_ic_scale', 'تحجيم', 'scale'),
+    AmSettingTab('ac_ic_skew', 'إمالة', 'skew'),
   ],
-  AmTool.colorFill: [AmSettingTab('ac_ic_colorfill', 'Color', 'fill_color')],
+  AmTool.colorFill: [AmSettingTab('ac_ic_colorfill', 'اللون', 'fill_color')],
   // An empty prop: the tab keys every value of its edge at once, as AM does.
   AmTool.borderShadow: [
-    AmSettingTab('ac_ic_stroke_tab', 'Stroke', ''),
-    AmSettingTab('ac_ic_border_outline', 'Borders', ''),
-    AmSettingTab('ac_ic_shadow', 'Shadow', ''),
+    AmSettingTab('ac_ic_stroke_tab', 'حد', ''),
+    AmSettingTab('ac_ic_border_outline', 'إطارات', ''),
+    AmSettingTab('ac_ic_shadow', 'ظل', ''),
   ],
   // dp3: no tabs; the keyframe and easing buttons always take transform.opacity.
   AmTool.blendingOpacity: [
-    AmSettingTab('ac_ic_blendop', 'Blending & Opacity', 'opacity'),
+    AmSettingTab('ac_ic_blendop', 'الدمج والشفافية', 'opacity'),
   ],
-  AmTool.speed: [AmSettingTab('ac_ic_speed', 'Speed', 'speed')],
+  AmTool.speed: [AmSettingTab('ac_ic_speed', 'السرعة', 'speed')],
   // lq:1988-1996; the view tab's icon follows the camera type (_toolPanel).
   AmTool.cameraOptions: [
-    AmSettingTab('ic_cameraoption_perspective_select', 'Camera View', ''),
-    AmSettingTab('ic_cameraoption_focusblur', 'Focus Blur', ''),
-    AmSettingTab('ic_cameraoption_fog', 'Fog', ''),
+    AmSettingTab('ic_cameraoption_perspective_select', 'عرض الكاميرا', ''),
+    AmSettingTab('ic_cameraoption_focusblur', 'ضبابية التركيز', ''),
+    AmSettingTab('ic_cameraoption_fog', 'ضباب', ''),
   ],
-  AmTool.volume: [AmSettingTab('ac_ic_audio', 'Volume', 'gain')],
-  AmTool.effects: [AmSettingTab('ac_ic_effects', 'Effects', '')],
-  AmTool.editShape: [AmSettingTab('ac_add_shape', 'Edit Shape', '')],
+  AmTool.volume: [AmSettingTab('ac_ic_audio', 'الصوت', 'gain')],
+  AmTool.effects: [AmSettingTab('ac_ic_effects', 'المؤثرات', '')],
+  AmTool.editShape: [AmSettingTab('ac_add_shape', 'تعديل الشكل', '')],
 };
 
 /// The copied layers, kept across projects while the app runs, as AM's clipboard (LQ) is,
@@ -117,17 +117,17 @@ final _lockAspect = AmPref('live_shape_lock_aspect', true);
 final _sizeFromCenter = AmPref('live_shape_size_from_center', true);
 
 const _toolTitles = {
-  AmTool.moveTransform: 'Move & Transform',
-  AmTool.colorFill: 'Color & Fill',
-  AmTool.borderShadow: 'Border & Shadow',
-  AmTool.speed: 'Time Remapping',
-  AmTool.volume: 'Volume',
-  AmTool.effects: 'Effects',
-  AmTool.editShape: 'Edit Shape',
-  AmTool.editPoints: 'Edit Points',
-  AmTool.editDrawing: 'Drawing',
-  AmTool.blendingOpacity: 'Blending & Opacity',
-  AmTool.cameraOptions: 'Camera Options',
+  AmTool.moveTransform: 'التحريك والتحويل',
+  AmTool.colorFill: 'اللون والتعبئة',
+  AmTool.borderShadow: 'الإطار والظل',
+  AmTool.speed: 'إعادة توقيت',
+  AmTool.volume: 'الصوت',
+  AmTool.effects: 'المؤثرات',
+  AmTool.editShape: 'تعديل الشكل',
+  AmTool.editPoints: 'تعديل النقاط',
+  AmTool.editDrawing: 'رسم',
+  AmTool.blendingOpacity: 'الدمج والشفافية',
+  AmTool.cameraOptions: 'خيارات الكاميرا',
 };
 
 /// AM's edit screen: the project bar, the preview, the play bar and the timeline; a selected
@@ -937,7 +937,7 @@ class _EditorPageState extends State<EditorPage>
     await _edit({
       'op': 'add_drawing',
       'parent': _scope,
-      'label': 'Drawing',
+      'label': 'رسم',
       ..._newSpan(),
     });
     if (!mounted) return;
@@ -1085,7 +1085,7 @@ class _EditorPageState extends State<EditorPage>
     await _edit({
       'op': 'add_path',
       'parent': _scope,
-      'label': 'Shape',
+      'label': 'شكل',
       'color': [channel(), channel(), channel(), 1],
       ..._newSpan(),
     });
@@ -1429,7 +1429,7 @@ class _EditorPageState extends State<EditorPage>
       [
         AmMenuItem(
           'ic_add_contour',
-          'Add Contour',
+          'إضافة محيط',
           onTap: cs.last.knots.isEmpty
               ? null
               : () {
@@ -1476,7 +1476,7 @@ class _EditorPageState extends State<EditorPage>
           else
             button(
               'ac_ic_path_open',
-              'Close path',
+              'إغلاق المسار',
               n > 2
                   ? () {
                       final shape = _epShape(l);
@@ -1488,7 +1488,7 @@ class _EditorPageState extends State<EditorPage>
             ),
           button(
             c.exclude ? 'ic_emptyshape' : 'ic_fillshape',
-            c.exclude ? 'Fill' : 'Hole',
+            c.exclude ? 'تعبئة' : 'ثقب',
             ci > 0 && c.closed
                 ? () {
                     final shape = _epShape(l);
@@ -1500,7 +1500,7 @@ class _EditorPageState extends State<EditorPage>
           ),
           button(
             'ac_ic_delete',
-            'Delete contour',
+            'حذف المحيط',
             ci > 0 ? () => _epDeleteContour(l, ci) : null,
             close,
           ),
@@ -1577,17 +1577,17 @@ class _EditorPageState extends State<EditorPage>
       builder: (d) => AlertDialog(
         backgroundColor: AmColors.s8,
         title: const Text(
-          'Delete all keyframes?',
+          'حذف كل المفاتيح؟',
           style: TextStyle(color: AmColors.w1),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(d).pop(false),
-            child: const Text('Cancel'),
+            child: const Text('إلغاء'),
           ),
           TextButton(
             onPressed: () => Navigator.of(d).pop(true),
-            child: const Text('Delete'),
+            child: const Text('حذف'),
           ),
         ],
       ),
@@ -1620,7 +1620,7 @@ class _EditorPageState extends State<EditorPage>
         builder: (d) => AlertDialog(
           backgroundColor: AmColors.s8,
           title: const Text(
-            'Keyframes Required',
+            'مطلوبة مفاتيح',
             style: TextStyle(color: AmColors.w1),
           ),
           content: const Text(
@@ -1651,7 +1651,7 @@ class _EditorPageState extends State<EditorPage>
     showAmPopupMenu(anchor, [
       for (final e in {...amEasings.keys, now})
         (
-          amEasings[e] ?? 'Custom',
+          amEasings[e] ?? 'مخصص',
           () => _edit({
             'op': 'batch',
             'ops': [
@@ -1826,14 +1826,14 @@ class _EditorPageState extends State<EditorPage>
       final props = _epKeyProps(l, c);
       final (active, mixed) = _epKeyState(l, props);
       slots = [
-        EpSlot('ac_ic_back', 'Back', _epBack),
+        EpSlot('ac_ic_back', 'رجوع', _epBack),
         EpSlot(
           active && !mixed ? 'ac_ic_delete_keyframe' : 'ac_ic_add_keyframe',
-          active && !mixed ? 'Remove keyframe' : 'Add keyframe',
+          active && !mixed ? 'حذف المفتاح' : 'إضافة مفتاح',
           () => _epKeyframe(l, c),
           onLongPress: active && !mixed ? () => _epDeleteKeys(l, c) : null,
         ),
-        EpSlot('ic_animate_curve', 'Easing', () {
+        EpSlot('ic_animate_curve', 'التسارع', () {
           final box = _easingKey.currentContext;
           if (box != null) _epEasing(box, l, c);
         }),
@@ -1841,27 +1841,27 @@ class _EditorPageState extends State<EditorPage>
       ];
     } else if (onHandle && both) {
       slots = [
-        EpSlot('ac_ic_back', 'Back', _epBack),
+        EpSlot('ac_ic_back', 'رجوع', _epBack),
         EpSlot(
           'ic_pointhandle_anglelock',
-          'Lock angle',
+          'قفل الزاوية',
           () => setState(() => _lockAngle = !_lockAngle),
           active: _lockAngle,
         ),
         EpSlot(
           'ic_pointhandle_distancelock',
-          'Lock length',
+          'قفل الطول',
           _lockAngle ? () => _epCurve(l, cs) : null,
           active: _lockDist,
           dim: !_lockAngle,
         ),
-        EpSlot('ic_point_del', 'Remove handle', () => _epAddRemove(l, cs)),
+        EpSlot('ic_point_del', 'إزالة المقبض', () => _epAddRemove(l, cs)),
       ];
     } else {
       final curveOff = knot == null || h == EpHandle.curveOut || onHandle;
       slots = [
-        EpSlot('ac_ic_back', 'Back', _epBack),
-        EpSlot('ic_contour_menu', 'Contours', () {
+        EpSlot('ac_ic_back', 'رجوع', _epBack),
+        EpSlot('ic_contour_menu', 'محيطات', () {
           final box = _contourKey.currentContext;
           if (box != null) _epContourMenu(box, l, cs);
         }),
@@ -1869,7 +1869,7 @@ class _EditorPageState extends State<EditorPage>
           curveOff || knot.corner
               ? 'ac_ic_vertex_curved'
               : 'ac_ic_vertex_sharp',
-          curveOff || knot.corner ? 'Make smooth' : 'Make corner',
+          curveOff || knot.corner ? 'اجعلها ناعمة' : 'اجعلها زاوية',
           curveOff ? null : () => _epCurve(l, cs),
           dim: curveOff,
         ),
@@ -1887,10 +1887,10 @@ class _EditorPageState extends State<EditorPage>
           height: height,
           slots: slots,
           guide: _atOpenEnd(c)
-              ? 'Swipe here to position next point, then tap here to place it'
+              ? 'اسحب هنا لتحديد النقطة التالية ثم اضغط هنا لوضعها'
               : h == EpHandle.curveOut
-              ? 'Swipe to add a new point'
-              : 'Swipe to move point',
+              ? 'اسحب لإضافة نقطة جديدة'
+              : 'اسحب لتحريك النقطة',
           onPadDown: () => _padDown(l),
           onPadMove: (d) => _padMove(l, d),
           onPadUp: () => _padUp(l),
@@ -2679,11 +2679,11 @@ class _EditorPageState extends State<EditorPage>
       ],
       thumb == _frameStart(local)
           ? (
-              'Clear thumbnail frame',
+              'مسح إطار المصغّر',
               {'op': 'set_thumbnail_time', 'parent': _scope, 'ms': -1},
             )
           : (
-              'Set thumbnail frame',
+              'تعيين إطار المصغّر',
               {
                 'op': 'set_thumbnail_time',
                 'parent': _scope,
@@ -2692,7 +2692,7 @@ class _EditorPageState extends State<EditorPage>
             ),
       if (_marks.isNotEmpty)
         (
-          'Clear Bookmarks',
+          'مسح العلامات',
           {'op': 'set_bookmarks', 'parent': _scope, 'ms': const <int>[]},
         ),
     ];
@@ -2740,7 +2740,7 @@ class _EditorPageState extends State<EditorPage>
       builder: (d) => SimpleDialog(
         backgroundColor: AmColors.s8,
         title: const Text(
-          'Bookmark Beats',
+          'نبضات العلامات',
           style: TextStyle(color: AmColors.w1),
         ),
         children: [
@@ -2773,7 +2773,7 @@ class _EditorPageState extends State<EditorPage>
   /// The ways to bookmark [l]'s beats: a label and the scene times each; null (with a
   /// message) when the sound cannot be read or has no beats.
   Future<List<(String, List<int>)>?> _beatChoices(Layer l) async {
-    _message('Finding beats...');
+    _message('جارٍ البحث عن النبضات...');
     final Map<String, dynamic> b;
     try {
       b = await _call((v) => v.beats(l.src!));
@@ -2808,15 +2808,15 @@ class _EditorPageState extends State<EditorPage>
 
     final beats = all('beats'), kicks = all('kicks'), hits = all('onsets');
     if (hits.isEmpty) {
-      _message('No beats found in this sound');
+      _message('لا توجد نبضات في هذا الصوت');
       return null;
     }
     final bpm = (b['bpm'] as num).round();
     final choices = <(String, List<int>)>[
       for (final (name, share) in [
-        ('Hardest hits', 0.15),
-        ('Hard hits', 0.3),
-        ('Strong hits', 0.5),
+        ('أقوى النبضات', 0.15),
+        ('نبضات قوية', 0.3),
+        ('نبضات واضحة', 0.5),
       ])
         if (hardest(share) case final h when h.isNotEmpty)
           ('$name (${h.length})', h),
@@ -2953,7 +2953,7 @@ class _EditorPageState extends State<EditorPage>
           ? widget.name
           : '${widget.name}.xml';
       final saved = await widget.saver(name, utf8.encode(xml));
-      _message(saved ? 'Saved $name' : 'Not saved');
+      _message(saved ? 'Saved $name' : 'لم يُحفظ');
     } catch (e) {
       _message('Could not save: $e');
     }
@@ -3184,12 +3184,12 @@ class _EditorPageState extends State<EditorPage>
     if (_playing) _stopPlay();
     final viewer = _viewer!;
     final (ext, mime, title) = switch (kind) {
-      ExportKind.video => ('mp4', 'video/mp4', 'Exporting Video'),
-      ExportKind.gif => ('gif', 'image/gif', 'Exporting GIF'),
+      ExportKind.video => ('mp4', 'video/mp4', 'جارٍ تصدير الفيديو'),
+      ExportKind.gif => ('gif', 'image/gif', 'جارٍ تصدير GIF'),
       ExportKind.images => (
         'zip',
         'application/zip',
-        'Exporting Image Sequence',
+        'جارٍ تصدير تسلسل صور',
       ),
     };
     final key = '${jsonEncode(options)}\n${await _call((v) => v.save())}';
@@ -3267,7 +3267,7 @@ class _EditorPageState extends State<EditorPage>
       await _call((v) => v.export(file.path, options));
     } catch (e) {
       failure = e.toString() == 'cancelled'
-          ? 'Export cancelled'
+          ? 'أُلغي التصدير'
           : 'Could not export: $e';
     } finally {
       if (Platform.isIOS) {
@@ -3454,24 +3454,24 @@ class _EditorPageState extends State<EditorPage>
     final fx = _effect;
     return switch (tab.tooltip) {
       // swm.getKeyableSettings: only the selected row's param.
-      'Edit Shape' => [
+      'تعديل الشكل' => [
         if (_shapeRows(l) case final rows when rows.isNotEmpty)
           if (l.props.containsKey('shape.${_edgeKey(rows)}'))
             'shape.${_edgeKey(rows)}',
       ],
-      'Effects' when fx == null || fx >= l.effects.length => const [],
+      'المؤثرات' when fx == null || fx >= l.effects.length => const [],
       // RS.getKeyableSettings: only the selected row's param.
-      'Effects' => [
+      'المؤثرات' => [
         if (_fxSel(l, fx!) case final id?)
           if (l.props.containsKey('effect.$fx.$id')) 'effect.$fx.$id',
       ],
       // AM keys one value at a time: the width, or the row last tapped (gy:4111-4324).
-      'Stroke' => ['stroke.size'],
-      'Shadow' => ['shadow.${_edgeKey(_shadowRows)}'],
+      'حد' => ['stroke.size'],
+      'ظل' => ['shadow.${_edgeKey(_shadowRows)}'],
       // lq.getKeyableSettings: fov (perspective only), or the selected row's value.
-      'Camera View' => [if (l.camera['orthographic'] != true) 'camera.fov'],
-      'Focus Blur' => ['camera.${_edgeKey(_focusRows)}'],
-      'Fog' => ['camera.${_edgeKey(_fogRows)}'],
+      'عرض الكاميرا' => [if (l.camera['orthographic'] != true) 'camera.fov'],
+      'ضبابية التركيز' => ['camera.${_edgeKey(_focusRows)}'],
+      'ضباب' => ['camera.${_edgeKey(_fogRows)}'],
       _ when (_border ?? borders) < borders => [
         'border.$_border.${_edgeKey(_borderRows)}',
       ],
@@ -3541,12 +3541,12 @@ class _EditorPageState extends State<EditorPage>
         all
             ? AmMenuItem(
                 'ic_layer_clearselection',
-                'Clear Selection',
+                'إلغاء التحديد',
                 onTap: () => setState(() => _multi = {}),
               )
             : AmMenuItem(
                 'ic_layer_allmultiselect',
-                'Select All Layers',
+                'تحديد كل الطبقات',
                 onTap: _scopeLayers.isEmpty
                     ? null
                     : () => setState(() {
@@ -3557,18 +3557,18 @@ class _EditorPageState extends State<EditorPage>
               ),
         AmMenuItem(
           'ic_duplicate',
-          count('Duplicate Layer', 'Duplicate %d Layers', n),
+          count('تكرار الطبقة', 'تكرار %d طبقات', n),
           onTap: n == 0 ? null : () => _duplicateLayers(targets),
         ),
         AmMenuItem(
           n <= 1 ? 'ic_copy_style_layer' : 'ic_copy_layer',
-          count('Copy Layer', 'Copy %d Layers', n),
+          count('نسخ الطبقة', 'نسخ %d طبقات', n),
           sub: n <= 1 ? '(including style)' : null,
           onTap: n == 0 ? null : () => _copyLayers(targets),
         ),
         AmMenuItem(
           'ic_paste',
-          count('Paste Layer', 'Paste %d Layers', math.max(1, _clipCount)),
+          count('لصق الطبقة', 'لصق %d طبقات', math.max(1, _clipCount)),
           onTap: clip == null ? null : () => _pasteLayers(parent),
         ),
         AmMenuItem(
@@ -3648,7 +3648,7 @@ class _EditorPageState extends State<EditorPage>
         setState(() => _multi = {});
       case 'group' || 'mask' || 'exclude':
         if (a != 'group' && sel.length < 2) {
-          _message('Select at least two layers');
+          _message('حدد طبقتين على الأقل');
           return;
         }
         // actualBoundsFor, and the frame: that union with the scene (UNION_ELEMENTS_SCENE).
@@ -3673,7 +3673,7 @@ class _EditorPageState extends State<EditorPage>
           'op': 'group',
           'parent': _scope,
           'ids': [for (final o in sel) o.path.last],
-          'label': a == 'group' ? 'Group' : 'Group and Mask',
+          'label': a == 'group' ? 'تجميع' : 'تجميع وقناع',
           if (a != 'group') 'blending': a,
           'frame': [
             math.min(actual[0], 0),
@@ -3760,7 +3760,7 @@ class _EditorPageState extends State<EditorPage>
         await showDialog<void>(
           context: context,
           builder: (c) => AlertDialog(
-            title: const Text('Missing Fonts'),
+            title: const Text('خطوط مفقودة'),
             content: Text(
               'This project uses fonts that are not installed in Motive or on your '
               'device. Some text layers may render incorrectly.\n\nMissing Fonts:\n\n'
@@ -3825,7 +3825,7 @@ class _EditorPageState extends State<EditorPage>
         if (transform) ...[
           AmMenuItem(
             null,
-            'Flip Horizontally',
+            'قلب أفقياً',
             onTap: () => _edit({
               'op': 'scale_by',
               'path': l.path,
@@ -3834,25 +3834,25 @@ class _EditorPageState extends State<EditorPage>
           ),
           AmMenuItem(
             null,
-            'Flip Vertically',
+            'قلب رأسياً',
             onTap: () => _edit({
               'op': 'scale_by',
               'path': l.path,
               'by': [1, -1],
             }),
           ),
-          AmMenuItem(null, 'Fit Composition Area', onTap: () => fit('fit')),
-          AmMenuItem(null, 'Fill Composition Area', onTap: () => fit('fill')),
+          AmMenuItem(null, 'ملاءمة منطقة التركيب', onTap: () => fit('fit')),
+          AmMenuItem(null, 'تعبئة منطقة التركيب', onTap: () => fit('fill')),
           AmMenuItem(
             null,
-            'Stretch to Composition Area',
+            'تمديد لمنطقة التركيب',
             onTap: () => fit('stretch'),
           ),
         ],
         if (visual.contains(l.kind))
           AmMenuItem(
             null,
-            l.clippingMask ? 'Release Clipping Mask' : 'Create Clipping Mask',
+            l.clippingMask ? 'تحرير قناع القص' : 'إنشاء قناع قص',
             divider: true,
             onTap:
                 !l.clippingMask &&
@@ -3867,7 +3867,7 @@ class _EditorPageState extends State<EditorPage>
         if (l.kind == 'group')
           AmMenuItem(
             null,
-            'Ungroup',
+            'فك التجميع',
             onTap: () async {
               await _edit({
                 'op': 'ungroup',
@@ -3880,7 +3880,7 @@ class _EditorPageState extends State<EditorPage>
         if (video)
           AmMenuItem(
             null,
-            'Extract Audio',
+            'استخراج الصوت',
             onTap: () async {
               await _edit({'op': 'extract_audio', 'path': l.path});
               if (mounted) setState(_deselect);
@@ -4148,7 +4148,7 @@ class _EditorPageState extends State<EditorPage>
               icon: _pixel
                   ? 'ic_viewmode_pixel_preview_on'
                   : 'ic_viewmode_pixel_preview_off',
-              tooltip: 'Pixel preview',
+              tooltip: 'معاينة البكسل',
               onPressed: () => setState(() => _pixel = !_pixel),
             ),
           ),
@@ -4156,7 +4156,7 @@ class _EditorPageState extends State<EditorPage>
             Builder(
               builder: (anchor) => AmIconButton(
                 icon: 'ic_preview_mode_grid_off',
-                tooltip: _grid ? 'Hide grid' : 'Show grid',
+                tooltip: _grid ? 'إخفاء الشبكة' : 'إظهار الشبكة',
                 color: _grid ? AmColors.y1 : AmColors.w1,
                 onPressed: () {
                   setState(() => _grid = !_grid);
@@ -4173,7 +4173,7 @@ class _EditorPageState extends State<EditorPage>
                       2 => 'ic_preview_mode_solo_off_50',
                       _ => 'ic_preview_mode_solo_off',
                     },
-                    tooltip: 'Solo',
+                    tooltip: 'منفرد',
                     onPressed: () =>
                         setState(() => _soloMode = (_soloMode + 1) % 3),
                   )
@@ -4189,7 +4189,7 @@ class _EditorPageState extends State<EditorPage>
                     icon: _cameraView
                         ? 'ic_preview_mode_camera_on'
                         : 'ic_preview_mode_camera_off',
-                    tooltip: 'Active Camera View',
+                    tooltip: 'عرض الكاميرا النشط',
                     color: _cameraView ? AmColors.y1 : AmColors.w1,
                     onPressed: () {
                       setState(() => _cameraView = !_cameraView);
@@ -4218,7 +4218,7 @@ class _EditorPageState extends State<EditorPage>
                     Expanded(
                       child: AmIconButton(
                         icon: 'ic_viewmode_zoom_in',
-                        tooltip: 'Zoom in',
+                        tooltip: 'تكبير',
                         onPressed: () => _setZoom(
                           _zoomSteps.firstWhere(
                             (s) => s > _zoom + 1e-6,
@@ -4244,7 +4244,7 @@ class _EditorPageState extends State<EditorPage>
                     Expanded(
                       child: AmIconButton(
                         icon: 'ic_viewmode_zoom_out',
-                        tooltip: 'Zoom out',
+                        tooltip: 'تصغير',
                         onPressed: () => _setZoom(
                           _zoomSteps.lastWhere(
                             (s) => s < _zoom - 1e-6,
@@ -4288,7 +4288,7 @@ class _EditorPageState extends State<EditorPage>
   }
 
   Future<void> _rename(Layer l) async {
-    final label = await _ask('Rename layer', l.label, ok: 'Rename');
+    final label = await _ask('إعادة تسمية الطبقة', l.label, ok: 'إعادة تسمية');
     if (label != null && label != l.label) {
       _edit({'op': 'set_label', 'path': l.path, 'label': label});
     }
@@ -4296,11 +4296,11 @@ class _EditorPageState extends State<EditorPage>
 
   /// Asks for `#AARRGGBB`; null if cancelled or not a color.
   Future<List<double>?> _pickColor(List<double> current) async {
-    final text = await _ask('Color (#AARRGGBB)', _hex(current));
+    final text = await _ask('اللون (#AARRGGBB)', _hex(current));
     if (text == null) return null;
     final m = RegExp(r'^#?([0-9a-fA-F]{8})$').firstMatch(text.trim());
     if (m == null) {
-      _message('Not changed: use #AARRGGBB');
+      _message('لم يتغيّر: استخدم #AARRGGBB');
       return null;
     }
     final n = int.parse(m.group(1)!, radix: 16);
@@ -4375,7 +4375,7 @@ class _EditorPageState extends State<EditorPage>
           actions: [
             TextButton(
               onPressed: () => Navigator.of(d).pop(false),
-              child: const Text('Only this one'),
+              child: const Text('هذا فقط'),
             ),
             TextButton(
               onPressed: () => Navigator.of(d).pop(true),
@@ -4396,7 +4396,7 @@ class _EditorPageState extends State<EditorPage>
   }) async {
     final dir = widget.mediaDir;
     if (dir == null) {
-      _message('This project has no media folder');
+      _message('هذا المشروع ليس فيه مجلد وسائط');
       return null;
     }
     try {
@@ -4591,7 +4591,7 @@ class _EditorPageState extends State<EditorPage>
                                       ),
                                       SizedBox(height: 16),
                                       Text(
-                                        'Preparing the renderer…',
+                                        'جارٍ تجهيز محرك العرض…',
                                         style: TextStyle(color: AmColors.w1),
                                       ),
                                     ],
@@ -4632,21 +4632,21 @@ class _EditorPageState extends State<EditorPage>
 
   /// What [_deskKeys] binds, for the shortcut list; Mod is Cmd on a Mac, Ctrl elsewhere.
   static const deskKeyList = [
-    ('Space', 'Play or pause'),
-    ('Left / Right', 'Previous or next bookmark, layer edge or keyframe'),
-    ('Shift + Left / Right', 'One frame back or ahead'),
-    ('Home / End', 'Start or end'),
-    ('M', 'Add or remove a bookmark at the playhead'),
-    ('S', 'Split the selected layer at the playhead'),
+    ('مسافة', 'تشغيل أو إيقاف'),
+    ('Left / Right', 'العلامة أو حافة الطبقة أو المفتاح السابق أو التالي'),
+    ('Shift + Left / Right', 'إطار للخلف أو للأمام'),
+    ('Home / End', 'البداية أو النهاية'),
+    ('M', 'إضافة أو إزالة علامة عند المؤشر'),
+    ('S', 'تقسيم الطبقة المحددة عند المؤشر'),
     ('[ / ]', 'Trim the selected layer\'s start or end to the playhead'),
-    ('Mod + C / V', 'Copy or paste layers'),
-    ('Mod + D', 'Duplicate layers'),
-    ('Delete', 'Delete the selected layer'),
-    ('Mod + Z', 'Undo'),
-    ('Mod + Shift + Z, Mod + Y', 'Redo'),
-    ('Mod + E', 'Export'),
-    ('Esc', 'Deselect'),
-    ('?', 'This list'),
+    ('Mod + C / V', 'نسخ أو لصق الطبقات'),
+    ('Mod + D', 'تكرار الطبقات'),
+    ('حذف', 'حذف الطبقة المحددة'),
+    ('Mod + Z', 'تراجع'),
+    ('Mod + Shift + Z, Mod + Y', 'إعادة'),
+    ('Mod + E', 'تصدير'),
+    ('Esc', 'إلغاء التحديد'),
+    ('?', 'هذه القائمة'),
   ];
 
   /// DeskShortcuts' defaults that Motive has actions for, and Motive's own; Mod is Cmd on a
@@ -4727,7 +4727,7 @@ class _EditorPageState extends State<EditorPage>
     builder: (d) => AlertDialog(
       backgroundColor: AmColors.s8,
       title: const Text(
-        'Keyboard Shortcuts',
+        'اختصارات لوحة المفاتيح',
         style: TextStyle(color: AmColors.w1),
       ),
       content: SingleChildScrollView(
@@ -4759,7 +4759,7 @@ class _EditorPageState extends State<EditorPage>
       actions: [
         TextButton(
           onPressed: () => Navigator.of(d).pop(),
-          child: const Text('Close'),
+          child: const Text('إغلاق'),
         ),
       ],
     ),
@@ -4916,7 +4916,7 @@ class _EditorPageState extends State<EditorPage>
                     if (selected.kind == 'audio' && selected.src != null)
                       AmInspectorSection(
                         icon: 'ic_bookmark_add',
-                        label: 'Bookmark Beats',
+                        label: 'نبضات العلامات',
                         open: _deskBeats?.$1 == selected.id,
                         onTap: () => _toggleDeskBeats(selected),
                         child: switch (_deskBeats?.$2) {
@@ -4993,13 +4993,13 @@ class _EditorPageState extends State<EditorPage>
 
   Widget _navBar() => AmNavBar(
     title: _scope.isNotEmpty
-        ? (_find(_scope)?.label ?? 'Group')
+        ? (_find(_scope)?.label ?? 'تجميع')
         : _title ??
               widget.name.replaceFirst(
                 RegExp(r'\.xml$', caseSensitive: false),
                 '',
               ),
-    exitTooltip: _scope.isEmpty ? 'Back to projects' : 'Leave group',
+    exitTooltip: _scope.isEmpty ? 'Back to projects' : 'مغادرة المجموعة',
     onExit: () => _scope.isEmpty
         ? Navigator.of(context).maybePop()
         : setState(_leaveGroup),
@@ -5198,7 +5198,7 @@ class _EditorPageState extends State<EditorPage>
             right: 6,
             bottom: 6,
             child: Tooltip(
-              message: 'Add layer',
+              message: 'إضافة طبقة',
               child: InkResponse(
                 onTap: _openAdd,
                 radius: 36,
@@ -5484,7 +5484,7 @@ class _EditorPageState extends State<EditorPage>
           icon: _canvasMode
               ? 'ic_viewmode_canvas_zoom_on'
               : 'ic_viewmode_canvas_zoom_off',
-          tooltip: _canvasMode ? 'Stop zooming the canvas' : 'Zoom the canvas',
+          tooltip: _canvasMode ? 'إيقاف تكبير مساحة العمل' : 'تكبير مساحة العمل',
           onPressed: () => setState(() => _canvasMode = !_canvasMode),
         ),
       ),
@@ -5570,7 +5570,7 @@ class _EditorPageState extends State<EditorPage>
         padding: const EdgeInsets.all(16),
         children: [
           const Text(
-            'Not drawn in this frame',
+            'غير مرسوم في هذا الإطار',
             style: TextStyle(fontSize: 16, color: AmColors.w1),
           ),
           const SizedBox(height: 8),
@@ -5596,7 +5596,7 @@ class _EditorPageState extends State<EditorPage>
       tabs = [
         const AmSettingTab(
           'ic_cameraoption_parallel_select',
-          'Camera View',
+          'عرض الكاميرا',
           '',
         ),
         ...tabs.sublist(1),
@@ -5606,7 +5606,7 @@ class _EditorPageState extends State<EditorPage>
       tabs = [
         // mP: tapping the active Move tab swaps in its alt tab, Pivot.
         if (_pivotTab)
-          const AmSettingTab('ac_ic_move_pivot', 'Pivot', 'pivot')
+          const AmSettingTab('ac_ic_move_pivot', 'المحور', 'pivot')
         else
           tabs[0],
         // A camera has no Skew tab.
@@ -5647,7 +5647,7 @@ class _EditorPageState extends State<EditorPage>
           ? null
           : props.isEmpty
           ? () => _message(switch (tool) {
-              AmTool.editShape => 'This shape has no settings',
+              AmTool.editShape => 'هذا الشكل ليس فيه إعدادات',
               _ => '',
             })
           : () => _toggleKeyframes(l, props),
@@ -5677,13 +5677,13 @@ class _EditorPageState extends State<EditorPage>
       more: tool == AmTool.moveTransform
           ? [
               switch (tabs[tab].prop) {
-                'location' => ('Reset Location', 'location'),
-                'pivot' => ('Reset Pivot Point', 'pivot'),
-                'rotation' => ('Reset Rotation', 'rotation'),
-                'scale' => ('Reset Scale', 'scale'),
-                _ => ('Reset Skew', 'skew'),
+                'location' => ('تصفير الموضع', 'location'),
+                'pivot' => ('تصفير المحور', 'pivot'),
+                'rotation' => ('تصفير الدوران', 'rotation'),
+                'scale' => ('تصفير التحجيم', 'scale'),
+                _ => ('تصفير الإمالة', 'skew'),
               },
-              ('Reset Transform', 'transform'),
+              ('تصفير التحويل', 'transform'),
             ].map((e) => (e.$1, () => _resetTransform(l, e.$2))).toList()
           : tool != AmTool.effects
           ? null
@@ -5699,15 +5699,15 @@ class _EditorPageState extends State<EditorPage>
         (AmTool.borderShadow, _) => ColoredBox(
           color: AmColors.a9,
           child: switch (tabs[tab].tooltip) {
-            'Stroke' => _strokeTab(l),
-            'Borders' => _bordersTab(l),
+            'حد' => _strokeTab(l),
+            'إطارات' => _bordersTab(l),
             _ => _shadowTab(l),
           },
         ),
         (AmTool.blendingOpacity, _) => _blendingPanel(l),
         (AmTool.cameraOptions, _) => switch (tabs[tab].tooltip) {
-          'Camera View' => _cameraViewTab(l),
-          'Focus Blur' => _focusBlurTab(l),
+          'عرض الكاميرا' => _cameraViewTab(l),
+          'ضبابية التركيز' => _focusBlurTab(l),
           _ => _fogTab(l),
         },
         (AmTool.speed, _) => _speedTab(l),
@@ -5928,12 +5928,12 @@ class _EditorPageState extends State<EditorPage>
             child: _zGroup
                 ? AmPadGuide(
                     fontSize: _titleScaler.scale(14),
-                    text: 'Swipe here to adjust Z position',
+                    text: 'اسحب هنا لضبط الترتيب العمقي',
                     zArrows: true,
                   )
                 : AmPadGuide(
                     fontSize: _titleScaler.scale(14),
-                    text: 'Swipe here to move layer',
+                    text: 'اسحب هنا لتحريك الطبقة',
                   ),
           ),
           Positioned(
@@ -6027,7 +6027,7 @@ class _EditorPageState extends State<EditorPage>
     onEnd: () => _dragEnd(l),
     child: AmPadGuide(
       fontSize: _titleScaler.scale(14),
-      text: 'Swipe here to move pivot point',
+      text: 'اسحب هنا لتحريك المحور',
     ),
   );
 
@@ -6082,7 +6082,7 @@ class _EditorPageState extends State<EditorPage>
       if (b == null || scale.length < 2) return;
       final old = height ? h : w;
       _askIn(
-        height ? 'Height' : 'Width',
+        height ? 'الارتفاع' : 'العرض',
         old,
         0,
         999999,
@@ -6126,7 +6126,7 @@ class _EditorPageState extends State<EditorPage>
             children: [
               _tfBox(
                 b == null ? '' : w.toStringAsFixed(1),
-                'Width',
+                'العرض',
                 AmColors.y1,
                 () => ask(false),
               ),
@@ -6134,8 +6134,8 @@ class _EditorPageState extends State<EditorPage>
                 padding: const EdgeInsets.symmetric(horizontal: 5),
                 child: Tooltip(
                   message: lock
-                      ? 'Unlink width and height'
-                      : 'Link width and height',
+                      ? 'فصل العرض عن الارتفاع'
+                      : 'ربط العرض والارتفاع',
                   child: Material(
                     color: const Color(0x4cffffff),
                     borderRadius: BorderRadius.circular(3.75),
@@ -6160,7 +6160,7 @@ class _EditorPageState extends State<EditorPage>
               ),
               _tfBox(
                 b == null ? '' : h.toStringAsFixed(1),
-                'Height',
+                'الارتفاع',
                 lock ? AmColors.y1 : AmColors.w1,
                 () => ask(true),
               ),
@@ -6337,7 +6337,7 @@ class _EditorPageState extends State<EditorPage>
                 children: [
                   retime(
                     'ac_ic_retime_extend_start',
-                    'Extend start',
+                    'تمديد البداية',
                     now < l.startMs,
                     false,
                     const BorderRadius.horizontal(left: Radius.circular(4)),
@@ -6361,7 +6361,7 @@ class _EditorPageState extends State<EditorPage>
                   gap,
                   retime(
                     'ic_ac_ic_retime_extend_end',
-                    'Extend end',
+                    'تمديد النهاية',
                     now > l.endMs,
                     true,
                     const BorderRadius.horizontal(right: Radius.circular(4)),
@@ -6481,7 +6481,7 @@ class _EditorPageState extends State<EditorPage>
       color: AmColors.a9,
       child: Column(
         children: [
-          _cameraHeader(l, 'Focus Blur', 'focus_blur'),
+          _cameraHeader(l, 'ضبابية التركيز', 'focus_blur'),
           Expanded(
             child: ListView(
               padding: EdgeInsets.zero,
@@ -6489,7 +6489,7 @@ class _EditorPageState extends State<EditorPage>
                 _spinnerRow(
                   l,
                   name: 'focus_distance',
-                  caption: 'Focus Distance',
+                  caption: 'مسافة التركيز',
                   prop: 'camera.focus_distance',
                   rows: _focusRows,
                   step: 1,
@@ -6502,7 +6502,7 @@ class _EditorPageState extends State<EditorPage>
                 _spinnerRow(
                   l,
                   name: 'depth_of_field',
-                  caption: 'Depth of Field',
+                  caption: 'عمق الميدان',
                   prop: 'camera.depth_of_field',
                   rows: _focusRows,
                   step: 1,
@@ -6512,7 +6512,7 @@ class _EditorPageState extends State<EditorPage>
                 _spinnerRow(
                   l,
                   name: 'blur_strength',
-                  caption: 'Blur Strength',
+                  caption: 'قوة الضبابية',
                   prop: 'camera.blur_strength',
                   rows: _focusRows,
                   step: 0.005,
@@ -6532,15 +6532,15 @@ class _EditorPageState extends State<EditorPage>
     color: AmColors.a9,
     child: Column(
       children: [
-        _cameraHeader(l, 'Fog', 'fog'),
+        _cameraHeader(l, 'ضباب', 'fog'),
         Expanded(
           child: ListView(
             padding: EdgeInsets.zero,
             children: [
               _colorRow(l, 'camera.fog_color', _fogRows, name: 'fog_color'),
               for (final (name, caption) in [
-                ('fog_near', 'Near Distance'),
-                ('fog_far', 'Far Distance'),
+                ('fog_near', 'المسافة القريبة'),
+                ('fog_far', 'المسافة البعيدة'),
               ])
                 _spinnerRow(
                   l,
@@ -6613,7 +6613,7 @@ class _EditorPageState extends State<EditorPage>
                 height: 37.5,
                 child: Center(
                   child: Text(
-                    'Camera View',
+                    'عرض الكاميرا',
                     style: TextStyle(fontSize: 15, color: amP6),
                   ),
                 ),
@@ -6643,7 +6643,7 @@ class _EditorPageState extends State<EditorPage>
                       'orthographic': !ortho,
                     }),
                     child: Tooltip(
-                      message: ortho ? 'Orthographic' : 'Perspective',
+                      message: ortho ? 'متعامد' : 'منظور',
                       child: Center(
                         child: AmIcon(
                           ortho
@@ -6681,7 +6681,7 @@ class _EditorPageState extends State<EditorPage>
                   child: Center(
                     child: box(
                       '${fov.toStringAsFixed(1)}º',
-                      'View angle',
+                      'زاوية العرض',
                       () => _askIn(
                         '',
                         fov,
@@ -6699,7 +6699,7 @@ class _EditorPageState extends State<EditorPage>
                   child: Center(
                     child: box(
                       '${zoom.truncate()}',
-                      'Zoom',
+                      'تكبير',
                       () => _askIn(
                         '',
                         zoom,
@@ -6766,7 +6766,7 @@ class _EditorPageState extends State<EditorPage>
                   const SizedBox(width: 8),
                   Semantics(
                     button: true,
-                    label: 'Opacity',
+                    label: 'الشفافية',
                     child: GestureDetector(
                       onTap: () => _askIn(
                         '',
@@ -6846,7 +6846,7 @@ class _EditorPageState extends State<EditorPage>
               Builder(
                 builder: (anchor) => AmColorView(
                   color: _color(_value(l, 'stroke.color')),
-                  label: 'Stroke color',
+                  label: 'لون الحد',
                   onTap: () => _edgeColor(anchor, l, 'stroke.color'),
                 ),
               ),
@@ -6963,7 +6963,7 @@ class _EditorPageState extends State<EditorPage>
           visible: !hidden,
           child: Semantics(
             button: true,
-            label: start ? 'Start' : 'End',
+            label: start ? 'البداية' : 'النهاية',
             child: GestureDetector(
               onTap: () => _toggleEndPicker(start),
               child: Container(
@@ -6996,7 +6996,7 @@ class _EditorPageState extends State<EditorPage>
                     Center(
                       child: style == 'none'
                           ? Text(
-                              start ? 'Start' : 'End',
+                              start ? 'البداية' : 'النهاية',
                               style: TextStyle(
                                 fontSize: _titleScaler.scale(14),
                                 color: active ? AmColors.y1 : AmColors.w1,
@@ -7024,7 +7024,7 @@ class _EditorPageState extends State<EditorPage>
         children: [
           Column(
             children: [
-              _edgeHeader(l, 'Stroke', 'stroke'),
+              _edgeHeader(l, 'حد', 'stroke'),
               const SizedBox(height: 5),
               SizedBox(
                 height: 57,
@@ -7048,7 +7048,7 @@ class _EditorPageState extends State<EditorPage>
                       top: 6,
                       child: AmValueBox(
                         width: 55,
-                        label: 'Stroke width',
+                        label: 'عرض الحد',
                         text: size.toStringAsFixed(1),
                         onTap: () => _askIn(
                           '',
@@ -7214,7 +7214,7 @@ class _EditorPageState extends State<EditorPage>
                   end: 4,
                   top: 3 + half / 2 - 22.5,
                   child: AmValueBox(
-                    label: 'End size',
+                    label: 'الحجم عند النهاية',
                     text: '${(endSize * 100).round()}%',
                     onTap: () => _askIn(
                       '',
@@ -7290,7 +7290,7 @@ class _EditorPageState extends State<EditorPage>
     Set<String> rows, {
     Color label = amS10,
     String name = 'color',
-    String caption = 'Color',
+    String caption = 'اللون',
   }) => SizedBox(
     height: 38,
     child: Row(
@@ -7432,7 +7432,7 @@ class _EditorPageState extends State<EditorPage>
     String prop,
     Set<String> rows, {
     String name = 'offset',
-    String caption = 'Position',
+    String caption = 'الموضع',
     Color label = amS10,
     double min = -9999,
     double max = 9999,
@@ -7557,7 +7557,7 @@ class _EditorPageState extends State<EditorPage>
 
   Widget _shadowTab(Layer l) => Column(
     children: [
-      _edgeHeader(l, 'Shadow', 'shadow'),
+      _edgeHeader(l, 'ظل', 'shadow'),
       Expanded(
         child: ListView(
           padding: EdgeInsets.zero,
@@ -7566,7 +7566,7 @@ class _EditorPageState extends State<EditorPage>
             _spinnerRow(
               l,
               name: 'size',
-              caption: 'Size',
+              caption: 'الحجم',
               prop: 'shadow.size',
               rows: _shadowRows,
               step: 1,
@@ -7578,7 +7578,7 @@ class _EditorPageState extends State<EditorPage>
             _spinnerRow(
               l,
               name: 'opacity',
-              caption: 'Alpha',
+              caption: 'الشفافية',
               prop: 'shadow.opacity',
               rows: _shadowRows,
               step: 0.01,
@@ -7618,7 +7618,7 @@ class _EditorPageState extends State<EditorPage>
   Layer? get _shadowDragged {
     final sel = _selected;
     final l = sel == null || _playing ? null : _find(sel);
-    return l != null && _edgeTabOf(l) == 'Shadow' ? l : null;
+    return l != null && _edgeTabOf(l) == 'ظل' ? l : null;
   }
 
   static const _borderRows = {'color', 'size'};
@@ -7631,9 +7631,9 @@ class _EditorPageState extends State<EditorPage>
       return _borderSettings(l, borders, open);
     }
     String side(int i) => switch ((borders[i] as Map)['direction']) {
-      'outside' => 'Outside',
-      'centered' => 'Center',
-      _ => 'Inside',
+      'outside' => 'خارج',
+      'centered' => 'الوسط',
+      _ => 'داخل',
     };
     final full = borders.length >= 8;
     // shortcut: AM grows a border's settings out of its row in 200 ms; these switch at once.
@@ -7709,7 +7709,7 @@ class _EditorPageState extends State<EditorPage>
       footer: Semantics(
         button: true,
         enabled: !full,
-        label: 'Add Border',
+        label: 'إضافة إطار',
         child: GestureDetector(
           onTap: full
               ? null
@@ -7736,7 +7736,7 @@ class _EditorPageState extends State<EditorPage>
                 ),
                 const SizedBox(width: 6.5),
                 Text(
-                  'Add Border',
+                  'إضافة إطار',
                   style: TextStyle(
                     fontSize: _titleScaler.scale(14),
                     color: full ? const Color(0xffa6a6a6) : AmColors.w1,
@@ -7779,7 +7779,7 @@ class _EditorPageState extends State<EditorPage>
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Border',
+                      'إطار',
                       style: TextStyle(
                         fontSize: _titleScaler.scale(14),
                         color: AmColors.w1,
@@ -7788,7 +7788,7 @@ class _EditorPageState extends State<EditorPage>
                   ),
                   AmIconButton(
                     icon: 'ac_ic_delete',
-                    tooltip: 'Delete border',
+                    tooltip: 'حذف الإطار',
                     color: const Color(0xffeaebed),
                     width: 36,
                     onPressed: () {
@@ -7817,7 +7817,7 @@ class _EditorPageState extends State<EditorPage>
                     height: 38,
                     child: Center(
                       child: AmSelector(
-                        options: const ['Inside', 'Center', 'Outside'],
+                        options: const ['داخل', 'الوسط', 'خارج'],
                         selected: direction,
                         onSelect: (i) {
                           if (i != direction) {
@@ -7838,7 +7838,7 @@ class _EditorPageState extends State<EditorPage>
                   _spinnerRow(
                     l,
                     name: 'size',
-                    caption: 'Size',
+                    caption: 'الحجم',
                     prop: 'border.$open.size',
                     rows: _borderRows,
                     step: 1,
@@ -8127,20 +8127,20 @@ class _EditorPageState extends State<EditorPage>
         icon: live
             ? (lock ? 'ic_screen_lock' : 'ic_screen_unlock')
             : (lock ? 'ic_screen_lock_disable' : 'ic_screen_unlock_disable'),
-        tooltip: 'Lock aspect ratio',
+        tooltip: 'قفل النسبة',
         pref: _lockAspect,
-        on: 'Aspect Ratio Locked',
-        off: 'Resize Freely',
+        on: 'النسبة مقفولة',
+        off: 'تحجيم حر',
         end: 7,
       ),
       toggle(
         icon: live
             ? (center ? 'ic_shape_twoway' : 'ic_shape_oneway')
             : (center ? 'ic_shape_twoway_disable' : 'ic_shape_oneway_disable'),
-        tooltip: 'Size from center',
+        tooltip: 'الحجم من المركز',
         pref: _sizeFromCenter,
-        on: 'Size from center',
-        off: 'Size from edge',
+        on: 'الحجم من المركز',
+        off: 'الحجم من الحافة',
         end: 2,
       ),
     ];
@@ -8181,7 +8181,7 @@ class _EditorPageState extends State<EditorPage>
     final clip = _fxClip;
     return [
       (
-        'Copy Effects',
+        'نسخ المؤثرات',
         l.effects.isEmpty
             ? null
             : () async {
@@ -8194,7 +8194,7 @@ class _EditorPageState extends State<EditorPage>
               },
       ),
       (
-        clip?.from.length == 1 ? 'Paste Effect' : 'Paste Effects',
+        clip?.from.length == 1 ? 'Paste Effect' : 'لصق المؤثرات',
         clip == null || clip.from.isEmpty
             ? null
             : () => _edit({
@@ -8214,7 +8214,7 @@ class _EditorPageState extends State<EditorPage>
     final same = clip == null ? -1 : clip.ids.indexOf(l.effects[i].id);
     showAmPopupMenu(anchor, width: 315, [
       (
-        'Reset to Defaults',
+        'إرجاع للافتراضي',
         () => _edit({
           'op': 'reset_effect',
           'path': l.path,
@@ -8227,7 +8227,7 @@ class _EditorPageState extends State<EditorPage>
         }),
       ),
       (
-        'Duplicate',
+        'تكرار',
         () async {
           final xml = await _copyLayer(l);
           await _edit({
@@ -8240,7 +8240,7 @@ class _EditorPageState extends State<EditorPage>
         },
       ),
       (
-        'Copy Effect',
+        'نسخ المؤثر',
         () async {
           final xml = await _copyLayer(l);
           _fxClip = (xml: xml, from: [i], ids: [l.effects[i].id]);
@@ -8248,7 +8248,7 @@ class _EditorPageState extends State<EditorPage>
       ),
       if (clip != null && same >= 0)
         (
-          'Paste Effect Settings',
+          'لصق إعدادات المؤثر',
           () => _edit({
             'op': 'paste_effect_settings',
             'path': l.path,
@@ -9303,7 +9303,7 @@ class _AskDialogState extends State<_AskDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Cancel', style: TextStyle(color: AmColors.w1)),
+        child: const Text('إلغاء', style: TextStyle(color: AmColors.w1)),
       ),
       TextButton(
         onPressed: () => Navigator.of(context).pop(_controller.text),
@@ -9545,11 +9545,11 @@ class _PickDialogState extends State<_PickDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Cancel', style: TextStyle(color: AmColors.w1)),
+        child: const Text('إلغاء', style: TextStyle(color: AmColors.w1)),
       ),
       TextButton(
         onPressed: () => Navigator.of(context).pop(_picked),
-        child: const Text('Paste', style: TextStyle(color: AmColors.y1)),
+        child: const Text('لصق', style: TextStyle(color: AmColors.y1)),
       ),
     ],
   );

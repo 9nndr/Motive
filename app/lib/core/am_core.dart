@@ -125,7 +125,7 @@ Inspection inspectBytes(Uint8List bytes) {
       _free(out);
     }
     if (json['ok'] != true) {
-      throw InspectFailure(json['error'] as String? ?? 'unknown error');
+      throw InspectFailure(json['error'] as String? ?? 'خطأ غير معروف');
     }
     return Inspection(json);
   } finally {

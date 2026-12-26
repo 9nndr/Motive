@@ -183,11 +183,11 @@ class _ExportResultPageState extends State<ExportResultPage> {
                   child: Center(
                     child: Text(
                       switch (widget.mime) {
-                        'video/mp4' => 'Share Video',
-                        'image/gif' => 'Share Gif',
-                        'application/zip' => 'Share Image Sequence',
-                        amprojMime => 'Share Project Package',
-                        _ => 'Share',
+                        'video/mp4' => 'مشاركة فيديو',
+                        'image/gif' => 'مشاركة GIF',
+                        'application/zip' => 'مشاركة تسلسل صور',
+                        amprojMime => 'مشاركة حزمة المشروع',
+                        _ => 'مشاركة',
                       },
                       style: const TextStyle(
                         fontSize: 17,
@@ -232,7 +232,7 @@ class _ExportResultPageState extends State<ExportResultPage> {
                                       height: 20,
                                       color: AmColors.w1,
                                     ),
-                              label: _saved ? 'Saved' : 'Save',
+                              label: _saved ? 'تم الحفظ' : 'حفظ',
                               onTap: _saving || _saved ? null : _save,
                             ),
                           ),
@@ -245,7 +245,7 @@ class _ExportResultPageState extends State<ExportResultPage> {
                                 height: 20,
                                 color: AmColors.w1,
                               ),
-                              label: 'Share',
+                              label: 'مشاركة',
                               onTap: _share,
                             ),
                           ),
@@ -334,7 +334,7 @@ class _ExportResultPageState extends State<ExportResultPage> {
                   : v.isInitialized
                   ? Semantics(
                       button: true,
-                      label: v.isPlaying ? 'Pause' : 'Play',
+                      label: v.isPlaying ? 'إيقاف مؤقت' : 'تشغيل',
                       child: GestureDetector(
                         onTap: _togglePlay,
                         child: AspectRatio(
@@ -367,14 +367,14 @@ class _ExportResultPageState extends State<ExportResultPage> {
                     (false, true) => 'ac_ic_play_repeat',
                     (false, false) => 'ac_ic_play',
                   },
-                  tooltip: v.isPlaying ? 'Pause' : 'Play',
+                  tooltip: v.isPlaying ? 'إيقاف مؤقت' : 'تشغيل',
                   color: AmColors.w1,
                   onPressed: v.isInitialized ? _togglePlay : null,
                   onLongPress: v.isInitialized
                       ? () {
                           HapticFeedback.mediumImpact();
                           p.setLooping(!v.isLooping);
-                          _message(v.isLooping ? 'Loop off' : 'Loop on');
+                          _message(v.isLooping ? 'تكرار متوقف' : 'تكرار مفعّل');
                         }
                       : null,
                 ),
@@ -445,7 +445,7 @@ class AmExportProgress extends StatelessWidget {
     required this.progress,
     required this.left,
     required this.onCancel,
-    this.title = 'Exporting Video',
+    this.title = 'جارٍ تصدير الفيديو',
   });
 
   /// "Exporting Video", "Exporting GIF" or "Exporting Image Sequence".
@@ -549,7 +549,7 @@ class AmExportProgress extends StatelessWidget {
                 minimumSize: const Size(96, 48),
                 textStyle: const TextStyle(fontSize: 17),
               ),
-              child: const Text('Cancel'),
+              child: const Text('إلغاء'),
             ),
             const SizedBox(height: 20),
             const Row(
@@ -642,7 +642,7 @@ class _ZipFramesState extends State<_ZipFrames> {
     }
     if (frames.isEmpty) {
       return const Center(
-        child: Text('No frames', style: TextStyle(color: AmColors.w1)),
+        child: Text('لا إطارات', style: TextStyle(color: AmColors.w1)),
       );
     }
     Widget step(String icon, String tip, int to) => SizedBox(
@@ -674,12 +674,12 @@ class _ZipFramesState extends State<_ZipFrames> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              step('ic_exportpreview_prev', 'Previous frame', _at - 1),
+              step('ic_exportpreview_prev', 'الإطار السابق', _at - 1),
               Text(
                 '${_at + 1}/${frames.length}',
                 style: const TextStyle(fontSize: 13, color: AmColors.w1),
               ),
-              step('ic_exportpreview_next', 'Next frame', _at + 1),
+              step('ic_exportpreview_next', 'الإطار التالي', _at + 1),
             ],
           ),
         ),

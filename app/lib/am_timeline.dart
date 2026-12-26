@@ -866,7 +866,7 @@ class _AmTimelineState extends State<AmTimeline>
                     height: 38,
                     child: Semantics(
                       button: true,
-                      label: onMark ? 'Remove bookmark' : 'Add bookmark',
+                      label: onMark ? 'إزالة العلامة' : 'إضافة علامة',
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: widget.onToggleBookmark,
@@ -1007,7 +1007,7 @@ class _Header extends StatelessWidget {
             bottom: 0,
             width: 44,
             child: Tooltip(
-              message: layer.hidden ? 'Show' : 'Hide',
+              message: layer.hidden ? 'إظهار' : 'إخفاء',
               child: InkResponse(
                 onTap: onToggleHidden,
                 radius: 18,

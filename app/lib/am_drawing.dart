@@ -46,10 +46,10 @@ int amStrokeStop(double width) {
 
 /// DrawingTool, top to bottom as the panel lists them.
 const amDrawingTools = [
-  ('pen', 'ic_pen', 'Pen'),
-  ('brush', 'ic_brush', 'Brush'),
-  ('fill', 'ic_fill', 'Fill'),
-  ('eraser', 'ic_eraser', 'Eraser'),
+  ('pen', 'ic_pen', 'قلم'),
+  ('brush', 'ic_brush', 'فرشاة'),
+  ('fill', 'ic_fill', 'تعبئة'),
+  ('eraser', 'ic_eraser', 'ممحاة'),
 ];
 
 /// fragment_drawing_actionbar: back and the title "Drawing". Its overflow button is GONE in AM.
@@ -71,13 +71,13 @@ class AmDrawingBar extends StatelessWidget {
       children: [
         AmIconButton(
           icon: 'ac_ic_back',
-          tooltip: 'Back',
+          tooltip: 'رجوع',
           onPressed: onBack,
           width: 40,
         ),
         Expanded(
           child: Text(
-            'Drawing',
+            'رسم',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             textScaler: titleScaler,

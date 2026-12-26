@@ -173,21 +173,21 @@ class AmEditPointsBar extends StatelessWidget {
         children: [
           AmIconButton(
             icon: 'ac_ic_back',
-            tooltip: 'Back',
+            tooltip: 'رجوع',
             onPressed: onBack,
             width: 40,
           ),
           Expanded(
             child: Text(
-              'Edit Points',
+              'تعديل النقاط',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               textScaler: titleScaler,
               style: const TextStyle(fontSize: 14, color: AmColors.w1),
             ),
           ),
-          segment(true, keyframes, 'ic_keyframe_add_hollow', 'Keyframes', true),
-          segment(false, !keyframes, 'ic_point_add', 'Points', false),
+          segment(true, keyframes, 'ic_keyframe_add_hollow', 'المفاتيح', true),
+          segment(false, !keyframes, 'ic_point_add', 'نقاط', false),
           const SizedBox(width: 5),
         ],
       ),

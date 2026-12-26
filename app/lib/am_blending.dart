@@ -6,64 +6,64 @@ import 'am_ui.dart';
 /// VqB: the modes the panel offers, by category in nEE order, with their XML id, label and
 /// thumbnail. CLIPPING_MASK is not offered.
 const amBlendCategories = <(String, List<(String, String, String)>)>[
-  ('Normal', [('normal', 'Normal', 'ac_mode_normal')]),
+  ('عادي', [('normal', 'عادي', 'ac_mode_normal')]),
   (
-    'Darken',
+    'تغميق',
     [
-      ('multiply', 'Multiply', 'ac_mode_multiply'),
-      ('darken', 'Darken', 'ac_mode_darken'),
-      ('darker-color', 'Darker Color', 'ac_mode_darker_color'),
-      ('color-burn', 'Color Burn', 'ac_mode_color_burn'),
-      ('linear-burn', 'Linear Burn', 'ac_mode_linear_burn'),
+      ('multiply', 'ضرب', 'ac_mode_multiply'),
+      ('darken', 'تغميق', 'ac_mode_darken'),
+      ('darker-color', 'لون أغمق', 'ac_mode_darker_color'),
+      ('color-burn', 'حرق لوني', 'ac_mode_color_burn'),
+      ('linear-burn', 'حرق خطي', 'ac_mode_linear_burn'),
     ],
   ),
   (
-    'Lighten',
+    'تفتيح',
     [
-      ('screen', 'Screen', 'ac_mode_screen'),
-      ('lighten', 'Lighten', 'ac_mode_lighten'),
-      ('lighter-color', 'Lighter Color', 'ac_mode_lighter_color'),
-      ('color-dodge', 'Color Dodge', 'ac_mode_color_dodge'),
-      ('linear-dodge', 'Linear Dodge', 'ac_mode_linear_dodge'),
+      ('screen', 'الشاشة', 'ac_mode_screen'),
+      ('lighten', 'تفتيح', 'ac_mode_lighten'),
+      ('lighter-color', 'لون أفتح', 'ac_mode_lighter_color'),
+      ('color-dodge', 'تفتيح لوني', 'ac_mode_color_dodge'),
+      ('linear-dodge', 'تفتيح خطي', 'ac_mode_linear_dodge'),
     ],
   ),
   (
-    'Contrast',
+    'التباين',
     [
-      ('overlay', 'Overlay', 'ac_mode_overlay'),
-      ('soft-light', 'Soft Light', 'ac_mode_soft_light'),
+      ('overlay', 'تراكب', 'ac_mode_overlay'),
+      ('soft-light', 'ضوء ناعم', 'ac_mode_soft_light'),
       // shortcut: AM decrypts this id at run time; "hard-light" follows the other ids and the
       // effect's file name. Confirm from an AM project saved with Hard Light.
-      ('hard-light', 'Hard Light', 'ac_mode_hard_light'),
+      ('hard-light', 'ضوء قوي', 'ac_mode_hard_light'),
       ('soft-overlay', 'Soft Overlay', 'ac_mode_soft_overlay'),
-      ('vivid-light', 'Vivid Light', 'ac_mode_vivid_light'),
-      ('linear-light', 'Linear Light', 'ac_mode_linear_light'),
-      ('pin-light', 'Pin Light', 'ac_mode_pin_light'),
+      ('vivid-light', 'ضوء زاهي', 'ac_mode_vivid_light'),
+      ('linear-light', 'ضوء خطي', 'ac_mode_linear_light'),
+      ('pin-light', 'ضوء مثبّت', 'ac_mode_pin_light'),
     ],
   ),
   (
-    'Difference',
+    'فرق',
     [
-      ('diff', 'Difference', 'ac_mode_diff'),
-      ('exclusion', 'Exclusion', 'ac_mode_exclusion'),
-      ('subtract', 'Subtract', 'ac_mode_subtract'),
-      ('divide', 'Divide', 'ac_mode_divide'),
+      ('diff', 'فرق', 'ac_mode_diff'),
+      ('exclusion', 'استثناء', 'ac_mode_exclusion'),
+      ('subtract', 'طرح', 'ac_mode_subtract'),
+      ('divide', 'قسمة', 'ac_mode_divide'),
     ],
   ),
   (
-    'Color',
+    'اللون',
     [
-      ('hue', 'Hue', 'ac_mode_hue'),
-      ('saturation', 'Saturation', 'ac_mode_saturation'),
-      ('color', 'Color', 'ac_mode_color'),
-      ('luminance', 'Luminance', 'ac_mode_luminance'),
+      ('hue', 'تدرج', 'ac_mode_hue'),
+      ('saturation', 'التشبع', 'ac_mode_saturation'),
+      ('color', 'اللون', 'ac_mode_color'),
+      ('luminance', 'الإضاءة', 'ac_mode_luminance'),
     ],
   ),
   (
-    'Mask',
+    'قناع',
     [
-      ('mask', 'Mask', 'ac_mode_mask'),
-      ('exclude', 'Exclude', 'ac_mode_exclude'),
+      ('mask', 'قناع', 'ac_mode_mask'),
+      ('exclude', 'استبعاد', 'ac_mode_exclude'),
     ],
   ),
 ];

@@ -39,7 +39,7 @@ const pasteStyleParts = [
   ('transform', 'ac_ic_movetransform', 'Paste Move & Transform'),
   ('text', 'ac_edit_text', 'Paste Text Style'),
   ('volume', 'ac_ic_audio', 'Paste Volume'),
-  ('effects', 'ac_ic_effects', 'Paste Effects'),
+  ('effects', 'ac_ic_effects', 'لصق المؤثرات'),
   ('speed', 'ac_ic_speed', 'Paste Speed'),
 ];
 
@@ -270,7 +270,7 @@ class _AmMenuState extends State<_AmMenu> with SingleTickerProviderStateMixin {
                   width: 40,
                   height: 30,
                   child: IconButton(
-                    tooltip: 'Back',
+                    tooltip: 'رجوع',
                     padding: EdgeInsets.zero,
                     onPressed: () => _page.reverse(),
                     icon: const AmIcon('ac_ic_back'),

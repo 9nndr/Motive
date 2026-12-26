@@ -42,15 +42,15 @@ class FontVariant {
 }
 
 const _weightNames = {
-  100: 'Thin',
-  200: 'Extra Light',
-  300: 'Light',
-  400: 'Regular',
-  500: 'Medium',
-  600: 'Semi Bold',
-  700: 'Bold',
-  800: 'Extra Bold',
-  900: 'Black',
+  100: 'رفيع',
+  200: 'خفيف جداً',
+  300: 'خفيف',
+  400: 'عادي',
+  500: 'متوسط',
+  600: 'شبه عريض',
+  700: 'عريض',
+  800: 'عريض جداً',
+  900: 'أسود',
 };
 
 String fontDisplayName(String family, int weight, bool italic) =>
@@ -192,7 +192,7 @@ Future<File> fontFile(String id) => _inFlight[id] ??= () async {
       if (url == null) throw 'Google Fonts has no TTF for ${p.family}';
     }
     final bytes = await _get(url);
-    if (bytes.isEmpty) throw 'Network error';
+    if (bytes.isEmpty) throw 'خطأ في الشبكة';
     final tmp = File('${f.path}.part');
     await tmp.writeAsBytes(bytes, flush: true);
     await tmp.rename(f.path);

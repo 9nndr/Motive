@@ -65,13 +65,13 @@ class AmElementBar extends StatelessWidget {
       children: [
         AmIconButton(
           icon: 'ac_ic_back',
-          tooltip: 'Back to layers',
+          tooltip: 'رجوع للطبقات',
           onPressed: onBack,
           width: 40,
         ),
         Expanded(
           child: Tooltip(
-            message: 'Rename',
+            message: 'إعادة تسمية',
             child: InkWell(
               onTap: onRename,
               child: SizedBox(
@@ -95,11 +95,11 @@ class AmElementBar extends StatelessWidget {
         const SizedBox(width: 5),
         // layer_parent_menu_popup.xml: None, then the other layers.
         PopupMenuButton<int>(
-          tooltip: 'Parent',
+          tooltip: 'الأصل',
           color: AmColors.s8,
           onSelected: (id) => onParent(id < 0 ? null : id),
           itemBuilder: (_) => [
-            for (final (id, label) in [(-1, 'None'), ...parents])
+            for (final (id, label) in [(-1, 'بلا'), ...parents])
               PopupMenuItem(
                 value: id,
                 child: Text(
@@ -125,7 +125,7 @@ class AmElementBar extends StatelessWidget {
         const SizedBox(width: 6),
         AmIconButton(
           icon: 'ac_ic_delete',
-          tooltip: 'Delete',
+          tooltip: 'حذف',
           onPressed: onDelete,
           width: 40,
         ),
@@ -133,7 +133,7 @@ class AmElementBar extends StatelessWidget {
         Builder(
           builder: (anchor) => AmIconButton(
             icon: 'ic_more',
-            tooltip: 'More',
+            tooltip: 'المزيد',
             onPressed: () => onMore(anchor),
             width: 40,
           ),
@@ -235,41 +235,41 @@ class AmElementPanel extends StatelessWidget {
     final visual = !const ['audio', 'camera', 'null'].contains(k);
     return [
       if (k != 'audio')
-        (AmTool.moveTransform, 'ac_ic_movetransform', 'Move & Transform', true),
+        (AmTool.moveTransform, 'ac_ic_movetransform', 'التحريك والتحويل', true),
       if (visual) ...[
         (
           AmTool.colorFill,
           'ac_ic_colorfill',
-          'Color & Fill',
+          'اللون والتعبئة',
           layer.props.containsKey('fill_color'),
         ),
         (
           AmTool.borderShadow,
           'ac_ic_bordersh',
-          'Border & Shadow',
+          'الإطار والظل',
           layer.edges.containsKey('shadow'),
         ),
-        (AmTool.blendingOpacity, 'ac_ic_blendop', 'Blending & Opacity', true),
+        (AmTool.blendingOpacity, 'ac_ic_blendop', 'الدمج والشفافية', true),
       ],
       if (k != 'audio')
         ...switch (k) {
           'shape' when layer.live => [
-            (AmTool.editShape, 'ac_add_shape', 'Edit Shape', true),
+            (AmTool.editShape, 'ac_add_shape', 'تعديل الشكل', true),
           ],
           'shape' => [
-            (AmTool.editPoints, 'ac_ic_editpoint', 'Edit Points', true),
+            (AmTool.editPoints, 'ac_ic_editpoint', 'تعديل النقاط', true),
           ],
-          'text' => [(AmTool.editText, 'ac_edit_text', 'Edit Text', true)],
+          'text' => [(AmTool.editText, 'ac_edit_text', 'تعديل النص', true)],
           'drawing' => [
-            (AmTool.editDrawing, 'ac_ic_edit_freedraw', 'Edit Drawing', true),
+            (AmTool.editDrawing, 'ac_ic_edit_freedraw', 'تعديل الرسم', true),
           ],
-          'group' => [(AmTool.editGroup, 'ac_ic_editcomp', 'Edit Group', true)],
+          'group' => [(AmTool.editGroup, 'ac_ic_editcomp', 'تعديل المجموعة', true)],
           'camera' => [
-            (AmTool.cameraOptions, 'ic_camera_options', 'Camera Options', true),
+            (AmTool.cameraOptions, 'ic_camera_options', 'خيارات الكاميرا', true),
           ],
           _ => <(AmTool, String, String, bool)>[],
         },
-      if (k != 'audio') (AmTool.effects, 'ac_ic_effects', 'Effects', true),
+      if (k != 'audio') (AmTool.effects, 'ac_ic_effects', 'المؤثرات', true),
     ];
   }
 
@@ -298,12 +298,12 @@ class AmElementPanel extends StatelessWidget {
     final visual = !const ['audio', 'camera', 'null'].contains(k);
     final transform = k != 'audio';
     final middle = switch (k) {
-      'shape' when layer.live => ('ac_add_shape', 'Edit Shape', 28.0),
-      'shape' => ('ac_ic_editpoint', 'Edit Points', 32.0),
-      'text' => ('ac_edit_text', 'Edit Text', 28.0),
-      'drawing' => ('ac_ic_edit_freedraw', 'Edit Drawing', 32.0),
-      'group' => ('ac_ic_editcomp', 'Edit Group', 32.0),
-      'camera' => ('ic_camera_options', 'Camera Options', 32.0),
+      'shape' when layer.live => ('ac_add_shape', 'تعديل الشكل', 28.0),
+      'shape' => ('ac_ic_editpoint', 'تعديل النقاط', 32.0),
+      'text' => ('ac_edit_text', 'تعديل النص', 28.0),
+      'drawing' => ('ac_ic_edit_freedraw', 'تعديل الرسم', 32.0),
+      'group' => ('ac_ic_editcomp', 'تعديل المجموعة', 32.0),
+      'camera' => ('ic_camera_options', 'خيارات الكاميرا', 32.0),
       _ => null,
     };
     Widget slot(bool shown, Widget child) => Expanded(
@@ -324,7 +324,7 @@ class AmElementPanel extends StatelessWidget {
                   child: _PanelButton(
                     icon: 'ac_ic_speed',
                     label: null,
-                    tooltip: 'Speed',
+                    tooltip: 'السرعة',
                     onPressed: () => onTool(AmTool.speed),
                   ),
                 ),
@@ -334,7 +334,7 @@ class AmElementPanel extends StatelessWidget {
                     child: _PanelButton(
                       icon: 'ac_ic_trimleft',
                       label: null,
-                      tooltip: 'Trim Start',
+                      tooltip: 'قص البداية',
                       iconSize: 23,
                       onPressed: inRange ? onTrimStart : null,
                       radius: const BorderRadius.horizontal(
@@ -347,7 +347,7 @@ class AmElementPanel extends StatelessWidget {
                     child: _PanelButton(
                       icon: 'ac_ic_split',
                       label: null,
-                      tooltip: 'Split',
+                      tooltip: 'تقسيم',
                       onPressed: inRange ? onSplit : null,
                       radius: BorderRadius.zero,
                     ),
@@ -357,7 +357,7 @@ class AmElementPanel extends StatelessWidget {
                     child: _PanelButton(
                       icon: 'ac_ic_trimright',
                       label: null,
-                      tooltip: 'Trim End',
+                      tooltip: 'قص النهاية',
                       iconSize: 23,
                       onPressed: inRange ? onTrimEnd : null,
                       radius: const BorderRadius.horizontal(
@@ -375,24 +375,24 @@ class AmElementPanel extends StatelessWidget {
                                     ? [
                                         (
                                           'ic_left_move',
-                                          'Move to playhead',
+                                          'نقل إلى مؤشر التشغيل',
                                           onMoveToPlayhead,
                                         ),
                                         (
                                           'ic_left_expand',
-                                          'Extend to playhead',
+                                          'تمديد إلى المؤشر',
                                           onExpandToPlayhead,
                                         ),
                                       ]
                                     : [
                                         (
                                           'ic_right_expand',
-                                          'Extend to playhead',
+                                          'تمديد إلى المؤشر',
                                           onExpandToPlayhead,
                                         ),
                                         (
                                           'ic_right_move',
-                                          'Move to playhead',
+                                          'نقل إلى مؤشر التشغيل',
                                           onMoveToPlayhead,
                                         ),
                                       ])
@@ -429,14 +429,14 @@ class AmElementPanel extends StatelessWidget {
                           ? _PanelButton(
                               icon: 'ac_ic_audio',
                               label: null,
-                              tooltip: 'Volume',
+                              tooltip: 'الصوت',
                               iconSize: 22,
                               onPressed: () => onTool(AmTool.volume),
                             )
                           : const _PanelButton(
                               icon: 'ic_no_audio',
                               label: null,
-                              tooltip: 'No audio',
+                              tooltip: 'بدون صوت',
                               iconSize: 22,
                               onPressed: null,
                             ),
@@ -468,7 +468,7 @@ class AmElementPanel extends StatelessWidget {
                   Expanded(
                     child: _PanelButton(
                       icon: 'ic_bookmark_add',
-                      label: 'Bookmark Beats',
+                      label: 'نبضات العلامات',
                       iconSize: 24,
                       onPressed: onBeats,
                     ),
@@ -487,7 +487,7 @@ class AmElementPanel extends StatelessWidget {
                     true,
                     _PanelButton(
                       icon: 'ac_ic_colorfill',
-                      label: 'Color & Fill',
+                      label: 'اللون والتعبئة',
                       onPressed: layer.props.containsKey('fill_color')
                           ? () => onTool(AmTool.colorFill)
                           : null,
@@ -498,7 +498,7 @@ class AmElementPanel extends StatelessWidget {
                     true,
                     _PanelButton(
                       icon: 'ac_ic_bordersh',
-                      label: 'Border & Shadow',
+                      label: 'الإطار والظل',
                       onPressed: layer.edges.containsKey('shadow')
                           ? () => onTool(AmTool.borderShadow)
                           : null,
@@ -509,7 +509,7 @@ class AmElementPanel extends StatelessWidget {
                     true,
                     _PanelButton(
                       icon: 'ac_ic_blendop',
-                      label: 'Blending & Opacity',
+                      label: 'الدمج والشفافية',
                       onPressed: () => onTool(AmTool.blendingOpacity),
                     ),
                   ),
@@ -528,7 +528,7 @@ class AmElementPanel extends StatelessWidget {
                     true,
                     _PanelButton(
                       icon: 'ac_ic_movetransform',
-                      label: 'Move & Transform',
+                      label: 'التحريك والتحويل',
                       onPressed: () => onTool(AmTool.moveTransform),
                     ),
                   ),
@@ -559,7 +559,7 @@ class AmElementPanel extends StatelessWidget {
                     true,
                     _PanelButton(
                       icon: 'ac_ic_effects',
-                      label: 'Effects',
+                      label: 'المؤثرات',
                       onPressed: () => onTool(AmTool.effects),
                     ),
                   ),
@@ -673,7 +673,7 @@ class AmSettingBar extends StatelessWidget {
       children: [
         AmIconButton(
           icon: 'ac_ic_back',
-          tooltip: 'Back',
+          tooltip: 'رجوع',
           onPressed: onBack,
           width: 40,
         ),
@@ -762,7 +762,7 @@ class AmSettingsFrame extends StatelessWidget {
             if (onBack != null)
               AmIconButton(
                 icon: 'ac_ic_back',
-                tooltip: 'Back',
+                tooltip: 'رجوع',
                 onPressed: onBack,
               ),
             // lOk.IpL: with nothing keyable both buttons go to alpha 0.15.
@@ -772,7 +772,7 @@ class AmSettingsFrame extends StatelessWidget {
                 icon: keyframeHere
                     ? 'ac_ic_delete_keyframe'
                     : 'ac_ic_add_keyframe',
-                tooltip: keyframeHere ? 'Remove keyframe' : 'Add keyframe',
+                tooltip: keyframeHere ? 'حذف المفتاح' : 'إضافة مفتاح',
                 onPressed: onKeyframe,
                 color: AmColors.w1,
               ),
@@ -790,7 +790,7 @@ class AmSettingsFrame extends StatelessWidget {
                 builder: (anchor) => moreEnabled
                     ? AmIconButton(
                         icon: 'ac_ic_overflow_horiz',
-                        tooltip: 'More',
+                        tooltip: 'المزيد',
                         color: AmColors.w1,
                         onPressed: () =>
                             showAmPopupMenu(anchor, more, width: moreWidth),
@@ -798,7 +798,7 @@ class AmSettingsFrame extends StatelessWidget {
                     : Semantics(
                         button: true,
                         enabled: false,
-                        label: 'More',
+                        label: 'المزيد',
                         child: const Center(
                           child: AmIcon(
                             'ac_ic_overflow_horiz',
@@ -966,7 +966,7 @@ class _AmVolumeCardState extends State<AmVolumeCard>
                   const SizedBox(width: 6),
                   Expanded(
                     child: Tooltip(
-                      message: 'Close volume',
+                      message: 'إغلاق الصوت',
                       child: InkWell(
                         onTap: _close,
                         child: Stack(
@@ -1014,8 +1014,8 @@ class _AmVolumeCardState extends State<AmVolumeCard>
                                   ? 'ac_ic_delete_keyframe'
                                   : 'ac_ic_add_keyframe',
                               tooltip: w.keyframeHere
-                                  ? 'Remove keyframe'
-                                  : 'Add keyframe',
+                                  ? 'حذف المفتاح'
+                                  : 'إضافة مفتاح',
                               color: AmColors.w1,
                               onPressed: w.onKeyframe,
                             ),
@@ -1058,7 +1058,7 @@ class _AmVolumeCardState extends State<AmVolumeCard>
                           const SizedBox(width: 8),
                           Semantics(
                             button: true,
-                            label: 'Volume',
+                            label: 'الصوت',
                             child: InkWell(
                               onTap: w.onValueTap,
                               borderRadius: BorderRadius.circular(4),
@@ -1127,7 +1127,7 @@ class AmEasingButton extends StatelessWidget {
   Widget build(BuildContext context) => Builder(
     builder: (anchor) => AmIconButton(
       icon: 'ac_ic_anim_curve',
-      tooltip: 'Easing',
+      tooltip: 'التسارع',
       color: AmColors.w1,
       onPressed: !enabled
           ? null
@@ -1137,7 +1137,7 @@ class AmEasingButton extends StatelessWidget {
               builder: (c) => AlertDialog(
                 backgroundColor: AmColors.s8,
                 title: const Text(
-                  'Keyframes Required',
+                  'مطلوبة مفاتيح',
                   style: TextStyle(color: AmColors.w1),
                 ),
                 content: const Text(
@@ -1157,7 +1157,7 @@ class AmEasingButton extends StatelessWidget {
             )
           : () => showAmPopupMenu(anchor, [
               for (final e in {...amEasings.keys, ?easing})
-                (amEasings[e] ?? 'Custom', () => onEasing(e)),
+                (amEasings[e] ?? 'مخصص', () => onEasing(e)),
             ]),
     ),
   );
@@ -1267,10 +1267,10 @@ const _a2MenuLine = Color(0xff1a1e32);
 
 /// Easing presets in AM's text form; values come from AM's own exports.
 const amEasings = {
-  'linear': 'Linear',
-  'cubicBezier 0.42 0.0 0.58 1.0': 'Ease in-out',
-  'cubicBezier 0.42 0.0 1.0 1.0': 'Ease in',
-  'cubicBezier 0.0 0.0 0.58 1.0': 'Ease out',
+  'linear': 'خطي',
+  'cubicBezier 0.42 0.0 0.58 1.0': 'تسارع وتباطؤ',
+  'cubicBezier 0.42 0.0 1.0 1.0': 'تسارع في البداية',
+  'cubicBezier 0.0 0.0 0.58 1.0': 'تباطؤ في النهاية',
 };
 
 /// A row of AM value boxes (63 × 25 dp, S9) with small captions under them; tapping one asks
@@ -1435,13 +1435,13 @@ class AmFillPanel extends StatelessWidget {
       _ => null,
     };
     final tabs = [
-      ('none', 'ic_none', 'None'),
-      ('color', 'ic_tab_fill', 'Color'),
-      ('gradient', 'ic_tab_gradation', 'Gradient'),
+      ('none', 'ic_none', 'بلا'),
+      ('color', 'ic_tab_fill', 'اللون'),
+      ('gradient', 'ic_tab_gradation', 'تدرج'),
       if (intrinsic == null)
-        ('media', 'ic_tab_media', 'Media')
+        ('media', 'ic_tab_media', 'الوسائط')
       else
-        ('intrinsic', intrinsic, 'Layer contents'),
+        ('intrinsic', intrinsic, 'محتويات الطبقة'),
     ];
     // The layout's own background is A9, over the frame's lighter content color.
     return ColoredBox(
@@ -1523,9 +1523,9 @@ class AmFillPanel extends StatelessWidget {
     ];
     final start = _rgba(c('start_color')), end = _rgba(c('end_color'));
     const kinds = [
-      ('linear', 'gradation_type1', 'Linear'),
-      ('radial', 'gradation_type2', 'Radial'),
-      ('sweep', 'gradation_type3', 'Sweep'),
+      ('linear', 'gradation_type1', 'خطي'),
+      ('radial', 'gradation_type2', 'شعاعي'),
+      ('sweep', 'gradation_type3', 'مسح دائري'),
     ];
     return Container(
       height: 127,
@@ -1585,7 +1585,7 @@ class AmFillPanel extends StatelessWidget {
                       child: Builder(
                         builder: (context) => AmColorView(
                           color: start,
-                          label: 'Start color',
+                          label: 'لون البداية',
                           onTap: () => onGradientColor(false, context),
                         ),
                       ),
@@ -1595,7 +1595,7 @@ class AmFillPanel extends StatelessWidget {
                       child: Builder(
                         builder: (context) => AmColorView(
                           color: end,
-                          label: 'End color',
+                          label: 'لون النهاية',
                           onTap: () => onGradientColor(true, context),
                         ),
                       ),
@@ -1613,7 +1613,7 @@ class AmFillPanel extends StatelessWidget {
   Widget _media(Map<String, dynamic> fill) {
     final uri = fill['media'] as String?;
     final title = uri?.split(RegExp(r'[:/]')).last;
-    const modes = [('fill', 'Fill'), ('fit', 'Fit'), ('stretch', 'Stretch')];
+    const modes = [('fill', 'تعبئة'), ('fit', 'ملاءمة'), ('stretch', 'تمديد')];
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10),
       child: SizedBox(
@@ -1633,7 +1633,7 @@ class AmFillPanel extends StatelessWidget {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          title ?? 'Select media',
+                          title ?? 'اختيار وسائط',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

@@ -176,7 +176,7 @@ class AmEffectsPanelState extends State<AmEffectsPanel>
           // effectVisibility: 32 dp wide, its 27 dp drawable fitted between 7 dp paddings.
           Semantics(
             button: true,
-            label: hidden ? 'Show effect' : 'Hide effect',
+            label: hidden ? 'إظهار المؤثر' : 'إخفاء المؤثر',
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () => widget.onToggle(i),
@@ -217,7 +217,7 @@ class AmEffectsPanelState extends State<AmEffectsPanel>
               AmIcon('ic_ac_add_mini'),
               SizedBox(width: 6.5),
               Text(
-                'Add Effect',
+                'إضافة مؤثر',
                 style: TextStyle(color: AmColors.w1, fontSize: 16),
               ),
             ],
@@ -289,11 +289,11 @@ class AmEffectsPanelState extends State<AmEffectsPanel>
                 Builder(
                   builder: (anchor) => _headerButton(
                     'ic_more_vert_white_24dp',
-                    'Effect menu',
+                    'قائمة المؤثرات',
                     () => widget.onMenu(anchor),
                   ),
                 ),
-                _headerButton('ac_ic_delete', 'Delete effect', widget.onTrash),
+                _headerButton('ac_ic_delete', 'حذف المؤثر', widget.onTrash),
               ],
             ),
           ),

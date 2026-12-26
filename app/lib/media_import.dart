@@ -150,8 +150,8 @@ List<DeviceMedia> listDeskMedia(String home, {required bool audio}) {
   }
 
   final folders = audio
-      ? ['Music', 'Downloads']
-      : ['Pictures', 'Movies', 'Videos', 'Downloads'];
+      ? ['موسيقى', 'التنزيلات']
+      : ['صور', 'أفلام', 'فيديوهات', 'التنزيلات'];
   for (final f in folders) {
     walk(Directory('$home$sep$f'), 0);
   }

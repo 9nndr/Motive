@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -122,6 +123,11 @@ class MotiveApp extends StatelessWidget {
       listenable: appIndonesian,
       builder: (context, _) => MaterialApp(
         title: 'Motive',
+        // The interface is Arabic, right to left, including the widgets Flutter
+        // draws itself (dialogs, pickers, tooltips).
+        locale: const Locale('ar'),
+        supportedLocales: const [Locale('ar'), Locale('en')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
         // A desk's mouse drags lists the way a finger does, as AM's screens expect.
         scrollBehavior: const MaterialScrollBehavior().copyWith(
           dragDevices: PointerDeviceKind.values.toSet(),

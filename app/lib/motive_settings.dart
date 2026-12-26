@@ -288,7 +288,7 @@ class _Page extends StatelessWidget {
                       SizedBox.square(
                         dimension: 50,
                         child: IconButton(
-                          tooltip: 'Back',
+                          tooltip: 'رجوع',
                           onPressed: () => Navigator.of(context).pop(),
                           icon: const AmIcon('ac_ic_back', color: Colors.white),
                         ),
@@ -397,18 +397,18 @@ class _StoragePageState extends State<StoragePage> {
       // Project media are links to one copy each in the pool; files that are not links count too.
       media += await folderBytes(Directory(widget.store.pool));
       final sizes = [
-        (tr('Project files'), rest),
-        (tr('Media'), media),
-        (tr('Version history'), versions),
+        (tr('ملفات المشروع'), rest),
+        (tr('الوسائط'), media),
+        (tr('سجل الإصدارات'), versions),
         (
-          tr('Downloaded fonts'),
+          tr('الخطوط المنزّلة'),
           await folderBytes(await fontsFolder(imported: false)),
         ),
         (
-          tr('Imported fonts'),
+          tr('الخطوط المستوردة'),
           await folderBytes(await fontsFolder(imported: true)),
         ),
-        (tr('Cache'), await folderBytes(await getTemporaryDirectory())),
+        (tr('الكاش'), await folderBytes(await getTemporaryDirectory())),
       ];
       if (mounted) setState(() => _sizes = sizes);
     } catch (e) {
@@ -447,26 +447,26 @@ class _StoragePageState extends State<StoragePage> {
   Widget build(BuildContext context) {
     final sizes = _sizes;
     return _Page(
-      title: tr('Storage'),
+      title: tr('التخزين'),
       children: [
         if (_error != null)
           Text(_error!, style: _body.copyWith(color: Colors.red.shade800))
         else if (sizes == null)
-          Text(tr('Reading...'), style: _body)
+          Text(tr('جارٍ القراءة...'), style: _body)
         else ...[
           for (final (label, b) in sizes) _line(label, bytesLabel(b)),
           const Divider(),
-          _line(tr('Total'), bytesLabel(_total)),
+          _line(tr('الإجمالي'), bytesLabel(_total)),
         ],
         const SizedBox(height: 12),
         Text(
           tr(
-            'Clean Up removes media no project uses and the cache. Projects stay as they are.',
+            'التنظيف يشيل الوسائط غير المستخدمة والكاش. المشاريع تبقى كما هي.',
           ),
           style: _body,
         ),
         _button(
-          _cleaning ? tr('Cleaning...') : tr('Clean Up'),
+          _cleaning ? tr('جارٍ التنظيف...') : tr('تنظيف'),
           _cleaning || sizes == null ? null : _clean,
         ),
       ],
@@ -575,16 +575,16 @@ class _BackupPageState extends State<BackupPage> {
 
   @override
   Widget build(BuildContext context) => _Page(
-    title: tr('Backup & Restore'),
+    title: tr('النسخ الاحتياطي والاستعادة'),
     children: [
       Text(
         tr(
-          'A backup holds every project with its media in one ZIP file. Restoring adds the projects in it beside the ones you have; nothing is replaced.',
+          'النسخة الاحتياطية فيها كل المشاريع مع وسائطها في ملف ZIP واحد. الاستعادة تضيف مشاريع النسخة جانب الموجود، ولا تستبدل شيئاً.',
         ),
         style: _body,
       ),
       _button(
-        _busy ? tr('Working...') : tr('Back Up All Projects'),
+        _busy ? tr('جارٍ العمل...') : tr('نسخ كل المشاريع احتياطياً'),
         _busy
             ? null
             : () => _run(() async {
@@ -593,7 +593,7 @@ class _BackupPageState extends State<BackupPage> {
               }),
       ),
       _button(
-        _busy ? tr('Working...') : tr('Restore from Backup'),
+        _busy ? tr('جارٍ العمل...') : tr('استعادة من نسخة احتياطية'),
         _busy
             ? null
             : () => _run(() async {
@@ -602,7 +602,7 @@ class _BackupPageState extends State<BackupPage> {
                 if (path == null) return null;
                 final n = await restoreProjects(widget.store, path);
                 widget.onRestored();
-                return '✓ $n ${tr('Projects').toLowerCase()}';
+                return '✓ $n ${tr('المشاريع').toLowerCase()}';
               }),
       ),
       if (_result case final r?)
@@ -671,9 +671,9 @@ class _FontsPageState extends State<FontsPage> {
   }
 
   Widget _rows(List<File>? files) => files == null
-      ? Text(tr('Reading...'), style: _body)
+      ? Text(tr('جارٍ القراءة...'), style: _body)
       : files.isEmpty
-      ? Text(tr('No fonts here yet.'), style: _body)
+      ? Text(tr('لا توجد خطوط هنا بعد.'), style: _body)
       : Column(
           children: [
             for (final f in files)
@@ -685,7 +685,7 @@ class _FontsPageState extends State<FontsPage> {
                   style: _body.copyWith(fontSize: 11),
                 ),
                 trailing: IconButton(
-                  tooltip: tr('Delete'),
+                  tooltip: tr('حذف'),
                   icon: const Icon(Icons.delete_outline, color: _ink),
                   onPressed: () => _delete([f]),
                 ),
@@ -695,25 +695,25 @@ class _FontsPageState extends State<FontsPage> {
 
   @override
   Widget build(BuildContext context) => _Page(
-    title: tr('Fonts'),
+    title: tr('الخطوط'),
     children: [
-      Text(tr('Imported fonts'), style: _head),
+      Text(tr('الخطوط المستوردة'), style: _head),
       _rows(_imported),
-      _button(tr('Import Font'), _import),
+      _button(tr('استيراد خط'), _import),
       const SizedBox(height: 28),
-      Text(tr('Downloaded fonts'), style: _head),
+      Text(tr('الخطوط المنزّلة'), style: _head),
       Padding(
         padding: const EdgeInsets.only(top: 4),
         child: Text(
           tr(
-            'Downloaded fonts come back by themselves when a project needs them.',
+            'الخطوط المنزّلة ترجع لوحدها لما يحتاجها أي مشروع.',
           ),
           style: _body.copyWith(fontSize: 12),
         ),
       ),
       _rows(_downloaded),
       if (_downloaded?.isNotEmpty ?? false)
-        _button(tr('Delete All Downloaded'), () => _delete(_downloaded!)),
+        _button(tr('حذف كل المنزّل'), () => _delete(_downloaded!)),
     ],
   );
 }
@@ -795,17 +795,17 @@ class _UsageStatsPageState extends State<UsageStatsPage> {
         : (s.effects.entries.toList()
             ..sort((a, b) => b.value.compareTo(a.value)));
     return _Page(
-      title: tr('Usage Stats'),
+      title: tr('إحصاءات الاستخدام'),
       children: s == null
-          ? [Text(tr('Reading...'), style: _body)]
+          ? [Text(tr('جارٍ القراءة...'), style: _body)]
           : [
-              _line(tr('Projects'), '${s.projects}'),
-              _line(tr('Total edit time'), durationLabel(s.editMs)),
-              _line(tr('Exports'), '${exportCount.value}'),
-              _line(tr('Layers'), '${s.layers}'),
+              _line(tr('المشاريع'), '${s.projects}'),
+              _line(tr('إجمالي وقت التعديل'), durationLabel(s.editMs)),
+              _line(tr('الصادرات'), '${exportCount.value}'),
+              _line(tr('الطبقات'), '${s.layers}'),
               const SizedBox(height: 20),
-              Text(tr('Most used effects'), style: _head),
-              if (top.isEmpty) Text(tr('No effects yet.'), style: _body),
+              Text(tr('المؤثرات الأكثر استخداماً'), style: _head),
+              if (top.isEmpty) Text(tr('لا مؤثرات بعد.'), style: _body),
               for (final e in top.take(10)) _line(e.key, '${e.value}x'),
             ],
     );
@@ -840,18 +840,18 @@ class _ErrorLogPageState extends State<ErrorLogPage> {
   Widget build(BuildContext context) {
     final t = _text;
     return _Page(
-      title: tr('Error Log'),
+      title: tr('سجل الأخطاء'),
       children: [
         if (t == null)
-          Text(tr('Reading...'), style: _body)
+          Text(tr('جارٍ القراءة...'), style: _body)
         else if (t.isEmpty)
-          Text(tr('No errors logged.'), style: _body)
+          Text(tr('لا توجد أخطاء مسجلة.'), style: _body)
         else ...[
-          _button(tr('Copy'), () {
+          _button(tr('نسخ'), () {
             Clipboard.setData(ClipboardData(text: '$appVersion\n$t'));
             _say(context, tr('Copied'));
           }),
-          _button(tr('Clear'), () async {
+          _button(tr('مسح'), () async {
             final f = await _logFile();
             if (f.existsSync()) await f.delete();
             await _read();
@@ -944,12 +944,12 @@ class _UpdatePageState extends State<UpdatePage> {
     try {
       final r = await latestRelease();
       if (r == null) {
-        _status = tr('There is no public release yet.');
+        _status = tr('لا يوجد إصدار عام بعد.');
       } else if (isNewer(r.tag, appVersion)) {
         _status = '${r.tag} ✓';
         _url = r.url;
       } else {
-        _status = tr('Motive is up to date.');
+        _status = tr('Motive على أحدث إصدار.');
       }
     } catch (e) {
       logError('Update check: $e');
@@ -961,14 +961,14 @@ class _UpdatePageState extends State<UpdatePage> {
 
   @override
   Widget build(BuildContext context) => _Page(
-    title: tr('Check for Updates'),
+    title: tr('التحقق من التحديثات'),
     children: [
-      _line(tr('This version'), appVersion),
+      _line(tr('هذا الإصدار'), appVersion),
       const SizedBox(height: 12),
-      Text(_checking ? tr('Checking...') : _status ?? '', style: _body),
+      Text(_checking ? tr('جارٍ التحقق...') : _status ?? '', style: _body),
       if (_url case final url?)
-        _button(tr('Open Release Page'), () => openUrl(url)),
-      _button(tr('Check Again'), _checking ? null : _check),
+        _button(tr('صفحة الإصدارات'), () => openUrl(url)),
+      _button(tr('تحقق مرة أخرى'), _checking ? null : _check),
     ],
   );
 }
@@ -976,10 +976,10 @@ class _UpdatePageState extends State<UpdatePage> {
 // ---- Developer
 
 const developerLinks = [
-  ('Instagram', '@_coflyn', 'https://www.instagram.com/_coflyn'),
-  ('TikTok', '@_coflyn', 'https://www.tiktok.com/@_coflyn'),
-  ('GitHub', 'coflyn', 'https://github.com/coflyn'),
-  ('Motive source code', 'coflyn/Motive', 'https://github.com/$_repo'),
+  ('إنستغرام', '@_coflyn', 'https://www.instagram.com/_coflyn'),
+  ('تيك توك', '@_coflyn', 'https://www.tiktok.com/@_coflyn'),
+  ('جيت هاب', 'coflyn', 'https://github.com/coflyn'),
+  ('الكود المصدري لـ Motive', 'coflyn/Motive', 'https://github.com/$_repo'),
 ];
 
 class DeveloperPage extends StatelessWidget {
@@ -987,9 +987,9 @@ class DeveloperPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _Page(
-    title: tr('Developer'),
+    title: tr('المطوّر'),
     children: [
-      Text(tr('Made by'), style: _body),
+      Text(tr('من صنع'), style: _body),
       const Text(
         'coflyn',
         style: TextStyle(

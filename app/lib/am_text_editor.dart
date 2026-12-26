@@ -72,7 +72,7 @@ class _TextEditorState extends State<_TextEditor> {
                 children: [
                   AmIconButton(
                     icon: 'ac_ic_back',
-                    tooltip: 'Back',
+                    tooltip: 'رجوع',
                     width: 48,
                     color: AmColors.w1,
                     onPressed: () => Navigator.of(context).pop(),
@@ -91,7 +91,7 @@ class _TextEditorState extends State<_TextEditor> {
                   // fontSpinner: the font's name drawn in that font; a tap opens the font strip.
                   Expanded(
                     child: Tooltip(
-                      message: 'Font',
+                      message: 'خط',
                       child: InkWell(
                         onTap: () => setState(() => _fontsOpen = !_fontsOpen),
                         child: Row(
@@ -110,10 +110,10 @@ class _TextEditorState extends State<_TextEditor> {
                     ),
                   ),
                   Tooltip(
-                    message: 'Text size',
+                    message: 'حجم النص',
                     child: InkWell(
                       onTap: () async {
-                        final s = await widget.askNumber('Text size', _size);
+                        final s = await widget.askNumber('حجم النص', _size);
                         if (s != null && s > 0) setState(() => _size = s);
                       },
                       child: SizedBox(
@@ -131,7 +131,7 @@ class _TextEditorState extends State<_TextEditor> {
                     ),
                   ),
                   Tooltip(
-                    message: 'Text color',
+                    message: 'لون النص',
                     child: InkWell(
                       onTap: () async {
                         final c = await widget.askColor(_color);
@@ -199,7 +199,7 @@ class _TextEditorState extends State<_TextEditor> {
                   },
                   style: const TextStyle(fontSize: 18, color: AmColors.w1),
                   decoration: const InputDecoration(
-                    hintText: 'Enter your text here.',
+                    hintText: 'اكتب نصك هنا.',
                     hintStyle: TextStyle(color: AmColors.d2),
                     border: InputBorder.none,
                   ),

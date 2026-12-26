@@ -1,5 +1,9 @@
 # Project-level configuration.
 cmake_minimum_required(VERSION 3.14)
+# Ship the C++ runtime inside motive.exe: the app must start on a PC with no
+# Visual C++ redistributable installed.
+cmake_policy(SET CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 project(motive LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change

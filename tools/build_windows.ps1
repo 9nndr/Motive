@@ -11,7 +11,10 @@ if (-not (Test-Path "$root\app\assets\am\effects")) {
   throw "app\assets\am is missing: copy it from the Mac, it is not in git"
 }
 # Panic messages name source files; keep this computer's user name out of them.
-$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
+# The separator CARGO_ENCODED_RUSTFLAGS wants between flags.
+$sep = [char]0x1f
+# +crt-static links the C runtime into the DLL, so Windows needs no VC++ redistributable.
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~" + $sep + "-Ctarget-feature=+crt-static"
 foreach ($crate in "core", "render") {
   Push-Location "$root\$crate"
   cargo build --release --lib

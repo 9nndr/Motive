@@ -32,21 +32,21 @@ class AmSelectBar extends StatelessWidget {
 
   /// The align page in AM's order: action, icon, label.
   static const alignActions = [
-    ('left', 'ic_align_left_screen_bl', 'Align left'),
-    ('hcenter', 'ic_align_centerhorizontally_screen_bl', 'Align centers'),
-    ('right', 'ic_align_right_screen_bl', 'Align right'),
-    ('top', 'ic_align_top_screen_bl', 'Align top'),
-    ('vcenter', 'ic_align_centervertically_screen_bl', 'Align middles'),
-    ('bottom', 'ic_align_bottom_screen_bl', 'Align bottom'),
+    ('left', 'ic_align_left_screen_bl', 'محاذاة لليسار'),
+    ('hcenter', 'ic_align_centerhorizontally_screen_bl', 'توسيط'),
+    ('right', 'ic_align_right_screen_bl', 'محاذاة لليمين'),
+    ('top', 'ic_align_top_screen_bl', 'محاذاة لأعلى'),
+    ('vcenter', 'ic_align_centervertically_screen_bl', 'توسيط رأسي'),
+    ('bottom', 'ic_align_bottom_screen_bl', 'محاذاة لأسفل'),
     (
       'vdistribute',
       'ic_align_distribute_vertically_screen_bl',
-      'Distribute vertically',
+      'توزيع رأسي',
     ),
     (
       'hdistribute',
       'ic_align_distribute_horizontally_screen_bl',
-      'Distribute horizontally',
+      'توزيع أفقي',
     ),
   ];
 
@@ -67,7 +67,7 @@ class AmSelectBar extends StatelessWidget {
       children: [
         SizedBox(
           width: 40,
-          child: _button('ac_ic_cancel', 'Cancel', onCancel, tint: _ink),
+          child: _button('ac_ic_cancel', 'إلغاء', onCancel, tint: _ink),
         ),
         Expanded(
           child: alignPage
@@ -78,7 +78,7 @@ class AmSelectBar extends StatelessWidget {
                         quarterTurns: 2,
                         child: _button(
                           'ic_multiselect_cue',
-                          'More',
+                          'المزيد',
                           () => onPage(false),
                         ),
                       ),
@@ -98,15 +98,15 @@ class AmSelectBar extends StatelessWidget {
                       ),
                     ),
                     for (final (a, icon, tip, tint) in [
-                      ('group', 'ac_ic_groupelements', 'Group', _ink),
-                      ('mask', 'ic_masking_group_bl', 'Group and Mask', null),
+                      ('group', 'ac_ic_groupelements', 'تجميع', _ink),
+                      ('mask', 'ic_masking_group_bl', 'تجميع وقناع', null),
                       (
                         'exclude',
                         'ic_exclude_group_bl',
-                        'Group and Exclude',
+                        'تجميع واستبعاد',
                         null,
                       ),
-                      ('delete', 'ac_ic_delete', 'Delete', _ink),
+                      ('delete', 'ac_ic_delete', 'حذف', _ink),
                     ])
                       SizedBox(
                         width: 40,
@@ -186,22 +186,22 @@ class AmSelectBottomBar extends StatelessWidget {
                   _button(
                     'expand_start',
                     'ic_left_expand',
-                    'Extend to playhead',
+                    'تمديد إلى المؤشر',
                   ),
-                  _button('move_left', 'ic_left_move', 'Move to playhead'),
+                  _button('move_left', 'ic_left_move', 'نقل إلى مؤشر التشغيل'),
                 ],
                 TimeBarMode.inside => [
-                  _button('trim_start', 'ac_ic_trimleft', 'Trim start'),
-                  _button('split', 'ac_ic_split', 'Split'),
-                  _button('trim_end', 'ac_ic_trimright', 'Trim end'),
+                  _button('trim_start', 'ac_ic_trimleft', 'قص البداية'),
+                  _button('split', 'ac_ic_split', 'تقسيم'),
+                  _button('trim_end', 'ac_ic_trimright', 'قص النهاية'),
                 ],
                 TimeBarMode.afterAll => [
                   _button(
                     'expand_end',
                     'ic_right_expand',
-                    'Extend to playhead',
+                    'تمديد إلى المؤشر',
                   ),
-                  _button('move_right', 'ic_right_move', 'Move to playhead'),
+                  _button('move_right', 'ic_right_move', 'نقل إلى مؤشر التشغيل'),
                 ],
               })
                 Expanded(child: b),
@@ -210,13 +210,13 @@ class AmSelectBottomBar extends StatelessWidget {
         ),
         const Spacer(),
         for (final (a, icon, tip) in [
-          ('align_start', 'ic_align_left_timeline', 'Align start times'),
+          ('align_start', 'ic_align_left_timeline', 'محاذاة أوقات البداية'),
           (
             'distribute_time',
             'ic_align_distribute_timeline',
-            'Distribute in time',
+            'توزيع زمني',
           ),
-          ('align_end', 'ic_align_right_timeline', 'Align end times'),
+          ('align_end', 'ic_align_right_timeline', 'محاذاة أوقات النهاية'),
         ])
           SizedBox(width: 40, child: _button(a, icon, tip)),
       ],

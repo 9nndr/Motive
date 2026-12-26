@@ -102,14 +102,14 @@ class AmNavBar extends StatelessWidget {
         ),
         AmIconButton(
           icon: 'ac_ic_settings',
-          tooltip: 'Project settings',
+          tooltip: 'إعدادات المشروع',
           onPressed: onSettings,
           color: AmColors.w1,
           width: 40,
         ),
         AmIconButton(
           icon: 'ac_ic_share',
-          tooltip: 'Export & Share',
+          tooltip: 'تصدير ومشاركة',
           onPressed: onShare,
           width: 40,
         ),
@@ -255,9 +255,9 @@ class AmPlayBar extends StatelessWidget {
     );
     final row = Row(
       children: [
-        cell('ic_edit_undo', 'Undo', onUndo),
-        cell('ic_edit_redo', 'Redo', onRedo),
-        cell('ic_edit_prevframe', 'Previous frame', onPrevFrame),
+        cell('ic_edit_undo', 'تراجع', onUndo),
+        cell('ic_edit_redo', 'إعادة', onRedo),
+        cell('ic_edit_prevframe', 'الإطار السابق', onPrevFrame),
         // EditActivity swaps the layout's ac_ic_play for these as soon as it starts.
         Expanded(
           child: AmIconButton(
@@ -267,17 +267,17 @@ class AmPlayBar extends StatelessWidget {
               (false, true) => 'ac_ic_play_repeat',
               (false, false) => 'ic_play_arrow_white_24dp',
             },
-            tooltip: playing ? 'Pause (Space)' : 'Play (Space)',
+            tooltip: playing ? 'إيقاف مؤقت (مسافة)' : 'تشغيل (مسافة)',
             onPressed: onPlay,
             onLongPress: playing ? null : onToggleLoop,
           ),
         ),
-        cell('ic_edit_nextframe', 'Next frame', onNextFrame),
+        cell('ic_edit_nextframe', 'الإطار التالي', onNextFrame),
         Expanded(
           child: Builder(
             builder: (anchor) => AmIconButton(
               icon: 'ic_layer_copy_paste_menu',
-              tooltip: 'Copy and paste',
+              tooltip: 'نسخ ولصق',
               onPressed: () => copyPaste(anchor),
             ),
           ),
@@ -287,7 +287,7 @@ class AmPlayBar extends StatelessWidget {
             icon: previewOpen
                 ? 'ic_viewmode_panel_open'
                 : 'ic_viewmode_panel_close',
-            tooltip: 'Preview modes',
+            tooltip: 'أوضاع المعاينة',
             onPressed: onPreviewModes,
           ),
         ),

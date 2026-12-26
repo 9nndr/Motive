@@ -475,7 +475,7 @@ class _ExportPageState extends State<ExportPage> {
                                   fontSize: 20,
                                 ),
                               ),
-                              child: const Text('Export'),
+                              child: const Text('تصدير'),
                             ),
                           ),
                         ],
@@ -501,20 +501,20 @@ class _ExportPageState extends State<ExportPage> {
           alignment: Alignment.centerLeft,
           child: page == null
               ? IconButton(
-                  tooltip: 'Cancel',
+                  tooltip: 'إلغاء',
                   onPressed: () => Navigator.pop(context),
                   icon: const AmIcon('ac_ic_cancel', color: _C.ht),
                 )
               : IconButton(
-                  tooltip: 'Back',
+                  tooltip: 'رجوع',
                   onPressed: () => setState(() => _page = null),
                   icon: const AmIcon('ac_ic_back', color: Colors.black),
                 ),
         ),
         Text(switch (page) {
-          null => 'Export & Share',
-          _Item.video => 'Video',
-          _Item.images => 'Image Sequence',
+          null => 'تصدير ومشاركة',
+          _Item.video => 'فيديو',
+          _Item.images => 'تسلسل صور',
           _ => 'GIF',
         }, style: const TextStyle(fontSize: 17, color: _C.ht)),
       ],
@@ -530,8 +530,8 @@ class _ExportPageState extends State<ExportPage> {
       child: Column(
         children: [
           if (free != null)
-            Expanded(child: _Estimate('Available Space', sizeLabel(free))),
-          Expanded(child: _Estimate('File size (estimate)', _estimate(_item))),
+            Expanded(child: _Estimate('المساحة المتاحة', sizeLabel(free))),
+          Expanded(child: _Estimate('حجم الملف (تقديري)', _estimate(_item))),
         ],
       ),
     );
@@ -549,9 +549,9 @@ class _ExportPageState extends State<ExportPage> {
             _option(
               _Item.video,
               'ic_export_video',
-              'Video',
+              'فيديو',
               below: _Dropdown(
-                label: 'Export Resolution',
+                label: 'دقة التصدير',
                 items: _resolutions(_Item.video),
                 value: _video.short,
                 onSelected: (s) => _pick(_Item.video, s),
@@ -560,11 +560,11 @@ class _ExportPageState extends State<ExportPage> {
             _option(
               _Item.frame,
               'ic_export_currentframe',
-              'Current Frame as PNG',
+              'الإطار الحالي كـ PNG',
             ),
-            _option(_Item.images, 'ic_export_imagesequence', 'Image Sequence'),
+            _option(_Item.images, 'ic_export_imagesequence', 'تسلسل صور'),
             _option(_Item.gif, 'ic_export_gif', 'GIF'),
-            _option(_Item.package, 'ic_export_package', 'Project Package'),
+            _option(_Item.package, 'ic_export_package', 'حزمة المشروع'),
             _option(_Item.xml, 'ic_export_xml', 'XML'),
           ],
         ),
@@ -589,12 +589,12 @@ class _ExportPageState extends State<ExportPage> {
   Widget _rangeRow() {
     final r = _range;
     final text = r == null
-        ? 'All'
+        ? 'الكل'
         : '${formatTime(r.startMs, widget.fphs)} – '
               '${formatTime(r.endMs, widget.fphs)}';
     return Semantics(
       button: true,
-      label: 'Export range',
+      label: 'نطاق التصدير',
       child: InkWell(
         onTap: _editRange,
         child: SizedBox(
@@ -603,7 +603,7 @@ class _ExportPageState extends State<ExportPage> {
             children: [
               const Expanded(
                 child: Text(
-                  'Range',
+                  'النطاق',
                   style: TextStyle(fontSize: 16, color: _C.ht),
                 ),
               ),
@@ -640,9 +640,9 @@ class _ExportPageState extends State<ExportPage> {
     final rows = <Widget>[
       _estimates(),
       _Row(
-        label: 'Export Resolution',
+        label: 'دقة التصدير',
         child: _Dropdown(
-          label: 'Export Resolution',
+          label: 'دقة التصدير',
           card: true,
           items: _resolutions(item),
           value: s.short,
@@ -651,7 +651,7 @@ class _ExportPageState extends State<ExportPage> {
       ),
       if (video)
         _Row(
-          label: 'Codec',
+          label: 'الترميز',
           child: _Segments(
             labels: const ['H.264/AVC', 'H.265/HEVC'],
             selected: s.hevc ? 1 : 0,
@@ -661,7 +661,7 @@ class _ExportPageState extends State<ExportPage> {
         ),
       if (images)
         _Row(
-          label: 'Format',
+          label: 'الصيغة',
           child: _Segments(
             labels: const ['PNG', 'JPEG'],
             selected: s.jpeg ? 1 : 0,
@@ -669,7 +669,7 @@ class _ExportPageState extends State<ExportPage> {
           ),
         ),
       _Row(
-        label: 'Frame Rate',
+        label: 'معدل الإطارات',
         value: '${_fps(s)}fps',
         child: _Segments(
           labels: const ['LOW', 'REDUCED', 'FULL'],
@@ -716,7 +716,7 @@ class _ExportPageState extends State<ExportPage> {
           children: [
             const Expanded(
               child: Text(
-                'Quality',
+                'الجودة',
                 style: TextStyle(fontSize: 17, color: _C.ht),
               ),
             ),
@@ -725,8 +725,8 @@ class _ExportPageState extends State<ExportPage> {
         ),
         const Row(
           children: [
-            Expanded(child: Text('Low', style: small)),
-            Text('High', style: small),
+            Expanded(child: Text('منخفض', style: small)),
+            Text('عالي', style: small),
           ],
         ),
         SizedBox(
@@ -1092,20 +1092,20 @@ class _RangeSheetState extends State<_RangeSheet> {
           mainAxisSize: MainAxisSize.min,
           children: [
             const Text(
-              'Export Range',
+              'نطاق التصدير',
               style: TextStyle(fontSize: 17, color: _C.ht),
             ),
             const SizedBox(height: 16),
             Row(
               children: [
                 Expanded(
-                  child: _End('Start', start, widget.fphs, widget.frameAt),
+                  child: _End('البداية', start, widget.fphs, widget.frameAt),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   // The last frame shown is the one before the end.
                   child: _End(
-                    'End',
+                    'النهاية',
                     end,
                     widget.fphs,
                     widget.frameAt,
@@ -1158,7 +1158,7 @@ class _RangeSheetState extends State<_RangeSheet> {
                       foregroundColor: _C.ht,
                       padding: const EdgeInsets.all(12),
                     ),
-                    child: const Text('All', style: TextStyle(fontSize: 17)),
+                    child: const Text('الكل', style: TextStyle(fontSize: 17)),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -1178,7 +1178,7 @@ class _RangeSheetState extends State<_RangeSheet> {
                         borderRadius: BorderRadius.circular(5),
                       ),
                     ),
-                    child: const Text('Done', style: TextStyle(fontSize: 17)),
+                    child: const Text('تم', style: TextStyle(fontSize: 17)),
                   ),
                 ),
               ],
