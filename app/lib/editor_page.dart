@@ -29,6 +29,7 @@ import 'am_text_editor.dart';
 import 'am_transform.dart';
 import 'am_timeline.dart';
 import 'am_ui.dart';
+import 'ar_effects.dart';
 import 'new_project.dart';
 import 'project_stats.dart';
 import 'motive_settings.dart' show exportCount, logError;
@@ -8585,10 +8586,10 @@ class _EditorPageState extends State<EditorPage>
   /// One parameter row after AM's effect_setting_*.xml; null for a value the layer lacks.
   Widget? _fxRow(Layer l, int i, Map<String, dynamic> p, Set<String> rows) {
     final prefix = 'effect.$i.';
-    final label = p['label'] as String;
+    final label = arEffect(p['label'] as String);
     final a = (p['attrs'] as Map).cast<String, String>();
     double attr(String k, double d) => double.tryParse(a[k] ?? '') ?? d;
-    if (p['tag'] == 'tip') return _fxTip(p['text'] as String? ?? '');
+    if (p['tag'] == 'tip') return _fxTip(arEffect(p['text'] as String? ?? ''));
     final id = p['id'] as String?;
     final prop = '$prefix$id';
     if (id == null || !l.props.containsKey(prop)) return null;
@@ -8890,7 +8891,7 @@ class _EditorPageState extends State<EditorPage>
             children: [
               for (final p in ps)
                 AmSettingLabel(
-                  text: p['label'] as String,
+                  text: arEffect(p['label'] as String),
                   normal: _p11a30,
                   height: h - 6,
                   selected: key == p['id'],
@@ -8985,7 +8986,7 @@ class _EditorPageState extends State<EditorPage>
   /// effect_setting_selector: the label (gone when blank), then the radio buttons or, with
   /// four choices or more unless the XML says, the Y1 dropdown on A11.
   Widget _fxSelector(Layer l, int i, Map<String, dynamic> p, int? now) {
-    final label = p['label'] as String;
+    final label = arEffect(p['label'] as String);
     final a = (p['attrs'] as Map).cast<String, String>();
     final choices = (p['choices'] as List).cast<Map<String, dynamic>>();
     int value(Map<String, dynamic> c) => int.tryParse('${c['value']}') ?? 0;
@@ -9013,7 +9014,7 @@ class _EditorPageState extends State<EditorPage>
             Expanded(
               child: radio
                   ? AmSelector(
-                      options: [for (final c in choices) c['label'] as String],
+                      options: [for (final c in choices) arEffect(c['label'] as String)],
                       selected: sel,
                       onSelect: (k) {
                         if (k != sel) _setChoice(l, i, p, value(choices[k]));
@@ -9022,12 +9023,12 @@ class _EditorPageState extends State<EditorPage>
                   : Semantics(
                       button: true,
                       label: label,
-                      value: sel < 0 ? null : choices[sel]['label'] as String,
+                      value: sel < 0 ? null : arEffect(choices[sel]['label'] as String),
                       child: GestureDetector(
                         onTap: () => showAmPopupMenu(row, [
                           for (final c in choices)
                             (
-                              c['label'] as String,
+                              arEffect(c['label'] as String),
                               () => _setChoice(l, i, p, value(c)),
                             ),
                         ]),
@@ -9049,7 +9050,7 @@ class _EditorPageState extends State<EditorPage>
                                 child: Text(
                                   sel < 0
                                       ? ''
-                                      : choices[sel]['label'] as String,
+                                      : arEffect(choices[sel]['label'] as String),
                                   textAlign: TextAlign.end,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
