@@ -1,7 +1,7 @@
 name: motive
 description: "A new Flutter project."
 publish_to: 'none'
-version: 0.1.5+6
+version: 0.1.6+7
 
 environment:
   sdk: ^3.12.0
@@ -42,8 +42,14 @@ flutter:
     - assets/am/fonts/
     # AM's own icons, converted by tools/am_icons.py (git-ignored).
     - assets/am/icons/
+    # The Arabic face text elements fall back to: the assets Alight Motion ships have none.
+    - assets/arabic/
   # Space Grotesk from AM's APK, for the start screen (copied by tools/build_android_core.sh).
   fonts:
+    # The same face the renderer falls back to, for the editor's text field and previews.
+    - family: MotiveArabic
+      fonts:
+        - asset: assets/arabic/NotoNaskhArabic-Regular.ttf
     - family: SpaceGrotesk
       fonts:
         - asset: assets/am/ui-fonts/spacegrotesk_regular.ttf

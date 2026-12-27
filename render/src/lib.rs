@@ -2215,6 +2215,16 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
                     (roboto, f)
                 }
             };
+            // A font with no glyph for what the layer says (Arabic in a Latin-only face) draws
+            // boxes: use the Arabic face Motive ships, which covers Latin as well.
+            let (file, font) = if text::covers(font, &t.content) {
+                (file, font)
+            } else {
+                match assets.fonts.get(text::ARABIC_FALLBACK) {
+                    Some(ar) => (text::ARABIC_FALLBACK, ar),
+                    None => (file, font),
+                }
+            };
             Some((t, file, font))
         }
         None => None,

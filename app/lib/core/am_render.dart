@@ -1213,10 +1213,21 @@ Future<String> _extractAmAssets() async {
   final version = keys.contains('${prefix}effects/version.txt')
       ? await rootBundle.loadString('${prefix}effects/version.txt')
       : '';
-  final stamp = '${keys.length} ${version.trim()}';
+  // The Arabic face counts too: an install that predates it has to extract again.
+  final stamp = '${keys.length} ${version.trim()} ar1';
   final marker = File('${dir.path}/.count');
-  if (marker.existsSync() && marker.readAsStringSync() == stamp) {
+  if (marker.existsSync() &&
+      marker.readAsStringSync() == stamp &&
+      File('${dir.path}/fonts/NotoNaskhArabic-Regular.ttf').existsSync()) {
     return dir.path;
+  }
+  // The Arabic face goes into the fonts folder beside AM's own, so the renderer finds it by
+  // name when a text layer's font has no Arabic letters.
+  const arabic = 'assets/arabic/NotoNaskhArabic-Regular.ttf';
+  if (await rootBundle.load(arabic).then((_) => true, onError: (_) => false)) {
+    final file = File('${dir.path}/fonts/NotoNaskhArabic-Regular.ttf');
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes((await rootBundle.load(arabic)).buffer.asUint8List());
   }
   for (final key in keys) {
     final data = await rootBundle.load(key);

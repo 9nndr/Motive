@@ -20,6 +20,17 @@ pub fn font_file(spec: &str) -> String {
     }
 }
 
+/// Whether [font] has a glyph for every character of [text] that draws. A text layer whose font
+/// has no Arabic letters would otherwise render boxes.
+pub fn covers(font: &[u8], text: &str) -> bool {
+    let Some(face) = Face::from_slice(font, 0) else { return false };
+    text.chars().filter(|c| !c.is_whitespace()).all(|c| face.glyph_index(c).is_some())
+}
+
+/// The face Motive ships for text its chosen font cannot draw: Noto Naskh Arabic, in the same
+/// fonts folder.
+pub const ARABIC_FALLBACK: &str = "NotoNaskhArabic-Regular.ttf";
+
 /// One line of a `StaticLayout`: its text, trailing spaces and the paragraph's newline included,
 /// and its baseline from the layout's top.
 struct Line {

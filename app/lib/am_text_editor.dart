@@ -197,7 +197,13 @@ class _TextEditorState extends State<_TextEditor> {
                     'right' => TextAlign.right,
                     _ => TextAlign.left,
                   },
-                  style: const TextStyle(fontSize: 18, color: AmColors.w1),
+                  style: const TextStyle(
+                    fontSize: 18,
+                    color: AmColors.w1,
+                    // Arabic typed here draws with the face Motive ships, whatever the layer's
+                    // font is, so it is readable while editing too.
+                    fontFamilyFallback: ['MotiveArabic'],
+                  ),
                   decoration: const InputDecoration(
                     hintText: 'اكتب نصك هنا.',
                     hintStyle: TextStyle(color: AmColors.d2),

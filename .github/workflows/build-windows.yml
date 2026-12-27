@@ -48,8 +48,9 @@ jobs:
           $docs = [Environment]::GetFolderPath('MyDocuments')
           $dir = Join-Path $docs 'Motive\projects\0000000000000001'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          '<scene title="عرض تجريبي" width="1080" height="1920" fps="60" totalTime="2015" amver="1028427" amplatform="android"><layer type="shape" id="1" label="box" startTime="0" endTime="2015"/></scene>' |
-            Set-Content -Path (Join-Path $dir 'project.xml') -Encoding UTF8
+          # A text layer with an Arabic sentence in it, so the canvas proof has Arabic to draw.
+          $xml = '<scene title="نص عربي" width="1080" height="1080" exportWidth="1080" exportHeight="1080" bgcolor="#ff202020" totalTime="3000" fps="30" amver="1028427" amplatform="android"><text id="1" label="arabic" startTime="0" endTime="3000" fillType="color" mediaFillMode="stretch" size="46.000000" font="" wrapWidth="960" align="right"><transform><location value="540.000000,420.000000,0.000000" /></transform><fillColor value="#ffffffff" /><content>مرحبا بالعالم، هذا نص عربي في موتايف</content></text></scene>'
+          [System.IO.File]::WriteAllText((Join-Path $dir 'project.xml'), $xml, (New-Object System.Text.UTF8Encoding($false)))
           Add-Type -AssemblyName System.Drawing, System.Windows.Forms
           Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win { [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags); [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } }'
           Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Mouse { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, int e); }'
@@ -101,6 +102,14 @@ jobs:
           Click ($r.Right - 106) ($r.Bottom - 41)
           Start-Sleep -Seconds 4
           Shot $h 'settings-window.png'
+
+          # Close the settings window (its own close button, top-left of the panel in Arabic),
+          # then open the Arabic text project and photograph the canvas.
+          Click ($r.Left + 65) ($r.Top + 72)
+          Start-Sleep -Seconds 2
+          Click ($r.Left + 400) ($r.Top + 150)
+          Start-Sleep -Seconds 30
+          Shot $h 'editor-arabic-text.png'
 
           Stop-Process -Id $p.Id -Force
       - name: Installer
