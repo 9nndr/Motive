@@ -51,7 +51,9 @@ bool FlutterWindow::OnCreate() {
   HWND hwnd = GetHandle();
   RECT work = WorkArea(hwnd);
   LONG work_w = work.right - work.left, work_h = work.bottom - work.top;
-  desk_size_ = {LONG(work_w * 0.9), LONG(work_h * 0.9)};
+  // Most of the screen, but never a small window on a small screen: the desk layout needs room.
+  desk_size_ = {std::max(LONG(work_w * 0.9), std::min(1180L, work_w)),
+                std::max(LONG(work_h * 0.9), std::min(760L, work_h))};
   phone_size_ = {std::min(LONG(480 * Scale(hwnd)), desk_size_.cy / 2),
                  desk_size_.cy};
   ::SetWindowPos(hwnd, nullptr, work.left + (work_w - phone_size_.cx) / 2,

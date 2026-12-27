@@ -57,6 +57,7 @@ jobs:
           public class Win {
             [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
             [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
           }
           "@
@@ -84,6 +85,17 @@ jobs:
               $bmp.Save("dist\desktop-window.png", [System.Drawing.Imaging.ImageFormat]::Png)
               $g.Dispose(); $bmp.Dispose()
               "PROOF: saved dist\desktop-window.png"
+              # And again at a smaller size, to show the layout reflows instead of collapsing.
+              [Win]::SetWindowPos($h, [IntPtr]::Zero, $r.Left, $r.Top, 860, 620, 0x0004) | Out-Null
+              Start-Sleep -Seconds 3
+              $r2 = New-Object Win+RECT
+              [Win]::GetWindowRect($h, [ref]$r2) | Out-Null
+              $b2 = New-Object System.Drawing.Bitmap ($r2.Right - $r2.Left), ($r2.Bottom - $r2.Top)
+              $g2 = [System.Drawing.Graphics]::FromImage($b2)
+              $g2.CopyFromScreen($r2.Left, $r2.Top, 0, 0, $b2.Size)
+              $b2.Save("dist\desktop-window-small.png", [System.Drawing.Imaging.ImageFormat]::Png)
+              $g2.Dispose(); $b2.Dispose()
+              "PROOF: saved dist\desktop-window-small.png"
             }
             Start-Sleep -Seconds 1
             Stop-Process -Id $p.Id -Force

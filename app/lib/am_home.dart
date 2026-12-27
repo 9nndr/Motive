@@ -910,6 +910,15 @@ class _ProjectsPageState extends State<ProjectsPage> {
 
   Widget _deskRow() => Row(
     children: [
+      // First in a right-to-left row is the rightmost: the sidebar belongs on the right, where
+      // an Arabic reader starts.
+      _DeskSidebar(
+        tab: _tab,
+        page: _page,
+        onTab: _showTab,
+        onPage: _showPage,
+        onSettings: () => _scaffold.currentState?.openDrawer(),
+      ),
       Expanded(
         child: Column(
           children: [
@@ -924,13 +933,6 @@ class _ProjectsPageState extends State<ProjectsPage> {
             ),
           ],
         ),
-      ),
-      _DeskSidebar(
-        tab: _tab,
-        page: _page,
-        onTab: _showTab,
-        onPage: _showPage,
-        onSettings: () => _scaffold.currentState?.openDrawer(),
       ),
     ],
   );
@@ -1201,7 +1203,9 @@ class _ProjectsPageState extends State<ProjectsPage> {
     final elements = kind == _Kind.element;
     // AM's empty Your Templates keeps its header (2.13); its Explore Templates button is online.
     if (items.isEmpty && kind != _Kind.template) {
-      return _busy != null ? const SizedBox() : _EmptyState(elements: elements);
+      return _busy != null
+          ? const SizedBox()
+          : _EmptyState(elements: elements, desk: desk);
     }
     final byDate = !_sortByName.value;
     return Column(
@@ -2168,9 +2172,12 @@ class _Detail extends StatelessWidget {
 
 /// 2.13: no header, the title, the line and the arrow down to the add button.
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.elements});
+  const _EmptyState({required this.elements, this.desk = false});
 
   final bool elements;
+
+  /// No floating button to point at on the desk, so the arrow goes.
+  final bool desk;
 
   @override
   // Centered in the page, and scrolls when the page is too short for it.
@@ -2201,8 +2208,10 @@ class _EmptyState extends StatelessWidget {
               textAlign: TextAlign.center,
               style: _sg(16, _r, 20, color: const Color(0xff1f2239)),
             ),
-            const SizedBox(height: 30),
-            const AmIcon('ic_project_list_empty_state', width: 46, height: 135),
+            if (!desk) ...[
+              const SizedBox(height: 30),
+              const AmIcon('ic_project_list_empty_state', width: 46, height: 135),
+            ],
           ],
         ),
       ),
