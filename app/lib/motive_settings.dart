@@ -17,7 +17,7 @@ import 'core/project_source.dart';
 import 'core/project_store.dart';
 
 /// The version this build is; a test keeps it equal to pubspec.yaml's.
-const appVersion = '0.1.3';
+const appVersion = '0.1.4';
 
 /// Where the app asks whether there is a newer Motive. A small file on the project's own
 /// repository rather than the GitHub API, which rate-limits a phone that checks often.

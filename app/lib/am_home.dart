@@ -1495,7 +1495,9 @@ String longDate(DateTime d) {
 /// AM's size label (Av.Hf9): 876b, 1.3KB, 12KB; a decimal only when it is not zero and the
 /// whole part is under 1000.
 String sizeLabel(int bytes) {
-  if (bytes < 1024) return '${bytes}b';
+  // Latin digits and a Latin unit inside an Arabic paragraph: the isolate keeps them left to
+  // right and the number first, so a panel reads "257.9MB" and not "MB 257.9".
+  if (bytes < 1024) return '\u2066${bytes}b\u2069';
   var v = bytes / 1024;
   var unit = 'KB';
   for (final u in ['MB', 'GB']) {
@@ -1506,8 +1508,8 @@ String sizeLabel(int bytes) {
   final tenth = (v * 10).floor() / 10;
   final whole = tenth.floor();
   return tenth != whole && whole < 1000
-      ? '${tenth.toStringAsFixed(1)}$unit'
-      : '$whole$unit';
+      ? '\u2066${tenth.toStringAsFixed(1)}$unit\u2069'
+      : '\u2066$whole$unit\u2069';
 }
 
 // ---- Bars
