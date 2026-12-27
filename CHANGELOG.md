@@ -4,6 +4,7 @@
 
 - Android 9 and older: the add menu lists sounds, photos and videos have
   thumbnails, and exports can be saved to the gallery.
+- A layer whose Scale went down to 0 can be made larger again.
 - Android: when the GPU cannot draw straight to the screen, the preview uses a
   slower way instead of staying empty, and the reason goes to the error log.
 

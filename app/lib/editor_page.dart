@@ -277,7 +277,7 @@ class _EditorPageState extends State<EditorPage>
 
   // AM's editmode_gradient_endpoints: the bounds the ends sit on, read for one layer tree and
   // path (null when they could not be read), and the ends [sx, sy, ex, ey] while one is dragged.
-  (List<Layer>, List<int>, List<double>?)? _gradBox;
+  (List<Layer>, List<int>, ({List<double> box, List<double>? unit})?)? _gradBox;
 
   /// The shown live shape's handle data by layer tree, path and playhead.
   (List<Layer>, List<int>, int, Map<String, dynamic>?)? _hBox;
@@ -736,7 +736,9 @@ class _EditorPageState extends State<EditorPage>
 
   /// [l]'s bounds (AM's boundsAtTime) at the playhead, read once per layer tree: its gradient
   /// ends sit on them and Scale shows their size.
-  List<double>? _boundsOf(Layer l) {
+  List<double>? _boundsOf(Layer l) => _sizeOf(l)?.box;
+
+  ({List<double> box, List<double>? unit})? _sizeOf(Layer l) {
     final g = _gradBox, layers = _layers;
     if (g == null || !identical(g.$1, layers) || !_samePath(g.$2, l.path)) {
       _gradBox = (
@@ -745,13 +747,16 @@ class _EditorPageState extends State<EditorPage>
         g != null && _samePath(g.$2, l.path) ? g.$3 : null,
       );
       final ms = _ms;
-      _call(
-        (v) => v.bounds(l.path, ms),
-      ).then<List<double>?>((b) => b, onError: (_) => null).then((b) {
-        if (mounted && identical(_gradBox?.$1, layers)) {
-          setState(() => _gradBox = (layers, l.path, b));
-        }
-      });
+      _call((v) => v.bounds(l.path, ms))
+          .then<({List<double> box, List<double>? unit})?>(
+            (b) => b,
+            onError: (_) => null,
+          )
+          .then((b) {
+            if (mounted && identical(_gradBox?.$1, layers)) {
+              setState(() => _gradBox = (layers, l.path, b));
+            }
+          });
     }
     return _gradBox!.$3;
   }
@@ -3903,7 +3908,7 @@ class _EditorPageState extends State<EditorPage>
     final parent = l.path.sublist(0, l.path.length - 1);
     final List<double> b;
     try {
-      b = await _call((v) => v.bounds(l.path, _ms - _base(parent)));
+      b = (await _call((v) => v.bounds(l.path, _ms - _base(parent)))).box;
     } on RenderFailure catch (e) {
       _message('$e');
       return;
@@ -5974,7 +5979,7 @@ class _EditorPageState extends State<EditorPage>
       if (p.length < 2 || loc.length < 2) return const [];
       final b = await _call(
         (v) => v.bounds(l.path, _ms),
-      ).then<List<double>?>((b) => b, onError: (_) => null);
+      ).then<List<double>?>((b) => b.box, onError: (_) => null);
       return [
         AmSnap(false, -p[0], AmGuide(false, loc[0])),
         AmSnap(true, -p[1], AmGuide(true, loc[1])),
@@ -6063,9 +6068,20 @@ class _EditorPageState extends State<EditorPage>
     final w = b == null ? 0.0 : b[2] - b[0], h = b == null ? 0.0 : b[3] - b[1];
     final lock = l.lockAspect;
     final scale = _value(l, 'scale');
+    final unit = _sizeOf(l)?.unit;
     void resize(bool height, double old, double n) {
-      if (old == 0) return;
       final d = n - old;
+      final grown = amScaleFromNothing(
+        scale,
+        unit,
+        w,
+        h,
+        d,
+        lock: lock,
+        side: height ? 1 : 0,
+      );
+      if (grown != null) return _setValue(l, 'scale', grown);
+      if (old == 0) return;
       if (!lock) {
         final i = height ? 1 : 0;
         final next = [...scale]
@@ -6091,12 +6107,13 @@ class _EditorPageState extends State<EditorPage>
     }
 
     // RmT/MB: a spin works from the scale, value and size of when the finger went down, kept
-    // in _padBase as [sx, sy, value, w, h].
+    // in _padBase as [sx, sy, value, w, h], then Viewer.bounds' unit if the layer has no size.
     Widget spinner(
       int value,
       Color needle,
-      List<double> Function(int delta, List<double> s0) next,
-    ) => AmValueSpinner(
+      List<double> Function(int delta, List<double> s0) next, {
+      int? side,
+    }) => AmValueSpinner(
       value: value,
       min: 0,
       max: 999999,
@@ -6104,11 +6121,21 @@ class _EditorPageState extends State<EditorPage>
       inset: 9,
       snapped: true,
       needle: needle,
-      onStart: () => _padBase = [...scale, value.toDouble(), w, h],
+      onStart: () => _padBase = [...scale, value.toDouble(), w, h, ...?unit],
       onChanged: (v) {
         final s0 = _padBase;
         if (s0 == null || s0.length < 5) return;
-        _dragTo(l, 'scale', next(v - s0[2].round(), s0));
+        final d = v - s0[2].round();
+        final grown = amScaleFromNothing(
+          s0.sublist(0, 2),
+          s0.length < 9 ? null : s0.sublist(5),
+          s0[3],
+          s0[4],
+          d.toDouble(),
+          lock: lock,
+          side: side,
+        );
+        _dragTo(l, 'scale', grown ?? next(d, s0));
       },
       onEnd: () => _dragEnd(l),
     );
@@ -6167,7 +6194,7 @@ class _EditorPageState extends State<EditorPage>
             ],
           ),
         ),
-        if (b != null && scale.length >= 2 && larger > 0)
+        if (b != null && scale.length >= 2 && (larger > 0 || unit != null))
           if (lock)
             // Under the boxes' captions (8 dp) with 9 dp between, 9 dp off the bottom.
             Positioned.fill(
@@ -6194,6 +6221,7 @@ class _EditorPageState extends State<EditorPage>
                       w.toInt(),
                       AmColors.y1,
                       (d, s0) => [s0[0] * (d + s0[3]) / s0[3], s0[1]],
+                      side: 0,
                     ),
                   ),
                   const SizedBox(height: 5),
@@ -6202,6 +6230,7 @@ class _EditorPageState extends State<EditorPage>
                       h.toInt(),
                       AmColors.w1,
                       (d, s0) => [s0[0], s0[1] * (d + s0[4]) / s0[4]],
+                      side: 1,
                     ),
                   ),
                 ],
