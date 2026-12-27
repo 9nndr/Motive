@@ -770,9 +770,13 @@ Future<Release?> latestRelease() async {
     final j = jsonDecode(body) as Map<String, dynamic>;
     final v = (j['version'] as String?)?.trim() ?? '';
     if (v.isEmpty) throw 'no version in the update file';
+    // One feed for both apps: the phone takes `url`, the desk takes `windows_url` when the file
+    // names one, so neither is offered the other's download.
+    final android = (j['url'] as String?)?.trim() ?? '';
+    final windows = (j['windows_url'] as String?)?.trim() ?? '';
     return (
       version: v,
-      url: (j['url'] as String?)?.trim() ?? '',
+      url: Platform.isWindows && windows.isNotEmpty ? windows : android,
       notes: (j['notes'] as String?)?.trim() ?? '',
     );
   } finally {
