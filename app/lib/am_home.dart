@@ -947,6 +947,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
         ),
         const Spacer(),
         if (_tab == _Tab.home) ...[
+          _sortControl(!_sortByName.value),
+          const SizedBox(width: 14),
           _deskButton(
             Icons.file_download_outlined,
             'استيراد',
@@ -993,6 +995,26 @@ class _ProjectsPageState extends State<ProjectsPage> {
             ),
           ],
         ),
+      ),
+    ),
+  );
+
+  /// «ترتيب بالتاريخ / بالاسم»: the list's order, in the phone's header and the desk's.
+  Widget _sortControl(bool byDate) => InkWell(
+    onTap: _selecting ? null : () => setState(() => _sortOpen = !_sortOpen),
+    borderRadius: BorderRadius.circular(8),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            tr(byDate ? 'ترتيب بالتاريخ' : 'ترتيب بالاسم'),
+            style: _sg(14, _r, 16),
+          ),
+          const SizedBox(width: 4),
+          const AmIcon('ic_project_list_sort_menu', width: 16, height: 16),
+        ],
       ),
     ),
   );
@@ -1210,42 +1232,23 @@ class _ProjectsPageState extends State<ProjectsPage> {
     final byDate = !_sortByName.value;
     return Column(
       children: [
-        Padding(
-          padding: EdgeInsets.symmetric(horizontal: desk ? 24 : 16),
-          child: SizedBox(
-            height: desk ? 30 : 24,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    tr(kind.title),
-                    style: desk ? _sg(20, _b, 26) : _sg(18, _b, 24),
+        if (!desk) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: SizedBox(
+              height: 24,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(tr(kind.title), style: _sg(18, _b, 24)),
                   ),
-                ),
-                InkWell(
-                  onTap: _selecting
-                      ? null
-                      : () => setState(() => _sortOpen = !_sortOpen),
-                  child: Row(
-                    children: [
-                      Text(
-                        tr(byDate ? 'ترتيب بالتاريخ' : 'ترتيب بالاسم'),
-                        style: _sg(14, _r, 16),
-                      ),
-                      const SizedBox(width: 4),
-                      const AmIcon(
-                        'ic_project_list_sort_menu',
-                        width: 16,
-                        height: 16,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+                  _sortControl(byDate),
+                ],
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 12),
+          const SizedBox(height: 12),
+        ],
         Expanded(
           child: Stack(
             children: [
@@ -3154,7 +3157,7 @@ class _ProjectGrid extends StatelessWidget {
       final room = box.maxWidth - pad * 2;
       // As many columns as fit at a card's readable width; each card keeps its own height.
       final columns = (room / 470).floor().clamp(1, 6);
-      final cardWidth = (room - gap * (columns - 1)) / columns;
+      final cardWidth = ((room - gap * (columns - 1)) / columns).clamp(260.0, 470.0);
       return SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(pad, 0, pad, pad),
         child: Wrap(
