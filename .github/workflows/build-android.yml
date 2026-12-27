@@ -81,10 +81,6 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm || echo "::warning::no /dev/kvm on this runner"
-      - name: Wake the adb daemon
-        run: |
-          adb start-server || true
-          adb devices
       - name: Start the emulator, install and look at it
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -92,7 +88,10 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-boot-timeout: 900
           script: |
+            adb wait-for-device
+            sleep 10
             adb install -r dist/Motive-ar-emulator.apk
             adb shell monkey -p com.coflyn.motive -c android.intent.category.LAUNCHER 1
             sleep 25
