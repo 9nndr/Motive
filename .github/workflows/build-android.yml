@@ -48,7 +48,7 @@ jobs:
           printf '%s' "$KEYSTORE" | base64 -d > app/android/app/motive-release.jks
           printf '%s\nstoreFile=motive-release.jks\n' "$KEY_PROPERTIES" > app/android/key.properties
           mkdir -p dist
-          (cd app && flutter build apk --release --target-platform android-arm64,android-x64)
+          (cd app && flutter build apk --release)
           cp app/build/app/outputs/flutter-apk/app-release.apk dist/Motive-ar-android.apk
           cp app/build/app/outputs/flutter-apk/app-release.apk dist/Motive-ar-emulator.apk
           signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
