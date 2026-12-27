@@ -96,6 +96,25 @@ pub unsafe extern "system" fn Java_com_coflyn_motive_MainActivity_nativeAttach(
 /// the frame the call before drew and keeps this one for the next (`Renderer::present`). The JSON
 /// result has `skipped`.
 ///
+/// Whether this copy is the signed release build, set once at startup by the app.
+/// The renderer refuses to open a project when it is not, so a patched copy edits nothing even
+/// if the Dart side is bypassed.
+static INTEGRITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// # Safety
+/// Plain integer in, nothing borrowed.
+#[unsafe(no_mangle)]
+pub extern "C" fn am_integrity_set(ok: u8) {
+    INTEGRITY.store(ok != 0, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// # Safety
+/// Plain integer out, nothing borrowed.
+#[unsafe(no_mangle)]
+pub extern "C" fn am_integrity_ok() -> u8 {
+    u8::from(INTEGRITY.load(std::sync::atomic::Ordering::SeqCst))
+}
+
 /// # Safety
 /// `viewer` comes from `am_viewer_open` and is not closed.
 #[unsafe(no_mangle)]
@@ -203,6 +222,9 @@ pub unsafe extern "C" fn am_viewer_open(
 ) -> *mut c_char {
     // SAFETY: guaranteed by the caller.
     unsafe { *out = std::ptr::null_mut() };
+    if !INTEGRITY.load(std::sync::atomic::Ordering::SeqCst) {
+        return to_c(error("this copy is not the release build"));
+    }
     let bytes: &[u8] = if data.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(data, len) } };
     // SAFETY: guaranteed by the caller.
     let (Some(assets), media) = (unsafe { path(assets) }, unsafe { path(media) }) else {

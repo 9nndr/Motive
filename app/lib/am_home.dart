@@ -2557,6 +2557,13 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
               ),
               _row(
                 context,
+                tr('الترخيص'),
+                () => nav.push(
+                  MaterialPageRoute<void>(builder: (_) => const LicencePage()),
+                ),
+              ),
+              _row(
+                context,
                 tr('حول'),
                 () => nav.push(
                   MaterialPageRoute<void>(builder: (_) => const AboutPage()),

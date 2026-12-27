@@ -43,6 +43,13 @@ DynamicLibrary _open() {
 }
 
 final _lib = _open();
+/// Tells the renderer whether this copy is the signed release build. Until it is told yes the
+/// renderer opens nothing, so a repackaged build edits no project even if Dart is bypassed.
+final _integritySet = _lib
+    .lookupFunction<Void Function(Uint8), void Function(int)>('am_integrity_set');
+
+void amIntegritySet(bool ok) => _integritySet(ok ? 1 : 0);
+
 final _openViewer = _lib
     .lookupFunction<
       Pointer<Utf8> Function(

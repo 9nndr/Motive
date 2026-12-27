@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Size
 import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import android.os.StatFs
 import android.os.ParcelFileDescriptor
@@ -32,6 +33,11 @@ import io.flutter.view.TextureRegistry
 /// exported videos and frames to the gallery, and gives the editor's preview a texture the
 /// renderer draws straight into.
 class MainActivity : FlutterActivity() {
+    /// SHA-256 of the release certificate (CN=Motive Arabic). Changing it is how a copy made
+    /// from this source becomes a different, untrusted app.
+    private val RELEASE_CERT_SHA256 =
+        "d550a1d4eb3bcaf8e37b0ad837e5da7c5bac9af8bf4461f2f4687557f522017b"
+
     // File descriptors of the open project's media; closed when the next project opens them.
     private val open = mutableListOf<Int>()
     private var afterPermission: (() -> Unit)? = null
@@ -53,7 +59,11 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
-        System.loadLibrary("am_render")
+        // A copy signed with any other key is not ours: the renderer is never loaded for it, so
+        // nothing in the editor can draw however the Dart side was changed.
+        if (signingCertSha256() == RELEASE_CERT_SHA256) {
+            System.loadLibrary("am_render")
+        }
         val surface = MethodChannel(engine.dartExecutor.binaryMessenger, "motive/surface")
         surface.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -181,6 +191,17 @@ class MainActivity : FlutterActivity() {
                     .onFailure { result.error("share", it.message, null) }
                 // Motive's own updater: a downloaded APK in cache/downloads goes to Android's
                 // installer, which asks the user to confirm the update.
+                // What the Dart side checks at startup: the signing certificate and the hashes of
+                // the native libraries it is running.
+                "integrity" -> runCatching {
+                    mapOf(
+                        "cert" to (signingCertSha256() ?: ""),
+                        "libs" to libHashes(),
+                        "apk" to File(applicationInfo.sourceDir).takeIf { it.exists() }?.let { sha256(it) },
+                    )
+                }
+                    .onSuccess { result.success(it) }
+                    .onFailure { result.error("integrity", it.message, null) }
                 "installApk" -> runCatching { installApk(call.arguments as String) }
                     .onSuccess { result.success(null) }
                     .onFailure { result.error("installApk", it.message, null) }
@@ -294,6 +315,48 @@ class MainActivity : FlutterActivity() {
         } finally {
             x.release()
         }
+    }
+
+    /// SHA-256 of the certificate this copy is signed with, lowercase hex.
+    private fun signingCertSha256(): String? = try {
+        val pm = packageManager
+        val sig = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                .signingInfo?.apkContentsSigners?.firstOrNull()
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES).signatures?.firstOrNull()
+        }
+        sig?.let {
+            MessageDigest.getInstance("SHA-256").digest(it.toByteArray())
+                .joinToString("") { b -> "%02x".format(b) }
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    /// The native libraries on this device, keyed "abi/name", so a patched one is caught.
+    private fun libHashes(): Map<String, String> {
+        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
+        val out = LinkedHashMap<String, String>()
+        for (name in listOf("libam_core.so", "libam_render.so")) {
+            val f = File(applicationInfo.nativeLibraryDir, name)
+            if (f.exists()) out["$abi/$name"] = sha256(f)
+        }
+        return out
+    }
+
+    private fun sha256(f: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { input ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                val n = input.read(buffer)
+                if (n <= 0) break
+                md.update(buffer, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { b -> "%02x".format(b) }
     }
 
     /// Hands a downloaded APK to Android's package installer.

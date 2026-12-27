@@ -43,6 +43,8 @@ void main() {
     t.view.physicalSize = size;
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
+    // The renderer opens nothing until the app tells it this copy is the release build.
+    amIntegritySet(true);
     await t.pumpWidget(
       MaterialApp(
         home: EditorPage(

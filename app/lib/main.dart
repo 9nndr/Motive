@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'am_ui.dart';
 import 'crash_reporter.dart' show crashNavigatorKey, installCrashReporter, runGuarded;
+import 'integrity.dart' show TamperedApp, verifyInstall;
 import 'core/am_core.dart';
 import 'core/am_render.dart';
 import 'core/project_source.dart';
@@ -17,7 +18,7 @@ import 'core/project_store.dart';
 import 'am_home.dart';
 import 'editor_page.dart';
 import 'motive_settings.dart'
-    show Release, appIndonesian, loadLanguage, newerRelease;
+    show Release, appIndonesian, loadLanguage, logError, newerRelease;
 
 export 'am_home.dart'
     show
@@ -30,10 +31,19 @@ export 'am_home.dart'
         setSceneAttr,
         longDate;
 
-void main() => runGuarded(() {
+void main() => runGuarded(() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Before the first frame: an error anywhere from here on lands on screen with its details.
   installCrashReporter();
+  // A copy that is not the signed release build shows a white screen and nothing else, and the
+  // renderer is told not to open anything even if this check is taken out.
+  final verdict = await verifyInstall();
+  amIntegritySet(verdict.ok);
+  if (!verdict.ok) {
+    logError('Integrity: ${verdict.why}');
+    runApp(const TamperedApp());
+    return;
+  }
   loadLanguage().ignore();
   runApp(
     MotiveApp(

@@ -39,6 +39,8 @@ jobs:
               -o ../app/android/app/src/main/jniLibs build --release --lib)
           done
           find app/android/app/src/main/jniLibs -name '*.so' | xargs ls -l
+      - name: Bake the native libraries' hashes into the app
+        run: tools/write_build_hashes.sh
       - name: Sign with our own key
         env:
           KEYSTORE: ${{ secrets.MOTIVE_KEYSTORE }}

@@ -953,3 +953,54 @@ class _UpdatePageState extends State<UpdatePage> {
     );
   }
 }
+
+// ---- Licence
+
+/// Motive's own licence: the app belongs to one person, and a modified or repackaged copy is not
+/// allowed. The third-party libraries keep their own licences, which the open-source page lists.
+const motiveLicence = '''ترخيص استخدام Motive
+
+هذا التطبيق ملك خاص. كل الحقوق محفوظة لصاحبه: الكود، والتصميم، والترجمة، والاسم، والشعار.
+
+يُسمح لك:
+• تثبيت التطبيق واستخدامه لنفسك على أجهزتك.
+• إنشاء مشاريعك والاحتفاظ بها ونسخها احتياطياً. مشاريعك التي تصنعها بالتطبيق ملكك وحدك.
+• الاحتفاظ بنسخة من التطبيق كما نُزّلت من المصدر الرسمي.
+
+لا يُسمح:
+• تعديل التطبيق أو تغيير أي جزء منه، أو بناء نسخة معدّلة منه.
+• إعادة توزيعه أو نشره أو بيعه أو تأجيره، أو تضمينه في أي منتج أو خدمة أخرى.
+• إزالة هذا الترخيص أو أي إشعار ملكية من التطبيق.
+• فكّ التطبيق أو محاولة استخراج كوده المصدري أو تجاوز حماية التوقيع فيه.
+
+حماية النسخة
+التطبيق يتحقق من توقيعه ومن ملفاته عند كل تشغيل. النسخة المعدّلة أو الموقّعة بمفتاح آخر لا تعمل: تفتح على شاشة فارغة ولا تفتح أي مشروع.
+
+التحديثات
+تُنزَّل التحديثات من مصدرها الرسمي داخل التطبيق فقط. أي نسخة من مصدر آخر غير موثوقة وقد تكون معدّلة.
+
+المكتبات
+التطبيق مبني على مكتبات مفتوحة المصدر (Flutter ومكتبات Rust وغيرها)، ولكل منها ترخيصه الخاص كما هو مذكور في صفحة المكتبات مفتوحة المصدر. هذا الترخيص لا يغيّر تراخيصها.
+
+إخلاء المسؤولية
+التطبيق يُقدَّم كما هو، دون أي ضمان. المخالفة لهذا الترخيص تُنهي حقك في استخدام التطبيق.''';
+
+class LicencePage extends StatelessWidget {
+  const LicencePage({super.key});
+
+  @override
+  Widget build(BuildContext context) => _Page(
+    title: tr('الترخيص'),
+    children: [
+      SelectableText(
+        motiveLicence,
+        style: _body.copyWith(height: 1.7),
+      ),
+      const SizedBox(height: 18),
+      _button(tr('نسخ الترخيص'), () async {
+        await Clipboard.setData(const ClipboardData(text: motiveLicence));
+        if (context.mounted) _say(context, tr('تم النسخ'));
+      }),
+    ],
+  );
+}
