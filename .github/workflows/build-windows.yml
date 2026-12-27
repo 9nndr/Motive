@@ -87,14 +87,8 @@ jobs:
               "PROOF: saved dist\desktop-window.png"
               # Settings: Ctrl+, opens the window; capture it too.
               # Click الإعدادات in the sidebar: SendKeys does not reach a Flutter window.
-              Add-Type @"
-              using System;
-              using System.Runtime.InteropServices;
-              public class Mouse {
-                [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-                [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, int e);
-              }
-              "@
+              $mouseCode = 'using System; using System.Runtime.InteropServices; public class Mouse { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, int e); }'
+              Add-Type -TypeDefinition $mouseCode
               [Mouse]::SetCursorPos(($r.Right - 106), ($r.Bottom - 41)) | Out-Null
               Start-Sleep -Milliseconds 400
               [Mouse]::mouse_event(0x0002, 0, 0, 0, 0)
