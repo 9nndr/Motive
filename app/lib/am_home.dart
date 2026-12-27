@@ -2569,16 +2569,6 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
                   MaterialPageRoute<void>(builder: (_) => const AboutPage()),
                 ),
               ),
-              _row(
-                context,
-                tr('المكتبات مفتوحة المصدر'),
-                () => nav.push(
-                  MaterialPageRoute<void>(
-                    builder: (_) =>
-                        const LicensePage(applicationName: 'Motive'),
-                  ),
-                ),
-              ),
             ],
           ),
         ),
