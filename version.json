@@ -1,6 +1,6 @@
 {
-  "version": "0.1.2",
+  "version": "0.1.3",
   "url": "https://github.com/9nndr/motive-arabic/releases/download/v0.1.1-ar-android/Motive-ar-android.apk",
-  "windows_url": "https://github.com/9nndr/motive-arabic/releases/download/v0.1.2-ar-windows/Motive-0.1.2-windows-setup.exe",
-  "notes": "تحديث Motive للكمبيوتر: واجهة سطح مكتب حقيقية — قائمة جانبية على اليمين، نافذة واسعة، والمشاريع في أعمدة."
+  "windows_url": "https://github.com/9nndr/motive-arabic/releases/download/v0.1.3-ar-windows/Motive-0.1.3-windows-setup.exe",
+  "notes": "تحديث Motive للكمبيوتر: الإعدادات بقت نافذة عائمة بهيكل خاص، وكل صفحة جواها."
 }
