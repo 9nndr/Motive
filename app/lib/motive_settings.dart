@@ -17,7 +17,7 @@ import 'core/project_source.dart';
 import 'core/project_store.dart';
 
 /// The version this build is; a test keeps it equal to pubspec.yaml's.
-const appVersion = '0.1.4';
+const appVersion = '0.1.5';
 
 /// Where the app asks whether there is a newer Motive. A small file on the project's own
 /// repository rather than the GitHub API, which rate-limits a phone that checks often.
@@ -119,11 +119,13 @@ Future<int> folderBytes(Directory d) async {
   return n;
 }
 
+/// A size in Arabic text: the digits and the unit are Latin, so an isolate keeps them left to
+/// right and the number first, instead of the unit jumping in front of it.
 String bytesLabel(int b) => b >= 1 << 30
-    ? '${(b / (1 << 30)).toStringAsFixed(2)} GB'
+    ? '\u2066${(b / (1 << 30)).toStringAsFixed(2)} GB\u2069'
     : b >= 1 << 20
-    ? '${(b / (1 << 20)).toStringAsFixed(1)} MB'
-    : '${(b / 1024).toStringAsFixed(0)} KB';
+    ? '\u2066${(b / (1 << 20)).toStringAsFixed(1)} MB\u2069'
+    : '\u2066${(b / 1024).toStringAsFixed(0)} KB\u2069';
 
 // ---- Page frame
 
