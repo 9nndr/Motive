@@ -41,16 +41,45 @@ jobs:
             $crt = [regex]::Matches($text, '(?i)(vcruntime140[_0-9]*|msvcp140[_0-9a-z]*|concrt140|vccorlib140)\.dll') | ForEach-Object { $_.Value.ToLower() } | Sort-Object -Unique
             if ($crt) { "{0}: {1}" -f $f.Name, ($crt -join ', ') } else { "{0}: none" -f $f.Name }
           }
-      - name: Does it start
+      - name: Does it start, and what does the window look like
         shell: pwsh
         run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public class Win {
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+          }
+          "@
           $exe = "app\build\windows\x64\runner\Release\motive.exe"
           $p = Start-Process -FilePath (Resolve-Path $exe) -WorkingDirectory (Resolve-Path "app\build\windows\x64\runner\Release") -PassThru
-          Start-Sleep -Seconds 20
+          Start-Sleep -Seconds 25
           $p.Refresh()
-          if ($p.HasExited) { "PROOF-FAIL: exited " + $p.ExitCode } else { "PROOF: alive after 20s, pid " + $p.Id }
+          if ($p.HasExited) { "PROOF-FAIL: exited " + $p.ExitCode } else { "PROOF: alive after 25s, pid " + $p.Id }
           if (-not $p.HasExited) {
             (Get-Process -Id $p.Id).Modules | Where-Object { $_.ModuleName -match '^(vcruntime|msvcp)' } | ForEach-Object { "PROOF: {0} from {1}" -f $_.ModuleName, $_.FileName }
+            $h = $p.MainWindowHandle
+            "PROOF: window handle $h"
+            if ($h -ne [IntPtr]::Zero) {
+              [Win]::SetForegroundWindow($h) | Out-Null
+              Start-Sleep -Seconds 2
+              $r = New-Object Win+RECT
+              [Win]::GetWindowRect($h, [ref]$r) | Out-Null
+              $w = $r.Right - $r.Left
+              $ht = $r.Bottom - $r.Top
+              "PROOF: window {0}x{1} at {2},{3}" -f $w, $ht, $r.Left, $r.Top
+              $bmp = New-Object System.Drawing.Bitmap $w, $ht
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
+              New-Item -ItemType Directory -Force -Path dist | Out-Null
+              $bmp.Save("dist\desktop-window.png", [System.Drawing.Imaging.ImageFormat]::Png)
+              $g.Dispose(); $bmp.Dispose()
+              "PROOF: saved dist\desktop-window.png"
+            }
+            Start-Sleep -Seconds 1
             Stop-Process -Id $p.Id -Force
           }
       - name: Installer

@@ -798,8 +798,11 @@ class _ProjectsPageState extends State<ProjectsPage> {
     // the app with the drawer open.
     final busy = _menuFor != null || _sortOpen || _selecting || _drawerOpen;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    return PhoneWidth(
-      child: AnnotatedRegion<SystemUiOverlayStyle>(
+    // A desk window wide enough for a real desktop layout: a sidebar and a wide content area
+    // instead of a phone's bottom bar. The same widgets, laid out for a mouse.
+    final wide = DeskWindow.desk && MediaQuery.sizeOf(context).width >= 900;
+    DeskWindow.deskMode = wide;
+    final page = AnnotatedRegion<SystemUiOverlayStyle>(
         value: SystemUiOverlayStyle.dark.copyWith(
           statusBarColor: _H.background,
           systemNavigationBarColor: Colors.transparent,
@@ -828,7 +831,9 @@ class _ProjectsPageState extends State<ProjectsPage> {
               drawer: _SettingsDrawer(store: widget.store, onRestored: _list),
               onDrawerChanged: (open) => setState(() => _drawerOpen = open),
               // The bars run down under the gesture strip, so no grey band shows below them.
-              body: SafeArea(
+              body: wide
+                  ? SafeArea(child: _deskBody())
+                  : SafeArea(
                 bottom: false,
                 child: Stack(
                   children: [
@@ -883,9 +888,108 @@ class _ProjectsPageState extends State<ProjectsPage> {
             ),
           ),
         ),
-      ),
-    );
+      );
+    return wide ? DeskWidth(child: page) : PhoneWidth(child: page);
   }
+
+  // ---- The desk layout
+
+  /// The window's own furniture: a sidebar on the right (the app is Arabic) and the content
+  /// filling the rest, so a wide window is used rather than a phone column in the middle.
+  Widget _deskBody() => Row(
+    children: [
+      Expanded(
+        child: Column(
+          children: [
+            _selecting
+                ? _SelectionHeader(
+                    count: _selected.length,
+                    onCancel: _clearSelection,
+                  )
+                : _deskHeader(),
+            Expanded(
+              child: _tab == _Tab.tools ? _toolsTab() : _deskContent(),
+            ),
+          ],
+        ),
+      ),
+      _DeskSidebar(
+        tab: _tab,
+        page: _page,
+        onTab: _showTab,
+        onPage: _showPage,
+        onSettings: () => _scaffold.currentState?.openDrawer(),
+      ),
+    ],
+  );
+
+  Widget _deskHeader() => Padding(
+    padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
+    child: Row(
+      children: [
+        Text(
+          tr(_tab == _Tab.tools ? 'الأدوات' : _Kind.values[_page].title),
+          style: _sg(26, _b, 32),
+        ),
+        const Spacer(),
+        if (_tab == _Tab.home) ...[
+          _deskButton(
+            Icons.file_download_outlined,
+            'استيراد',
+            _open,
+            filled: false,
+          ),
+          const SizedBox(width: 10),
+          _deskButton(Icons.add, 'مشروع جديد', _create, filled: true),
+        ],
+      ],
+    ),
+  );
+
+  Widget _deskButton(
+    IconData icon,
+    String label,
+    VoidCallback onTap, {
+    required bool filled,
+  }) => Material(
+    color: filled ? const Color(0xff1f2239) : Colors.white,
+    borderRadius: BorderRadius.circular(10),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: _selecting ? null : onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 20,
+              color: filled ? Colors.white : const Color(0xff1f2239),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              tr(label),
+              style: _sg(
+                15,
+                _m,
+                18,
+                color: filled ? Colors.white : const Color(0xff1f2239),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _deskContent() => Stack(
+    key: _tabBox,
+    children: [
+      _listPage(_Kind.values[_page], desk: true),
+      if (_menuFor case final e?) _rowMenu(e),
+    ],
+  );
 
   // ---- Tools: Motive's own, not in AM
 
@@ -1074,7 +1178,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     );
   }
 
-  Widget _listPage(_Kind kind) {
+  Widget _listPage(_Kind kind, {bool desk = false}) {
     final all = _entries;
     if (all == null) return const Center(child: CircularProgressIndicator());
     final items = _sorted(
@@ -1091,12 +1195,17 @@ class _ProjectsPageState extends State<ProjectsPage> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: EdgeInsets.symmetric(horizontal: desk ? 24 : 16),
           child: SizedBox(
-            height: 24,
+            height: desk ? 30 : 24,
             child: Row(
               children: [
-                Expanded(child: Text(tr(kind.title), style: _sg(18, _b, 24))),
+                Expanded(
+                  child: Text(
+                    tr(kind.title),
+                    style: desk ? _sg(20, _b, 26) : _sg(18, _b, 24),
+                  ),
+                ),
                 InkWell(
                   onTap: _selecting
                       ? null
@@ -1132,6 +1241,30 @@ class _ProjectsPageState extends State<ProjectsPage> {
                   ),
                   child: Text('لا توجد قوالب.', style: _sg(16, _r, 20)),
                 ),
+              if (desk)
+                _ProjectGrid(items: items, cell: (e) => _ProjectRow(
+                  key: e.key,
+                  entry: e,
+                  selecting: _selecting,
+                  selected: _selected.contains(e),
+                  onTap: _sortOpen || _menuFor != null
+                      ? null
+                      : _selecting
+                      ? () => _toggle(e)
+                      : e.inspection == null
+                      ? null
+                      : e.kind == _Kind.template
+                      ? () => _openTemplate(e)
+                      : () => _edit(e),
+                  onLongPress: _sortOpen || _menuFor != null
+                      ? null
+                      : () => _toggle(e),
+                  onMenu: () => setState(() {
+                    _sortOpen = false;
+                    _menuFor = e;
+                  }),
+                ))
+              else
               _ProjectList(
                 items: items,
                 byDate: byDate,
@@ -2833,4 +2966,176 @@ class _DownloadBar extends StatelessWidget {
       ],
     );
   }
+}
+
+
+/// A desk window that asks for the desk's own shape: as large as the screen allows, and freely
+/// resizable, instead of a phone's tall rectangle.
+class DeskWidth extends StatefulWidget {
+  const DeskWidth({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<DeskWidth> createState() => _DeskWidthState();
+}
+
+class _DeskWidthState extends State<DeskWidth> {
+  @override
+  void initState() {
+    super.initState();
+    DeskWindow.want(this, phone: false);
+  }
+
+  @override
+  void dispose() {
+    DeskWindow.drop(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+/// The desk window's sidebar: the app's sections down the right side, settings at the foot.
+class _DeskSidebar extends StatelessWidget {
+  const _DeskSidebar({
+    required this.tab,
+    required this.page,
+    required this.onTab,
+    required this.onPage,
+    required this.onSettings,
+  });
+
+  final _Tab tab;
+  final int page;
+  final ValueChanged<_Tab> onTab;
+  final ValueChanged<int> onPage;
+  final VoidCallback onSettings;
+
+  static const _ink = Color(0xff1f2239);
+
+  Widget _item(
+    BuildContext context, {
+    required String label,
+    required IconData icon,
+    required bool selected,
+    required VoidCallback onTap,
+  }) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+    child: Material(
+      color: selected ? const Color(0xffe6f9f1) : Colors.transparent,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                size: 20,
+                color: selected ? const Color(0xff0f9d63) : const Color(0xff6b7086),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  tr(label),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: _sg(
+                    15,
+                    selected ? _b : _r,
+                    18,
+                    color: selected ? const Color(0xff0f9d63) : _ink,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 236,
+    decoration: const BoxDecoration(
+      color: Colors.white,
+      border: Border(left: BorderSide(color: Color(0xffe4e6ef))),
+    ),
+    child: SafeArea(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 22, 24, 18),
+            child: Text(
+              'Motive',
+              style: _sg(22, _b, 26, color: _ink),
+            ),
+          ),
+          for (var i = 0; i < _Kind.values.length; i++)
+            _item(
+              context,
+              label: _Kind.values[i].title,
+              icon: switch (_Kind.values[i]) {
+                _Kind.project => Icons.folder_outlined,
+                _Kind.template => Icons.dashboard_customize_outlined,
+                _Kind.element => Icons.widgets_outlined,
+              },
+              selected: tab == _Tab.home && page == i,
+              onTap: () {
+                onTab(_Tab.home);
+                onPage(i);
+              },
+            ),
+          const SizedBox(height: 10),
+          _item(
+            context,
+            label: 'الأدوات',
+            icon: Icons.build_outlined,
+            selected: tab == _Tab.tools,
+            onTap: () => onTab(_Tab.tools),
+          ),
+          const Spacer(),
+          const Divider(height: 1, color: Color(0xffe4e6ef)),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: _item(
+              context,
+              label: 'الإعدادات',
+              icon: Icons.settings_outlined,
+              selected: false,
+              onTap: onSettings,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// The projects as a grid that fills the window: as many columns as fit, each card keeping a
+/// readable width instead of one stretched row.
+class _ProjectGrid extends StatelessWidget {
+  const _ProjectGrid({required this.items, required this.cell});
+
+  final List<_Entry> items;
+  final Widget Function(_Entry) cell;
+
+  @override
+  Widget build(BuildContext context) => GridView.builder(
+    padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+      maxCrossAxisExtent: 470,
+      mainAxisExtent: 96,
+      crossAxisSpacing: 14,
+      mainAxisSpacing: 14,
+    ),
+    itemCount: items.length,
+    itemBuilder: (_, i) => cell(items[i]),
+  );
 }

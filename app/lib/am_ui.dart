@@ -265,6 +265,10 @@ abstract final class DeskWindow {
   /// before the runner listens, and elsewhere once it has answered.
   static bool resizes = Platform.isWindows;
 
+  /// True while the app is showing its desktop layout. Screens that would otherwise ask for a
+  /// phone's shape keep the wide window and fill it instead.
+  static bool deskMode = false;
+
   @visibleForTesting
   static bool? get shown => _shown;
 
@@ -311,7 +315,7 @@ class _PhoneWidthState extends State<PhoneWidth> {
   @override
   void initState() {
     super.initState();
-    DeskWindow.want(this, phone: true);
+    if (!DeskWindow.deskMode) DeskWindow.want(this, phone: true);
   }
 
   @override
@@ -323,6 +327,8 @@ class _PhoneWidthState extends State<PhoneWidth> {
   @override
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
+    // The desktop layout keeps the wide window: no phone column in the middle of it.
+    if (DeskWindow.deskMode) return widget.child;
     if (!DeskWindow.desk || mq.size.width <= phoneMaxWidth) return widget.child;
     return ColoredBox(
       color: AmColors.a11,
