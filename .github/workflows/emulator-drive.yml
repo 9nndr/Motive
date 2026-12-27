@@ -1,0 +1,69 @@
+name: Drive the Arabic APK on an emulator
+
+# No build: takes the published APK and taps through the screens a phone would show, so the
+# Arabic right-to-left layout of the sheets and tabs is checked on a device, not in a test.
+on:
+  push:
+    branches: [ci/drive]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - name: The published APK
+        run: |
+          curl -sSL -o Motive-ar.apk https://github.com/9nndr/motive-arabic/releases/download/v0.1.0-ar-android2/Motive-ar-android.apk
+          ls -l Motive-ar.apk
+          sha256sum Motive-ar.apk
+      - name: Let the emulator use the CPU
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install, launch and tap through
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-boot-timeout: 1200
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics -camera-back none -camera-front none -partition-size 4096
+          script: |
+            set -x
+            adb shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done'
+            adb install -r -t Motive-ar.apk
+            adb shell am start -W -n com.coflyn.motive/.MainActivity
+            sleep 25
+            adb exec-out screencap -p > 1_home.png
+            adb shell input tap 537 2019
+            sleep 5
+            adb exec-out screencap -p > 2_new_project.png
+            adb shell input keyevent 4
+            sleep 3
+            adb shell input tap 538 670
+            sleep 4
+            adb exec-out screencap -p > 3_templates.png
+            adb shell input tap 200 670
+            sleep 4
+            adb exec-out screencap -p > 4_elements.png
+            adb shell input tap 1009 222
+            sleep 4
+            adb exec-out screencap -p > 5_menu.png
+            adb logcat -d | grep -iE "FATAL|AndroidRuntime" | tail -20 || true
+            ls -l *.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-screens
+          path: '*.png'
+          if-no-files-found: warn
