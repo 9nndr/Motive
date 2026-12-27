@@ -45,7 +45,7 @@ jobs:
           KEY_PROPERTIES: ${{ secrets.MOTIVE_KEY_PROPERTIES }}
         run: |
           test -n "$KEYSTORE" || { echo "::error::no MOTIVE_KEYSTORE secret"; exit 1; }
-          printf '%s' "$KEYSTORE" | base64 -d > app/android/motive-release.jks
+          printf '%s' "$KEYSTORE" | base64 -d > app/android/app/motive-release.jks
           printf '%s\nstoreFile=motive-release.jks\n' "$KEY_PROPERTIES" > app/android/key.properties
           (cd app && flutter build apk --release --target-platform android-arm64,android-x64)
           mkdir -p dist && cp app/build/app/outputs/flutter-apk/app-release.apk dist/Motive-ar-android.apk
