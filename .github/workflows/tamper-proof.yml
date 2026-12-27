@@ -1,0 +1,83 @@
+name: Prove a modified copy does nothing
+
+# Takes the published APK, re-signs it with a throwaway key the way someone would after patching
+# it, installs both copies on an emulator and screenshots each: the real one runs, the modified
+# one shows a white screen and opens nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: The published APK to test
+        required: true
+  push:
+    branches: [ci/tamper]
+
+permissions:
+  contents: read
+
+jobs:
+  tamper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - name: The published APK, and a modified copy of it
+        env:
+          APK_URL: ${{ inputs.apk_url || 'https://github.com/9nndr/motive-arabic/releases/download/v0.1.1-ar-android/Motive-ar-android.apk' }}
+        run: |
+          set -eux
+          curl -sSL -o original.apk "$APK_URL"
+          ls -l original.apk
+          sha256sum original.apk
+          # Someone else's key: what a patched build would be signed with.
+          keytool -genkeypair -v -keystore other.jks -storepass otherpass -keypass otherpass \
+            -alias other -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Not Motive, O=Someone, C=XX" > /dev/null 2>&1
+          cp original.apk modified.apk
+          # Strip the real signature, then sign with the other key.
+          zip -q -d modified.apk 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/MANIFEST.MF' || true
+          signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$signer" sign --ks other.jks --ks-pass pass:otherpass --key-pass pass:otherpass \
+            --ks-key-alias other --out modified-signed.apk modified.apk
+          "$signer" verify --print-certs modified-signed.apk | head -3
+          sha256sum modified-signed.apk
+      - name: Let the emulator use the CPU
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run both copies and look at them
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-boot-timeout: 1200
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics -camera-back none -camera-front none -partition-size 4096
+          script: |
+            set -x
+            adb shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done'
+            # The modified copy first: it must not open anything.
+            adb install -r -t modified-signed.apk
+            adb shell am start -W -n com.coflyn.motive/.MainActivity
+            sleep 25
+            adb exec-out screencap -p > modified.png
+            adb shell dumpsys window | grep -E "mCurrentFocus" || true
+            adb uninstall com.coflyn.motive || true
+            # Then the real one: the control.
+            adb install -r -t original.apk
+            adb shell am start -W -n com.coflyn.motive/.MainActivity
+            sleep 25
+            adb exec-out screencap -p > original.png
+            adb logcat -d | grep -iE "Integrity|FATAL|AndroidRuntime" | tail -20 || true
+            ls -l *.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tamper-proof
+          path: '*.png'
+          if-no-files-found: warn
