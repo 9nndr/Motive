@@ -47,10 +47,14 @@ jobs:
           test -n "$KEYSTORE" || { echo "::error::no MOTIVE_KEYSTORE secret"; exit 1; }
           printf '%s' "$KEYSTORE" | base64 -d > app/android/app/motive-release.jks
           printf '%s\nstoreFile=motive-release.jks\n' "$KEY_PROPERTIES" > app/android/key.properties
-          (cd app && flutter build apk --release --split-per-abi)
+          # The Gradle file allows one ABI at a time, so build the phone APK, then the
+          # emulator APK, by pointing abiFilters at each in turn.
           mkdir -p dist
-          cp app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/Motive-ar-android.apk
-          cp app/build/app/outputs/flutter-apk/app-x86_64-release.apk dist/Motive-ar-emulator.apk
+          (cd app && flutter build apk --release --target-platform android-arm64)
+          cp app/build/app/outputs/flutter-apk/app-release.apk dist/Motive-ar-android.apk
+          sed -i 's/abiFilters += listOf("arm64-v8a")/abiFilters += listOf("x86_64")/' app/android/app/build.gradle.kts
+          (cd app && flutter clean > /dev/null && flutter build apk --release --target-platform android-x64)
+          cp app/build/app/outputs/flutter-apk/app-release.apk dist/Motive-ar-emulator.apk
           signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$signer" verify --print-certs dist/Motive-ar-android.apk | head -5
           "$signer" verify --print-certs dist/Motive-ar-emulator.apk | head -3
@@ -77,6 +81,10 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm || echo "::warning::no /dev/kvm on this runner"
+      - name: Wake the adb daemon
+        run: |
+          adb start-server || true
+          adb devices
       - name: Start the emulator, install and look at it
         uses: reactivecircus/android-emulator-runner@v2
         with:
