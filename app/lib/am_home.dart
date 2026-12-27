@@ -889,14 +889,26 @@ class _ProjectsPageState extends State<ProjectsPage> {
           ),
         ),
       );
-    return wide ? DeskWidth(child: page) : PhoneWidth(child: page);
+    // On a desk the home always asks for the desk's shape, whatever the window is now: asking
+    // only when it is already wide would leave it a phone forever, because the first frame is
+    // drawn in the phone window the runner opens.
+    return DeskWindow.desk ? DeskWidth(child: page) : PhoneWidth(child: page);
   }
 
   // ---- The desk layout
 
   /// The window's own furniture: a sidebar on the right (the app is Arabic) and the content
   /// filling the rest, so a wide window is used rather than a phone column in the middle.
-  Widget _deskBody() => Row(
+  Widget _deskBody() => CallbackShortcuts(
+    bindings: {
+      // The two things a desk expects from the keyboard.
+      const SingleActivator(LogicalKeyboardKey.keyN, control: true): _create,
+      const SingleActivator(LogicalKeyboardKey.keyO, control: true): _open,
+    },
+    child: Focus(autofocus: true, child: _deskRow()),
+  );
+
+  Widget _deskRow() => Row(
     children: [
       Expanded(
         child: Column(
