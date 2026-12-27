@@ -3,9 +3,11 @@ name: Drive the Arabic APK on an emulator
 # No build: takes the published APK and taps through the screens a phone would show, so the
 # Arabic right-to-left layout of the sheets and tabs is checked on a device, not in a test.
 on:
-  push:
-    branches: [ci/drive]
   workflow_dispatch:
+    inputs:
+      apk_url:
+        description: The APK to drive
+        required: true
 
 permissions:
   contents: read
@@ -18,8 +20,10 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - name: The published APK
+        env:
+          APK_URL: ${{ inputs.apk_url }}
         run: |
-          curl -sSL -o Motive-ar.apk https://github.com/9nndr/motive-arabic/releases/download/v0.1.0-ar-android2/Motive-ar-android.apk
+          curl -sSL -o Motive-ar.apk "$APK_URL"
           ls -l Motive-ar.apk
           sha256sum Motive-ar.apk
       - name: Let the emulator use the CPU
