@@ -190,17 +190,17 @@ class _ProjectsPageState extends State<ProjectsPage> {
     }
     if (!await _confirm(
       tr('يوجد تحديث'),
-      '${tr('إصدار جديد')}: ${r.tag}\n${tr('هذا الإصدار')}: $appVersion',
-      'OPEN GITHUB',
-      cancel: 'LATER',
+      '${tr('إصدار جديد')}: ${r.version}\n${tr('هذا الإصدار')}: $appVersion',
+      tr('تحديث'),
+      cancel: tr('لاحقاً'),
     )) {
       return;
     }
-    try {
-      await openUrl(r.url);
-    } catch (e) {
-      _fail('Could not open ${r.url}: $e');
-    }
+    if (!mounted) return;
+    // Motive updates itself now: the update page downloads the file and hands it to Android.
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const UpdatePage()),
+    );
   }
 
   @override
