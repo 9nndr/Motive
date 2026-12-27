@@ -179,6 +179,11 @@ class MainActivity : FlutterActivity() {
                 "share" -> runCatching { share(call.argument<String>("path")!!, call.argument<String>("mime")!!) }
                     .onSuccess { result.success(null) }
                     .onFailure { result.error("share", it.message, null) }
+                // Motive's own updater: a downloaded APK in cache/downloads goes to Android's
+                // installer, which asks the user to confirm the update.
+                "installApk" -> runCatching { installApk(call.arguments as String) }
+                    .onSuccess { result.success(null) }
+                    .onFailure { result.error("installApk", it.message, null) }
                 else -> result.notImplemented()
             }
         }
@@ -289,6 +294,19 @@ class MainActivity : FlutterActivity() {
         } finally {
             x.release()
         }
+    }
+
+    /// Hands a downloaded APK to Android's package installer.
+    private fun installApk(path: String) {
+        val file = File(path)
+        require(file.exists()) { "no file at $path" }
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+        val install = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(install)
     }
 
     /// Opens the system share sheet for an exported file in cache/export.

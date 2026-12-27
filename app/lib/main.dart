@@ -9,6 +9,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'am_ui.dart';
+import 'crash_reporter.dart' show crashNavigatorKey, installCrashReporter, runGuarded;
 import 'core/am_core.dart';
 import 'core/am_render.dart';
 import 'core/project_source.dart';
@@ -16,7 +17,7 @@ import 'core/project_store.dart';
 import 'am_home.dart';
 import 'editor_page.dart';
 import 'motive_settings.dart'
-    show Release, appIndonesian, installErrorLog, loadLanguage, newerRelease;
+    show Release, appIndonesian, loadLanguage, newerRelease;
 
 export 'am_home.dart'
     show
@@ -29,9 +30,10 @@ export 'am_home.dart'
         setSceneAttr,
         longDate;
 
-void main() {
+void main() => runGuarded(() {
   WidgetsFlutterBinding.ensureInitialized();
-  installErrorLog();
+  // Before the first frame: an error anywhere from here on lands on screen with its details.
+  installCrashReporter();
   loadLanguage().ignore();
   runApp(
     MotiveApp(
@@ -45,7 +47,7 @@ void main() {
   clearStaleCache().ignore();
   // Ready before the first project opens; a first launch writes several hundred files.
   extractAmAssets().ignore();
-}
+});
 
 /// Leftovers of earlier runs in the cache, none in use at launch: the files the picker copied
 /// there, media picked in a template editor that was left, downloads and unpacked packages.
@@ -123,6 +125,7 @@ class MotiveApp extends StatelessWidget {
       listenable: appIndonesian,
       builder: (context, _) => MaterialApp(
         title: 'Motive',
+        navigatorKey: crashNavigatorKey,
         // The interface is Arabic, right to left, including the widgets Flutter
         // draws itself (dialogs, pickers, tooltips).
         locale: const Locale('ar'),

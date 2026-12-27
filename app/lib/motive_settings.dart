@@ -17,9 +17,12 @@ import 'core/project_source.dart';
 import 'core/project_store.dart';
 
 /// The version this build is; a test keeps it equal to pubspec.yaml's.
-const appVersion = '0.1.0';
+const appVersion = '0.1.1';
 
-const _repo = 'coflyn/Motive';
+/// Where the app asks whether there is a newer Motive. A small file on the project's own
+/// repository rather than the GitHub API, which rate-limits a phone that checks often.
+const updateFeed =
+    'https://raw.githubusercontent.com/9nndr/motive-arabic/main/version.json';
 
 // ---- Language
 
@@ -755,20 +758,23 @@ bool isNewer(String tag, String mine) {
   return false;
 }
 
-typedef Release = ({String tag, String url});
+typedef Release = ({String version, String url, String notes});
 
-/// The latest release on GitHub; null when there is none or the repository is private.
+/// The newest Motive published in [updateFeed]; null when there is none.
 Future<Release?> latestRelease() async {
   final c = HttpClient()..userAgent = 'Motive';
   try {
-    final r = await (await c.getUrl(
-      Uri.parse('https://api.github.com/repos/$_repo/releases/latest'),
-    )).close();
+    final r = await (await c.getUrl(Uri.parse(updateFeed))).close();
     final body = await r.transform(utf8.decoder).join();
-    if (r.statusCode == 404) return null;
     if (r.statusCode != 200) throw 'HTTP ${r.statusCode}';
     final j = jsonDecode(body) as Map<String, dynamic>;
-    return (tag: j['tag_name'] as String, url: j['html_url'] as String);
+    final v = (j['version'] as String?)?.trim() ?? '';
+    if (v.isEmpty) throw 'no version in the update file';
+    return (
+      version: v,
+      url: (j['url'] as String?)?.trim() ?? '',
+      notes: (j['notes'] as String?)?.trim() ?? '',
+    );
   } finally {
     c.close();
   }
@@ -779,7 +785,7 @@ Future<Release?> latestRelease() async {
 Future<Release?> newerRelease() async {
   try {
     final r = await latestRelease();
-    return r != null && isNewer(r.tag, appVersion) ? r : null;
+    return r != null && isNewer(r.version, appVersion) ? r : null;
   } catch (_) {
     return null;
   }
@@ -793,8 +799,12 @@ class UpdatePage extends StatefulWidget {
 }
 
 class _UpdatePageState extends State<UpdatePage> {
-  String? _status, _url;
+  Release? _latest;
+  String? _status;
   bool _checking = false;
+  bool _offline = false;
+  double? _progress;
+  String? _installPath;
 
   @override
   void initState() {
@@ -806,100 +816,140 @@ class _UpdatePageState extends State<UpdatePage> {
     setState(() {
       _checking = true;
       _status = null;
-      _url = null;
+      _latest = null;
+      _installPath = null;
+      _offline = false;
+      _progress = null;
     });
     try {
       final r = await latestRelease();
-      if (r == null) {
-        _status = tr('لا يوجد إصدار عام بعد.');
-      } else if (isNewer(r.tag, appVersion)) {
-        _status = '${r.tag} ✓';
-        _url = r.url;
-      } else {
-        _status = tr('Motive على أحدث إصدار.');
+      if (!mounted) return;
+      setState(() {
+        _latest = r;
+        _status = r == null
+            ? tr('لا يوجد ملف تحديث بعد.')
+            : isNewer(r.version, appVersion)
+            ? tr('يوجد إصدار أحدث: ${r.version}')
+            : tr('أنت على أحدث إصدار.');
+      });
+    } on SocketException {
+      if (mounted) {
+        setState(() {
+          _offline = true;
+          _status = tr('لا يوجد اتصال بالإنترنت. تحقق من الشبكة ثم أعد المحاولة.');
+        });
       }
     } catch (e) {
       logError('Update check: $e');
-      _status = '✗ $e';
+      if (mounted) {
+        setState(() {
+          _offline = true;
+          _status = tr('تعذّر الوصول إلى ملف التحديث. حاول بعد قليل.');
+        });
+      }
     } finally {
       if (mounted) setState(() => _checking = false);
     }
   }
 
+  /// Fetches the APK into the cache, then hands it to Android's installer.
+  Future<void> _downloadAndInstall() async {
+    final r = _latest;
+    if (r == null || r.url.isEmpty) return;
+    setState(() {
+      _progress = 0;
+      _status = tr('جارٍ التنزيل...');
+    });
+    try {
+      final dir = Directory('${(await getTemporaryDirectory()).path}/downloads');
+      await dir.create(recursive: true);
+      final file = File('${dir.path}/Motive-${r.version}.apk');
+      final c = HttpClient()..userAgent = 'Motive';
+      try {
+        final res = await (await c.getUrl(Uri.parse(r.url))).close();
+        if (res.statusCode != 200) throw 'HTTP ${res.statusCode}';
+        final total = res.contentLength;
+        final sink = file.openWrite();
+        var got = 0;
+        await for (final chunk in res) {
+          sink.add(chunk);
+          got += chunk.length;
+          if (total > 0 && mounted) {
+            setState(() => _progress = got / total);
+          }
+        }
+        await sink.close();
+      } finally {
+        c.close();
+      }
+      if (!mounted) return;
+      setState(() {
+        _progress = null;
+        _installPath = file.path;
+        _status = tr('تم التنزيل. اضغط تثبيت لإكمال التحديث.');
+      });
+      await _install(file.path);
+    } on SocketException {
+      if (mounted) {
+        setState(() {
+          _progress = null;
+          _status = tr('انقطع الاتصال أثناء التنزيل. أعد المحاولة.');
+        });
+      }
+    } catch (e) {
+      logError('Update download: $e');
+      if (mounted) {
+        setState(() {
+          _progress = null;
+          _status = tr('تعذّر تنزيل التحديث: $e');
+        });
+      }
+    }
+  }
+
+  Future<void> _install(String path) async {
+    try {
+      await _media.invokeMethod<void>('installApk', path);
+    } catch (e) {
+      logError('Update install: $e');
+      if (mounted) {
+        setState(() => _status = tr('لم يُفتح المثبّت. التطبيق محفوظ في: $path'));
+      }
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => _Page(
-    title: tr('التحقق من التحديثات'),
-    children: [
-      _line(tr('هذا الإصدار'), appVersion),
-      const SizedBox(height: 12),
-      Text(_checking ? tr('جارٍ التحقق...') : _status ?? '', style: _body),
-      if (_url case final url?)
-        _button(tr('صفحة الإصدارات'), () => openUrl(url)),
-      _button(tr('تحقق مرة أخرى'), _checking ? null : _check),
-    ],
-  );
-}
-
-// ---- Developer
-
-const developerLinks = [
-  ('إنستغرام', '@_coflyn', 'https://www.instagram.com/_coflyn'),
-  ('تيك توك', '@_coflyn', 'https://www.tiktok.com/@_coflyn'),
-  ('جيت هاب', 'coflyn', 'https://github.com/coflyn'),
-  ('الكود المصدري لـ Motive', 'coflyn/Motive', 'https://github.com/$_repo'),
-];
-
-class DeveloperPage extends StatelessWidget {
-  const DeveloperPage({super.key});
-
-  @override
-  Widget build(BuildContext context) => _Page(
-    title: tr('المطوّر'),
-    children: [
-      Text(tr('من صنع'), style: _body),
-      const Text(
-        'coflyn',
-        style: TextStyle(
-          fontSize: 28,
-          fontWeight: FontWeight.w700,
-          color: _ink,
-        ),
-      ),
-      const SizedBox(height: 16),
-      for (final (site, handle, url) in developerLinks)
-        Padding(
-          padding: const EdgeInsets.only(top: 10),
-          child: Material(
-            color: _card,
-            borderRadius: BorderRadius.circular(6),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: () => openUrl(url).catchError((Object e) {
-                logError('Open $url: $e');
-                if (context.mounted) _say(context, '$e');
-              }),
-              onLongPress: () {
-                Clipboard.setData(ClipboardData(text: url));
-                _say(context, tr('تم النسخ'));
-              },
-              child: SizedBox(
-                height: 56,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 15),
-                  child: Row(
-                    children: [
-                      Expanded(child: Text(tr(site), style: _body)),
-                      Text(
-                        handle,
-                        style: _body.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+  Widget build(BuildContext context) {
+    final r = _latest;
+    final newer = r != null && isNewer(r.version, appVersion);
+    return _Page(
+      title: tr('التحقق من التحديثات'),
+      children: [
+        _line(tr('الإصدار الحالي'), appVersion),
+        _line(tr('أحدث إصدار'), _checking ? '...' : r?.version ?? '—'),
+        if (r != null && r.notes.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text(r.notes, style: _body),
+        ],
+        const SizedBox(height: 12),
+        Text(_checking ? tr('جارٍ التحقق...') : _status ?? '', style: _body),
+        if (_progress != null) ...[
+          const SizedBox(height: 12),
+          LinearProgressIndicator(
+            value: (_progress ?? 0) == 0 ? null : _progress,
           ),
-        ),
-    ],
-  );
+        ],
+        if (newer && Platform.isAndroid && _progress == null)
+          _button(
+            _installPath == null ? tr('تنزيل وتثبيت') : tr('تثبيت'),
+            _installPath == null
+                ? () => _downloadAndInstall()
+                : () => _install(_installPath!),
+          ),
+        if (newer && !Platform.isAndroid && r.url.isNotEmpty)
+          _button(tr('صفحة التنزيل'), () => openUrl(r.url)),
+        _button(tr('تحقق مرة أخرى'), _checking ? null : _check),
+      ],
+    );
+  }
 }

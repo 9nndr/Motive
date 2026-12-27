@@ -2516,13 +2516,6 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
               ),
               _durationRow(),
               const SizedBox(height: 15),
-              _menuRow(
-                tr('اللغة'),
-                appIndonesian.value ? 'الإندونيسية' : 'الإنجليزية',
-                const [(false, 'الإنجليزية'), (true, 'الإندونيسية')],
-                appIndonesian.value,
-                setIndonesian,
-              ),
               _row(
                 context,
                 tr('التخزين'),
@@ -2560,15 +2553,6 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
                 tr('التحقق من التحديثات'),
                 () => nav.push(
                   MaterialPageRoute<void>(builder: (_) => const UpdatePage()),
-                ),
-              ),
-              _row(
-                context,
-                tr('المطوّر'),
-                () => nav.push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const DeveloperPage(),
-                  ),
                 ),
               ),
               _row(
