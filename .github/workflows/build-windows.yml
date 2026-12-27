@@ -56,7 +56,10 @@ jobs:
       - name: Installer
         shell: pwsh
         run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=0.1.0" tools\windows_installer.iss
+          # The version the app itself reports, so the installer and the app never disagree.
+          $v = (Select-String -Path app\pubspec.yaml -Pattern '^version: ([^+]+)').Matches[0].Groups[1].Value.Trim()
+          "installer version: $v"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$v" tools\windows_installer.iss
           if ($LASTEXITCODE) { throw "installer failed" }
           Get-ChildItem dist | Select-Object Name,Length | Format-Table -AutoSize | Out-String -Width 200
       - uses: actions/upload-artifact@v4
