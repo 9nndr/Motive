@@ -31,7 +31,8 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         // The native libraries are built for arm64 only (tools/build_android_core.sh).
-        ndk { abiFilters += listOf("arm64-v8a") }
+        // arm64 for phones; x86_64 so the same build can be tested on an emulator.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     // Native libraries compressed in the APK (about half the download); Android unpacks them
