@@ -1,6 +1,6 @@
 {
-  "version": "0.1.3",
+  "version": "0.1.5",
   "url": "https://github.com/9nndr/motive-arabic/releases/download/v0.1.1-ar-android/Motive-ar-android.apk",
-  "windows_url": "https://github.com/9nndr/motive-arabic/releases/download/v0.1.3-ar-windows/Motive-0.1.3-windows-setup.exe",
-  "notes": "تحديث Motive للكمبيوتر: الإعدادات بقت نافذة عائمة بهيكل خاص، وكل صفحة جواها."
+  "windows_url": "https://github.com/9nndr/motive-arabic/releases/download/v0.1.5-ar-windows/Motive-0.1.5-windows-setup.exe",
+  "notes": "تحديث Motive للكمبيوتر: أحجام التخزين بقت بالترتيب الصحيح (257.9 MB)."
 }
