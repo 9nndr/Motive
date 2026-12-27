@@ -42,7 +42,8 @@ android {
             useLegacyPackaging = true
             // Plugins bring other processors' libraries past abiFilters, and Android would then
             // install Motive on phones it cannot run on.
-            excludes += listOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**")
+            // x86_64 is not excluded: the emulator needs it, and it is what lets one APK run on both.
+            excludes += listOf("lib/armeabi-v7a/**", "lib/x86/**")
         }
     }
 
