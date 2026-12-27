@@ -1,0 +1,90 @@
+name: Build Android (Arabic)
+
+on:
+  push:
+    branches: [ci/android]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER: 3.44.0
+  RUST: 1.97.1
+  NDK: 28.2.13676358
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assets
+        run: tools/fetch_assets.sh
+      - name: Flutter, Rust and the NDK
+        run: |
+          tools/ci_setup.sh aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+          sudo apt-get update -q
+          sudo apt-get install -qy libclang-dev
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" > /dev/null || true
+          test -d "$ANDROID_HOME/ndk/$NDK"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+      - name: Build the native cores for phones and the emulator
+        run: |
+          for crate in core render; do
+            (cd "$crate" && cargo ndk -P 26 -t arm64-v8a -t x86_64 \
+              -o ../app/android/app/src/main/jniLibs build --release --lib)
+          done
+          find app/android/app/src/main/jniLibs -name '*.so' | xargs ls -l
+      - name: Sign with our own key
+        env:
+          KEYSTORE: ${{ secrets.MOTIVE_KEYSTORE }}
+          KEY_PROPERTIES: ${{ secrets.MOTIVE_KEY_PROPERTIES }}
+        run: |
+          test -n "$KEYSTORE" || { echo "::error::no MOTIVE_KEYSTORE secret"; exit 1; }
+          printf '%s' "$KEYSTORE" | base64 -d > app/android/motive-release.jks
+          printf '%s\nstoreFile=motive-release.jks\n' "$KEY_PROPERTIES" > app/android/key.properties
+          (cd app && flutter build apk --release --target-platform android-arm64,android-x64)
+          mkdir -p dist && cp app/build/app/outputs/flutter-apk/app-release.apk dist/Motive-ar-android.apk
+          signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$signer" verify --print-certs dist/Motive-ar-android.apk | head -5
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist
+          if-no-files-found: error
+
+  emulator:
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: android-apk, path: dist }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - name: Start the emulator, install and look at it
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install -r dist/Motive-ar-android.apk
+            adb shell am start -n com.anir.motive/.MainActivity || adb shell monkey -p com.anir.motive -c android.intent.category.LAUNCHER 1
+            sleep 25
+            adb exec-out screencap -p > home.png
+            adb shell uiautomator dump /sdcard/ui.xml && adb pull /sdcard/ui.xml ui.xml
+            adb logcat -d | grep -iE "FATAL|AndroidRuntime|flutter" | tail -40
+            ls -l home.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-evidence
+          path: |
+            home.png
+            ui.xml
+          if-no-files-found: warn
