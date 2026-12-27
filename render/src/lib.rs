@@ -2221,7 +2221,7 @@ fn prepare<'a>(scene: &'a Scene, i: usize, assets: &Assets, at: At, clipped: boo
                 (file, font)
             } else {
                 match assets.fonts.get(text::ARABIC_FALLBACK) {
-                    Some(ar) => (text::ARABIC_FALLBACK, ar),
+                    Some(ar) => (text::ARABIC_FALLBACK.to_owned(), ar),
                     None => (file, font),
                 }
             };
