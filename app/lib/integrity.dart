@@ -1,9 +1,14 @@
 // Whether this copy of Motive is the one that was signed and published, or a modified copy.
 //
 // Three gates, each independent, so removing one does not open the app:
-//   1. here: the signing certificate and the native libraries are checked before the UI starts;
+//   1. here: the signing certificate is checked before the UI starts;
 //   2. the Android side: MainActivity refuses to load the renderer when the certificate is wrong;
 //   3. the renderer itself (Rust): it opens no project until the app tells it this copy is good.
+//
+// The certificate is the check that covers the libraries too: an APK's signature is computed
+// over every byte in it, including the native libraries and the compiled Dart. Hashing the
+// libraries separately was tried and dropped: Gradle strips symbols out of them while packaging,
+// so a hash taken at build time never matches the file on the device.
 //
 // Honest limit: none of this is unbreakable. A determined expert with the right tools can defeat
 // any check that runs on the device. What it does stop is the ordinary case, someone opening the
@@ -12,8 +17,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-
-import 'build_hashes.dart';
 
 const _channel = MethodChannel('motive/media');
 
@@ -45,17 +48,8 @@ Future<IntegrityVerdict> verifyInstall() async {
 
     final cert = (m['cert'] as String? ?? '').toLowerCase();
     if (cert.isEmpty) return const IntegrityVerdict(false, 'no certificate');
-    if (cert != releaseCertSha256) return const IntegrityVerdict(false, 'certificate');
+    if (cert != releaseCertSha256) return const IntegrityVerdict(false, 'certificate $cert');
 
-    // The renderer's libraries, hashed on the device: a patched .so fails here even when the
-    // APK around it still carries the right signature.
-    final libs = (m['libs'] as Map?) ?? const {};
-    for (final e in expectedLibSha256.entries) {
-      final got = (libs[e.key] as String?)?.toString().toLowerCase() ?? '';
-      if (got != e.value.toLowerCase()) {
-        return IntegrityVerdict(false, 'library ${e.key}');
-      }
-    }
     return IntegrityVerdict.good;
   } catch (_) {
     // No answer from the platform: treat as unverified rather than trusted.

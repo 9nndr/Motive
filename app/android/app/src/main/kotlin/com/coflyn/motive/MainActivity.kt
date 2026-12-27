@@ -61,8 +61,12 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(engine)
         // A copy signed with any other key is not ours: the renderer is never loaded for it, so
         // nothing in the editor can draw however the Dart side was changed.
-        if (signingCertSha256() == RELEASE_CERT_SHA256) {
+        val cert = signingCertSha256()
+        if (cert == RELEASE_CERT_SHA256) {
             System.loadLibrary("am_render")
+        } else {
+            // Logged for the record: a copy that is not ours gets no renderer.
+            android.util.Log.w("Motive", "renderer not loaded: certificate $cert")
         }
         val surface = MethodChannel(engine.dartExecutor.binaryMessenger, "motive/surface")
         surface.setMethodCallHandler { call, result ->
