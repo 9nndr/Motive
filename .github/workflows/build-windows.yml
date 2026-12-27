@@ -85,6 +85,19 @@ jobs:
               $bmp.Save("dist\desktop-window.png", [System.Drawing.Imaging.ImageFormat]::Png)
               $g.Dispose(); $bmp.Dispose()
               "PROOF: saved dist\desktop-window.png"
+              # Settings: Ctrl+, opens the window; capture it too.
+              [System.Windows.Forms.SendKeys]::SendWait("^,")
+              Start-Sleep -Seconds 4
+              $r3 = New-Object Win+RECT
+              [Win]::GetWindowRect($h, [ref]$r3) | Out-Null
+              $b3 = New-Object System.Drawing.Bitmap ($r3.Right - $r3.Left), ($r3.Bottom - $r3.Top)
+              $g3 = [System.Drawing.Graphics]::FromImage($b3)
+              $g3.CopyFromScreen($r3.Left, $r3.Top, 0, 0, $b3.Size)
+              $b3.Save("dist\settings-window.png", [System.Drawing.Imaging.ImageFormat]::Png)
+              $g3.Dispose(); $b3.Dispose()
+              "PROOF: saved dist\settings-window.png"
+              [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+              Start-Sleep -Seconds 2
               # And again at a smaller size, to show the layout reflows instead of collapsing.
               [Win]::SetWindowPos($h, [IntPtr]::Zero, $r.Left, $r.Top, 860, 620, 0x0004) | Out-Null
               Start-Sleep -Seconds 3

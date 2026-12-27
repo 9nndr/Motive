@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'am_color_picker.dart' show AmPref, defaultLayerDuration;
 import 'am_ui.dart';
+import 'desk_settings.dart';
 import 'core/am_core.dart';
 import 'core/am_render.dart' show Viewer;
 import 'core/project_source.dart';
@@ -904,6 +905,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       // The two things a desk expects from the keyboard.
       const SingleActivator(LogicalKeyboardKey.keyN, control: true): _create,
       const SingleActivator(LogicalKeyboardKey.keyO, control: true): _open,
+      const SingleActivator(LogicalKeyboardKey.comma, control: true): _openSettings,
     },
     child: Focus(autofocus: true, child: _deskRow()),
   );
@@ -917,7 +919,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
         page: _page,
         onTab: _showTab,
         onPage: _showPage,
-        onSettings: () => _scaffold.currentState?.openDrawer(),
+        onSettings: _openSettings,
       ),
       Expanded(
         child: Column(
@@ -936,6 +938,19 @@ class _ProjectsPageState extends State<ProjectsPage> {
       ),
     ],
   );
+
+  /// Settings on a desk: its own window over the app, not a drawer sliding in from the edge.
+  void _openSettings() {
+    if (!DeskWindow.desk) {
+      _scaffold.currentState?.openDrawer();
+      return;
+    }
+    showDeskSettings(
+      context,
+      store: widget.store,
+      onRestored: _list,
+    );
+  }
 
   Widget _deskHeader() => Padding(
     padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
@@ -2737,7 +2752,10 @@ class _SettingsDrawerState extends State<_SettingsDrawer> {
 /// AM's AboutActivity (appendix C.2) with the rows Motive can fill: no website, chipset,
 /// codecs or support code.
 class AboutPage extends StatefulWidget {
-  const AboutPage({super.key});
+  const AboutPage({super.key, this.embedded = false});
+
+  /// Drawn inside the desk's settings window: its content only, no page frame of its own.
+  final bool embedded;
 
   @override
   State<AboutPage> createState() => _AboutPageState();
@@ -2784,6 +2802,43 @@ class _AboutPageState extends State<AboutPage> {
             .join(','),
       ),
     ];
+    if (widget.embedded) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(28, 16, 28, 28),
+        children: [
+          if (i == null && _error == null)
+            const Padding(
+              padding: EdgeInsets.all(24),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_error != null)
+            Text(_error!, style: const TextStyle(color: _H.error))
+          else
+            for (final (label, value) in rows)
+              if (value.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        label,
+                        style: const TextStyle(fontSize: 12, color: text),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        value,
+                        style: TextStyle(
+                          fontSize: label == 'الإصدار' ? 18 : 13,
+                          color: text,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+        ],
+      );
+    }
     return PhoneWidth(
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: SystemUiOverlayStyle.light,

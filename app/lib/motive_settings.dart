@@ -17,7 +17,7 @@ import 'core/project_source.dart';
 import 'core/project_store.dart';
 
 /// The version this build is; a test keeps it equal to pubspec.yaml's.
-const appVersion = '0.1.2';
+const appVersion = '0.1.3';
 
 /// Where the app asks whether there is a newer Motive. A small file on the project's own
 /// repository rather than the GitHub API, which rate-limits a phone that checks often.
@@ -132,6 +132,10 @@ const _card = Color(0xffeaeaec);
 const _body = TextStyle(fontSize: 13, color: _ink, height: 1.4);
 const _head = TextStyle(fontSize: 15, color: _ink, fontWeight: FontWeight.w700);
 
+/// True while a settings page is shown inside the desk's floating window: the page then draws
+/// its content only, with no bar of its own and no phone column.
+final deskEmbedded = ValueNotifier<bool>(false);
+
 /// The white page Motive's settings open: a dark bar with Back and the title.
 class _Page extends StatelessWidget {
   const _Page({required this.title, required this.children});
@@ -140,7 +144,14 @@ class _Page extends StatelessWidget {
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) => PhoneWidth(
+  Widget build(BuildContext context) {
+    if (deskEmbedded.value) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(28, 16, 28, 28),
+        children: children,
+      );
+    }
+    return PhoneWidth(
     child: AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: Scaffold(
@@ -190,6 +201,7 @@ class _Page extends StatelessWidget {
       ),
     ),
   );
+  }
 }
 
 Widget _button(String label, VoidCallback? onTap) => Padding(
