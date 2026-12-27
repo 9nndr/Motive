@@ -171,7 +171,11 @@ void main() {
         .where((s) => s.trim().isNotEmpty)
         .toList();
     expect(texts.where(hasArabic).length, greaterThan(2), reason: texts.join(' | '));
-    final latin = texts.where((s) => RegExp(r'[A-Za-z]{2,}').hasMatch(s)).toList();
+    // "Motive" is the app's name in every language.
+    final latin = texts
+        .where((s) => RegExp(r'[A-Za-z]{2,}').hasMatch(s))
+        .where((s) => s.trim() != 'Motive')
+        .toList();
     expect(latin, isEmpty, reason: 'untranslated: ${latin.join(" | ")}');
   });
 

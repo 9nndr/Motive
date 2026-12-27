@@ -5,7 +5,7 @@ name: Arabic UI check (headless)
 # before a build goes out, and is the only evidence available when the emulator will not boot.
 on:
   push:
-    branches: [ci/android]
+    branches: [ci/android, ci/uitest]
   workflow_dispatch:
 
 permissions:
