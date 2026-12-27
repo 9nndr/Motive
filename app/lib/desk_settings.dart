@@ -24,7 +24,7 @@ class _Section {
   final String note;
 
   /// The page itself, given the store once it is open.
-  final Widget Function(ProjectStore? store, VoidCallback onRestored) page;
+  final Widget Function(DiskProjectStore store, VoidCallback onRestored) page;
 }
 
 final _sections = <_Section>[
@@ -32,13 +32,13 @@ final _sections = <_Section>[
     'التخزين',
     Icons.sd_storage_outlined,
     'المساحة التي تشغلها مشاريعك على هذا الجهاز.',
-    (store, _) => StoragePage(store: store!),
+    (store, _) => StoragePage(store: store),
   ),
   _Section(
     'النسخ الاحتياطي والاستعادة',
     Icons.inventory_2_outlined,
     'احتفظ بنسخة من كل مشاريعك في ملف واحد، أو استعدها.',
-    (store, onRestored) => BackupPage(store: store!, onRestored: onRestored),
+    (store, onRestored) => BackupPage(store: store, onRestored: onRestored),
   ),
   _Section(
     'الخطوط',
@@ -50,7 +50,7 @@ final _sections = <_Section>[
     'إحصاءات الاستخدام',
     Icons.insights_outlined,
     'كم مشروعاً فتحت، وكم وقتاً قضيت في التحرير.',
-    (store, _) => UsageStatsPage(store: store!),
+    (store, _) => UsageStatsPage(store: store),
   ),
   _Section(
     'سجل الأخطاء',
@@ -296,11 +296,15 @@ class _DeskSettingsState extends State<_DeskSettings> {
                             Expanded(
                               child: FutureBuilder<ProjectStore>(
                                 future: widget.store,
-                                builder: (context, snap) => snap.hasData
-                                    ? s.page(snap.data, widget.onRestored)
-                                    : const Center(
-                                        child: CircularProgressIndicator(),
-                                      ),
+                                builder: (context, snap) {
+                                  final store = snap.data;
+                                  if (store is! DiskProjectStore) {
+                                    return const Center(
+                                      child: CircularProgressIndicator(),
+                                    );
+                                  }
+                                  return s.page(store, widget.onRestored);
+                                },
                               ),
                             ),
                           ],
