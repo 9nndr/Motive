@@ -75,7 +75,7 @@ jobs:
           disable-animations: true
           script: |
             adb install -r dist/Motive-ar-android.apk
-            adb shell am start -n com.anir.motive/.MainActivity || adb shell monkey -p com.anir.motive -c android.intent.category.LAUNCHER 1
+            adb shell monkey -p com.coflyn.motive -c android.intent.category.LAUNCHER 1
             sleep 25
             adb exec-out screencap -p > home.png
             adb shell uiautomator dump /sdcard/ui.xml && adb pull /sdcard/ui.xml ui.xml
