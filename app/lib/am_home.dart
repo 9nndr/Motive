@@ -3139,15 +3139,24 @@ class _ProjectGrid extends StatelessWidget {
   final Widget Function(_Entry) cell;
 
   @override
-  Widget build(BuildContext context) => GridView.builder(
-    padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-      maxCrossAxisExtent: 470,
-      mainAxisExtent: 96,
-      crossAxisSpacing: 14,
-      mainAxisSpacing: 14,
-    ),
-    itemCount: items.length,
-    itemBuilder: (_, i) => cell(items[i]),
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      const gap = 14.0, pad = 24.0;
+      final room = box.maxWidth - pad * 2;
+      // As many columns as fit at a card's readable width; each card keeps its own height.
+      final columns = (room / 470).floor().clamp(1, 6);
+      final cardWidth = (room - gap * (columns - 1)) / columns;
+      return SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(pad, 0, pad, pad),
+        child: Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (final e in items)
+              SizedBox(width: cardWidth, child: cell(e)),
+          ],
+        ),
+      );
+    },
   );
 }
