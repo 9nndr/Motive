@@ -48,7 +48,7 @@ Future<IntegrityVerdict> verifyInstall() async {
 
     final cert = (m['cert'] as String? ?? '').toLowerCase();
     if (cert.isEmpty) return const IntegrityVerdict(false, 'no certificate');
-    if (cert != releaseCertSha256) return const IntegrityVerdict(false, 'certificate $cert');
+    if (cert != releaseCertSha256) return IntegrityVerdict(false, 'certificate $cert');
 
     return IntegrityVerdict.good;
   } catch (_) {
