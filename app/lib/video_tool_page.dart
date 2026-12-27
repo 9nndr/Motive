@@ -533,7 +533,7 @@ class _VideoToolPageState extends State<VideoToolPage>
     final bytes = _estimate?['bytes'] as int?;
     final bitrate = _estimate?['video_bitrate'] as int?;
     final info = tool == VideoTool.merge
-        ? '${_videos.length} ${tr('videos')} · ${_time(_total)}'
+        ? '${_videos.length} ${tr('مقاطع')} · ${_time(_total)}'
               ' · ${sizeLabel(_videos.fold(0, (t, v) => t + v.bytes))}'
         : '${first.name}\n${first.width}x${first.height} · ${first.fps}fps'
               ' · ${_time(first.ms)} · ${sizeLabel(first.bytes)}';
@@ -816,7 +816,7 @@ class _VideoToolPageState extends State<VideoToolPage>
                       children: [
                         Text(
                           '${w}x$h · ${_fps}fps'
-                          '${bytes == null ? '' : ' · ${tr('about')} ${sizeLabel(bytes)}'}',
+                          '${bytes == null ? '' : ' · ${tr('حوالي')} ${sizeLabel(bytes)}'}',
                           textAlign: TextAlign.center,
                           style: const TextStyle(fontSize: 14, color: _grey),
                         ),
@@ -854,7 +854,7 @@ class _VideoToolPageState extends State<VideoToolPage>
                                   style: TextButton.styleFrom(
                                     foregroundColor: AmColors.y1,
                                   ),
-                                  child: Text(tr('CANCEL')),
+                                  child: Text(tr('إلغاء')),
                                 ),
                               ],
                             ),

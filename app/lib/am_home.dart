@@ -689,7 +689,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
           TextButton(
             onPressed: () => Navigator.of(c).pop(),
             style: TextButton.styleFrom(foregroundColor: _H.radio),
-            child: Text(tr('CLOSE')),
+            child: Text(tr('إغلاق')),
           ),
         ],
       ),
@@ -2045,7 +2045,7 @@ class _EmptyState extends StatelessWidget {
             const SizedBox(height: 8),
             Text.rich(
               TextSpan(
-                text: 'Unleash your imagination,\n',
+                text: 'أطلق خيالك،\n',
                 children: [
                   TextSpan(
                     text: elements ? 'إنشاء عنصر' : 'إنشاء مشروع',

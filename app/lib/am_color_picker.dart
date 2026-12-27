@@ -1940,7 +1940,7 @@ class _ImageSpoidState extends State<_ImageSpoid> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(c),
-            child: const Text('DONE', style: TextStyle(color: AmColors.y1)),
+            child: const Text('تم', style: TextStyle(color: AmColors.y1)),
           ),
         ],
       ),

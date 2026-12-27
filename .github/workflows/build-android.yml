@@ -80,22 +80,28 @@ jobs:
       - name: Start the emulator, install and look at it
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: 30
+          target: default
           arch: x86_64
+          profile: pixel_5
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          emulator-boot-timeout: 900
+          emulator-boot-timeout: 1200
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics -camera-back none -camera-front none -partition-size 4096
           script: |
-            adb wait-for-device
-            sleep 10
-            adb install -r dist/Motive-ar-emulator.apk
-            adb shell monkey -p com.coflyn.motive -c android.intent.category.LAUNCHER 1
-            sleep 25
+            set -x
+            adb devices
+            adb shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done'
+            adb install -r -t dist/Motive-ar-emulator.apk
+            adb shell pm list packages | grep coflyn || { echo "::error::Motive is not installed"; exit 1; }
+            adb shell am start -W -n com.coflyn.motive/.MainActivity
+            sleep 30
+            adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" || true
             adb exec-out screencap -p > home.png
-            adb shell uiautomator dump /sdcard/ui.xml && adb pull /sdcard/ui.xml ui.xml
-            adb logcat -d | grep -iE "FATAL|AndroidRuntime|flutter" | tail -40
+            adb shell uiautomator dump /sdcard/ui.xml && adb pull /sdcard/ui.xml ui.xml || true
+            adb logcat -d | grep -iE "FATAL|AndroidRuntime|flutter" | tail -60 || true
             ls -l home.png
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: android-evidence
           path: |
