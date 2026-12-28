@@ -57,3 +57,12 @@ Pushing a version tag such as `v0.2.0` makes GitHub Actions build the APK, the
 unsigned IPA, the Mac DMG and the Windows installer, and publish them as a
 release. The steps before tagging are at the top of
 [release.yml](.github/workflows/release.yml).
+
+## License
+
+Copyright (C) 2026 coflyn. Motive's code is under the
+[GNU General Public License, version 3](LICENSE). You may use, change and share
+it. If you share a changed version, share its source code under the same license.
+
+Alight Motion's effect and shape files are not part of this repository, and this
+license does not cover them.
